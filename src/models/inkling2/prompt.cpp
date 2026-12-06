@@ -545,7 +545,6 @@ private:
             ds_->use_tap(lane_[0].b.tap, chunk_);
         }
         const int per = fixed_chunks() ? chunk_ : model::prefill_chunk_rows(n, chunk_, r.chunk_rows);   // (Lapilli) fixed_chunks: the server's grid
-        if (per > chunk_) return {model::Status::Error, "inkling2: the resumed prompt chunk no longer fits"};
         int paused = 0;
         for (int t0 = 0; go && t0 < n; t0 += per, ++k) {
             if (k > 0 && r.stop && r.stop()) break;
