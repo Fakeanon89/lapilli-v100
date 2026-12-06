@@ -251,6 +251,39 @@ int run_prompt_parts_test() {
         check(src.empty() && dst.size() == 3 && dst[2].ids == std::vector<int32_t>({1, 2, 3}) && dst[2].imgs == std::vector<int32_t>{2},
               "merge_prefix_checkpoints keeps only valid unique prefixes and empties solo chain");
     }
+    {
+        // A conversation taken back from its batch slot at one of the slot's checkpoints (a client that sent the last
+        // reply back in other tokens resumes at the turn end before it) keeps the slot's root too: without it the next
+        // prompt that shared only the system prompt (a client that rewrote its history) was read from token 0.
+        using basalt::program::serve::slot_root_checkpoint;
+        auto imgs_below = [](const std::vector<int32_t>& imgs, int64_t pos) {
+            std::vector<int32_t> out;
+            for (int32_t x : imgs)
+                if (x < pos) out.push_back(x);
+            return out;
+        };
+        const std::vector<FakeCk> slot = {
+            {{1, 2, 3, 4}, {}},           // the turn end the resume starts at
+            {{1, 2}, {}},                 // the root, not first
+            {{1, 2, 3}, {}},              // an older turn end
+            {{1, 9}, {}},                 // another branch
+        };
+        const std::vector<int32_t> none;
+        check(slot_root_checkpoint(slot, &slot[0], slot[0].ids, none, imgs_below, eq) == 1,
+              "resumed at a turn end: the slot's shortest prefix of it is the root kept");
+        const std::vector<int32_t> live = {1, 2, 3, 4, 5, 6};
+        check(slot_root_checkpoint(slot, (const FakeCk*) nullptr, live, none, imgs_below, eq) == 1,
+              "resumed at the slot's last token: the same root");
+        const std::vector<FakeCk> lone = {{{1, 2}, {}}, {{1, 9, 9}, {}}};
+        check(slot_root_checkpoint(lone, &lone[0], lone[0].ids, none, imgs_below, eq) == lone.size(),
+              "resumed at the root itself: nothing shorter to add");
+        const std::vector<FakeCk> pictured = {{{1, 2}, {1}}, {{1, 2, 3}, {}}, {{1, 2, 3, 4}, {}}};
+        const std::vector<int32_t> with_picture = {1};
+        check(slot_root_checkpoint(pictured, &pictured[2], pictured[2].ids, with_picture, imgs_below, eq) == 0,
+              "a root with the conversation's picture below it is kept");
+        check(slot_root_checkpoint(pictured, &pictured[2], pictured[2].ids, none, imgs_below, eq) == 1,
+              "one whose picture the conversation does not have is not");
+    }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }
