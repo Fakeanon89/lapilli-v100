@@ -43,6 +43,7 @@ class Dialect:
     in_engine_vision = False                # the image encoder always lives in the engine (only --vision dynamic)
     strict_literals = False                 # message text never keeps a control tag (an encoder that reads it all as data)
     effort_turn = ""                        # a trailing turn that states the reasoning effort ("{}" for its text)
+    marked_controls: tuple[str, ...] = ()   # control tokens the reply parser reads by id, as the Detokenizer's marks
     thinks_in_blocks = False                # its thinking is a block of its reply: the grammar is told when it is off
     grammar_bans_thinking = False           # thinking off: a request's grammar is told, so its think tag never opens
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)

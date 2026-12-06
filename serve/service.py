@@ -21,8 +21,8 @@ from serve.engine.process import request_priority
 from serve.engine.settings import CHOICES
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve.frontend import (ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call, images_of,
-                            mark_think_literals, media_of, unmark_think_literals)
+from serve.frontend import (LITERAL_TAGS, ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call,
+                            images_of, mark_think_literals, media_of, unmark_think_literals)
 from serve.util import vram
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
@@ -128,7 +128,28 @@ class Service:
 
     @tok.setter
     def tok(self, value) -> None:
-        self._tok, self._literals, self._stop_ids = value, None, None
+        self._tok, self._literals, self._stop_ids, self._marks = value, None, None, None
+
+    @property
+    def marks(self) -> dict:
+        """Control token id -> the mark the Detokenizer writes for it: the dialect's tags its reply parser reads by id.
+        (Lapilli) A pack made from a GGUF may name them user-defined tokens: the id tells the tag from its text as well."""
+        if self._marks is None:
+            marks = {}
+            for tag in self.dialect.marked_controls:
+                ids = self.tok.encode(tag, parse_special=True)
+                if len(ids) != 1:
+                    raise ValueError(f"the tokenizer has no token {tag}, which this model's replies are read by")
+                marks[ids[0]] = LITERAL_TAGS[tag]
+            self._marks = marks
+        return self._marks
+
+    def as_written(self, text: str) -> str:
+        """`text` as the reply parser reads the model's tokens of it (control tokens as their marks)."""
+        if not self.marks:
+            return text
+        detok = Detokenizer(self.tok, self.marks)
+        return "".join(detok.push(t) for t in self.tok.encode(text, parse_special=True))
 
     @property
     def stop_ids(self) -> set:
@@ -178,7 +199,7 @@ class Service:
         self.engine, self.model, self.vision = engine, model_name, vision
         # the tokenizer and the chat template may be `Lazy`: built by the first request that needs one (a start with
         # many models builds none), and so are the control texts read from the tokenizer
-        self._tok, self._template, self._literals = tokenizer, template, None
+        self._tok, self._template, self._literals, self._marks = tokenizer, template, None, None
         # llama.cpp's --prefill-assistant, on by default: a conversation that ends with an assistant message
         # continues it instead of answering after it (--no-prefill-assistant: as before)
         self.prefill_assistant = prefill_assistant
@@ -2166,7 +2187,7 @@ class Service:
         budget_ready = False
         sampling = self.with_defaults(sampling)
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
-        detok, n, finish = Detokenizer(self.tok), 0, "length"
+        detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
         thinking_n = 0                                 # tokens written while thinking
         answered = False                               # any content or tool event emitted (for block-structured dialects)
@@ -2197,7 +2218,7 @@ class Service:
         forced_now = bool(force and not thinking)
         opening_text = (self.dialect.nothink_lead + force) if forced_now else ""
         if forced_now:                                  # the parser reads it as if the model had written it
-            opening, force = parser.feed(opening_text), None
+            opening, force = parser.feed(self.as_written(opening_text)), None
         reopen_force = None                             # the opening that forces a call when thinking reopens (force_call_on_reopen)
         left_thinking = False                           # a thinking block closed with no answer or call after it
         was_thinking = False                            # the model has thought in this reply

@@ -33,8 +33,11 @@ layer (top-8) plus one shared expert. Partial rotary (a quarter of each head) wi
 The pack names its chat protocol (`tokenizer.chat_protocol = qwen4`), and the server renders conversations with Qwen's own
 encoder (`encoding_qwen4.py`, in `serve/models/qwen4_encoding.py`) rather than the compatibility Jinja template: tool
 schemas, tool results in their own role, and the reasoning effort (`xhigh`, `high`, `low`, `off`) in the system turn.
-Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are the checkpoint's
-`generation_config.json` (temperature 1.0, top-p 0.95, top-k 20); request fields win.
+Message text is data: a control tag in it stays text. Replies are read by token id, as the model's own parser reads them:
+only the model's own tokens `</think>`, `<tool_call>` and `</tool_call>` end the thinking or open and close a call, so the
+same characters written as ordinary text (prose about tool calling) stay text. Generation stops on both `<|im_end|>` and
+`<|endoftext|>`. Sampling defaults are the checkpoint's `generation_config.json` (temperature 1.0, top-p 0.95, top-k 20);
+request fields win.
 
 ## Images and video
 
