@@ -22,7 +22,7 @@ from serve.engine.settings import CHOICES
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.frontend import (LITERAL_TAGS, ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call,
-                            images_of, mark_think_literals, media_of, unmark_think_literals)
+                            images_of, literal_matcher, mark_think_literals, media_of, unmark_think_literals)
 from serve.util import vram
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
@@ -128,7 +128,7 @@ class Service:
 
     @tok.setter
     def tok(self, value) -> None:
-        self._tok, self._literals, self._stop_ids, self._marks = value, None, None, None
+        self._tok, self._literals, self._stop_ids, self._marks, self._starts = value, None, None, None, None
 
     @property
     def marks(self) -> dict:
@@ -199,7 +199,7 @@ class Service:
         self.engine, self.model, self.vision = engine, model_name, vision
         # the tokenizer and the chat template may be `Lazy`: built by the first request that needs one (a start with
         # many models builds none), and so are the control texts read from the tokenizer
-        self._tok, self._template, self._literals, self._marks = tokenizer, template, None, None
+        self._tok, self._template, self._literals, self._marks, self._starts = tokenizer, template, None, None, None
         # llama.cpp's --prefill-assistant, on by default: a conversation that ends with an assistant message
         # continues it instead of answering after it (--no-prefill-assistant: as before)
         self.prefill_assistant = prefill_assistant
@@ -1707,19 +1707,21 @@ class Service:
             return "reasoning"
         return "empty"
 
+    def template_args(self, kwargs) -> dict:
+        """The request's template kwargs as the model's template takes them."""
+        kwargs = self.minimal_off(kwargs)
+        if kwargs.get("reasoning_effort") not in (None, ""):
+            kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
+        return self.dialect.template_kwargs(kwargs)
+
     def render_prompt(self, messages, tools, kwargs, continued=None) -> str:
         """Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer
         (same prefix, cache kept) and follows as a short system turn right before it. `continued` (continuation()):
         the conversation rendered whole, its final assistant message left open right after its text or its thinking."""
-        kwargs = self.minimal_off(kwargs)
-        if kwargs.get("reasoning_effort") not in (None, ""):
-            kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
-        kwargs = self.dialect.template_kwargs(kwargs)
+        kwargs = self.template_args(kwargs)
         if continued:
             full = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
-            last = messages[-1]
-            return _cut_after(full, _message_text(last.get("content")) if continued == "content"
-                              else str(last.get("reasoning_content") or ""))
+            return _cut_after(full, _open_text(messages, continued))
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
         if not self.effort_end or not self.dialect.effort_turn or (not off and effort in (None, "", "xhigh", "high")):
@@ -1733,14 +1735,45 @@ class Service:
         tail = "" if off else self.dialect.effort_turn.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
         return history + tail + full[len(mine):]
 
-    def render_text(self, messages, tools, kwargs, continued=None) -> tuple[str, list]:
-        """The rendered prompt and the character spans in it where special-token text stays plain text: think tags
-        and control-token text inside messages are text; only the template's own are special."""
-        marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals, self.dialect.strict_literals)
+    def render_text(self, messages, tools, kwargs, continued=None) -> tuple[str, list, list]:
+        """(prompt, plain, cuts): the rendered prompt, the character spans in it where special-token text stays plain
+        text, and the offsets where tokenizing starts afresh. A template of segments (a model's own encoder) says both:
+        its data segments are text, and each segment is tokenized on its own as the model's tokenizer does. Otherwise
+        think tags and control-token text inside messages are text, only the template's own are special, and the
+        prompt is tokenized whole."""
+        segmented = getattr(self.template, "render_spans", None)
+        if segmented is not None:
+            args = self.template_args(kwargs)
+            if continued:
+                full, plain, cuts = segmented(messages, tools=tools, add_generation_prompt=False, **args)
+                prompt = _cut_after(full, _open_text(messages, continued))
+                end = len(prompt)
+                plain, cuts = [(a, min(b, end)) for a, b in plain if a < end], [c for c in cuts if c < end]
+            else:
+                prompt, plain, cuts = segmented(messages, tools=tools, **args)
+            return prompt, self._literal_spans(prompt, plain), cuts
+        marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
         prompt = self.render_prompt(marked, marked_tools, kwargs, continued)
         if not changed:
-            return prompt, []
-        return unmark_think_literals(prompt, self.literals)
+            return prompt, [], []
+        return *unmark_think_literals(prompt, self.literals), []
+
+    def _literal_spans(self, text: str, spans: list) -> list:
+        """(Lapilli) Those of `spans` (the data segments of a prompt, ascending) in which a control text starts: the only ones
+        that change its tokens. A chat whose messages hold none has none, so its next turn resumes exactly (_exact_resume)."""
+        if self._starts is None:
+            known = {*getattr(self.tok, "special_tokens", ()), *control_literals(self.tok), *self.literals}
+            self._starts = literal_matcher(sorted(filter(None, known)))
+        starts = (m.start() for m in self._starts.finditer(text))
+        out, at = [], next(starts, None)
+        for a, b in spans:
+            while at is not None and at < a:
+                at = next(starts, None)
+            if at is None:
+                break
+            if at < b:
+                out.append((a, b))
+        return out
 
     def thinking_on(self, kwargs: dict) -> bool:
         """Whether the reply may open a thinking block. A request's thinking off bans it, except on a template with
@@ -1769,16 +1802,16 @@ class Service:
         put in place of the template's marker before the prompt is tokenized, so its timestamps are tokenized with the
         text around them as the reference processor's are."""
         kwargs = self.thinking_kwargs(kwargs)
-        prompt, plain = self.render_text(messages, tools, kwargs, continued)
+        prompt, plain, cuts = self.render_text(messages, tools, kwargs, continued)
         if videos is not None:
-            prompt, plain = self._splice_videos(prompt, plain, videos)
-        if not plain:
+            prompt, plain, cuts = self._splice_videos(prompt, plain, cuts, videos)
+        if not plain and not cuts:
             return self.tok.encode(prompt, parse_special=True)
-        return self.tok.encode(prompt, parse_special=True, plain=plain)
+        return self.tok.encode(prompt, parse_special=True, plain=plain, cuts=cuts)
 
-    def _splice_videos(self, prompt: str, plain: list, videos: list[str]) -> tuple[str, list]:
-        """Each of the template's video markers replaced by its video's text, in order; the plain spans after each
-        move with it. A marker inside message text is plain text, not a video's (render_text marked it)."""
+    def _splice_videos(self, prompt: str, plain: list, cuts: list, videos: list[str]) -> tuple[str, list, list]:
+        """Each of the template's video markers replaced by its video's text, in order; the plain spans and cuts after
+        each move with it. A marker inside message text is plain text, not a video's (render_text marked it)."""
         marker = self.dialect.video_marker
         found, at = [], 0
         while (j := prompt.find(marker, at)) >= 0:
@@ -1793,8 +1826,10 @@ class Service:
             at = j + len(marker)
         out.append(prompt[at:])
         growth = [(j, len(text) - len(marker)) for j, text in zip(found, videos)]
-        spans = [(a + sum(d for j, d in growth if j < a), b + sum(d for j, d in growth if j < a)) for a, b in plain]
-        return "".join(out), spans
+
+        def moved(a):
+            return a + sum(d for j, d in growth if j < a)
+        return "".join(out), [(moved(a), b + moved(a) - a) for a, b in plain], [moved(c) for c in cuts]
 
     def video_on(self) -> bool:
         """Video input works: image input is on, the model reads video and its encoder found FFmpeg."""
@@ -1869,11 +1904,11 @@ class Service:
     def _prepare_text(self, messages, tools, kwargs, max_new, force, fit=False, continued=None):
         """The text path: the engine tokenizes, so the server sends the rendered prompt as it is and settles the
         answer cap with the engine (clip: cut to the room the context leaves)."""
-        text, plain = self.render_text(messages, tools, kwargs, continued)
+        text, plain, cuts = self.render_text(messages, tools, kwargs, continued)
         tail = self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
         count, _, opens = self._reply_head(kwargs) if continued is None else (0, [], "")
         head = count + len(self.tok.encode(tail, parse_special=True) if tail else []) if count and text.endswith(opens) else 0
-        resumed = self._exact_resume(text, plain, tail)        # a follow-up reuses the whole engine cache
+        resumed = self._exact_resume(text, plain, tail, cuts)  # a follow-up reuses the whole engine cache
         if resumed is not None:
             resumed.head = head
             return self._fit(resumed, kwargs, max_new, fit)
@@ -1887,21 +1922,22 @@ class Service:
         unset = max_new is None or max_new <= 0
         if unset:
             max_new = ctx - CTX_SLACK
-        prompt = PromptText(self.tok, text + tail, plain, tail, clip=unset or self.fit_max_tokens or fit)
+        prompt = PromptText(self.tok, text + tail, plain, tail, clip=unset or self.fit_max_tokens or fit, cuts=cuts)
         prompt.max_new = max_new
         prompt.head = head
         return prompt, self.thinking_on(kwargs), max_new
 
-    def _exact_resume(self, text, plain, tail):
+    def _exact_resume(self, text, plain, tail, cuts=()):
         """When the rendered prompt starts with the last turn's prompt THEN the exact text of its generated tokens, send the
         prompt as tokens: the previous prompt's tokens, the generated tokens as they are (except the last one, which the
         engine has not read), then the tokenization of the rest. The engine then recognizes its whole cache, even when the
         model sampled a tokenization that retokenizing the text would not reproduce. Same text to the character, else None
-        (the text goes as text, as before). BASALT_EXACT_RESUME=0 turns it off."""
+        (the text goes as text, as before). `cuts` (an encoder's segments): the previous prompt must have been cut at the
+        same places, and the rest is tokenized with its own. BASALT_EXACT_RESUME=0 turns it off."""
         t = self.last_turn
         if t is None or plain or tail or os.environ.get("BASALT_EXACT_RESUME", "1") == "0":
             return None
-        if not text.startswith(t["text"]):
+        if not text.startswith(t["text"]) or [c for c in cuts if c < len(t["text"])] != t["cuts"]:
             return None
         gen = t["gen"][:-1]
         if not gen:
@@ -1915,13 +1951,14 @@ class Service:
             return None
         before = t["ids"]
         if before is None:
-            before = self.tok.encode(t["text"], parse_special=True)
+            before = _encode_cut(self.tok, t["text"], t["cuts"])
             if t["n"] is not None and len(before) != t["n"]:    # Python and the engine did not tokenize the prompt alike
                 return None
-        ids = PromptIds(before + gen + self.tok.encode(rest[len(written):], parse_special=True))
-        ids.text = text
+        at = len(t["text"]) + len(written)
+        ids = PromptIds(before + gen + _encode_cut(self.tok, text[at:], [c - at for c in cuts if c > at]))
+        ids.text, ids.cuts = text, list(cuts)
         if os.environ.get("BASALT_RESUME_TRACE") == "1":     # what retokenizing the text would have given
-            retokenized = self.tok.encode(text, parse_special=True)
+            retokenized = _encode_cut(self.tok, text, cuts)
             k = next((i for i, (a, b) in enumerate(zip(retokenized, ids)) if a != b), None)
             if k is None and len(retokenized) != len(ids):
                 k = min(len(retokenized), len(ids))
@@ -1938,10 +1975,11 @@ class Service:
         if not text or not raw_ids or getattr(ids, "plain", None) or getattr(ids, "tail", ""):
             self.last_turn = None
             return
+        self.last_turn = {"text": text, "cuts": list(ids.cuts), "gen": list(raw_ids)}
         if isinstance(ids, PromptText):
-            self.last_turn = {"text": text, "ids": None, "n": ids.n, "gen": list(raw_ids)}
+            self.last_turn.update(ids=None, n=ids.n)
         else:
-            self.last_turn = {"text": text, "ids": list(ids), "n": len(ids), "gen": list(raw_ids)}
+            self.last_turn.update(ids=list(ids), n=len(ids))
 
     def _check_images(self, messages, images) -> None:
         """Refuse, before rendering, a request whose images cannot reach the prompt."""
@@ -3182,6 +3220,17 @@ def _message_text(content) -> str:
     if isinstance(content, list):
         return "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") in ("text", "input_text", "output_text"))
     return ""
+
+
+def _encode_cut(tok, text: str, cuts) -> list[int]:
+    """A rendered prompt's text as tokens, cut where its encoder's segments meet (most templates have none)."""
+    return tok.encode(text, parse_special=True, cuts=cuts) if cuts else tok.encode(text, parse_special=True)
+
+
+def _open_text(messages: list, continued: str) -> str:
+    """The text a continued reply goes on from: the final assistant message's answer, or its thinking."""
+    last = messages[-1]
+    return _message_text(last.get("content")) if continued == "content" else str(last.get("reasoning_content") or "")
 
 
 def _cut_after(rendered: str, text: str) -> str:

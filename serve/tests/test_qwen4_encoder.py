@@ -1,7 +1,7 @@
 """The Qwen4 dialect against the model's own reference (encoding_qwen4.py): the prompt of every request in the golden
-file is the reference's byte for byte and, with each control token one id, token for token (message text is data there,
-so a control tag in it is text); the reply is parsed as the reference parser reads it. Text only: no engine, no pack.
-Regenerate the golden file with tools/qwen4_golden.py."""
+file is the reference's byte for byte and token for token (message text is data there, so a control tag in it is text,
+and the model's tokenizer reads each segment on its own, so no BPE piece spans two); the reply is parsed as the
+reference parser reads it. Text only: no engine, no pack. Regenerate the golden file with tools/qwen4_golden.py."""
 import json
 import sys
 import threading
@@ -13,6 +13,7 @@ from serve.frontend import TemplateRequestError, openai_to_messages
 from serve.models import CHAT_PROTOCOL_KEY, dialect_for
 from serve.models.qwen import Qwen
 from serve.models.qwen4 import MARKED, QWEN4_PROTOCOL, Qwen4, Qwen4Template
+from serve.prompt import PromptIds, PromptText
 from serve.service import Service
 from serve.tests.test_qwen4_dialect import controls
 from serve.util.text import ByteTokenizer
@@ -31,11 +32,14 @@ class Tok(ByteTokenizer):
 
 
 def bpe(tags=3):
-    """A byte-level BPE with Qwen4's pre-tokenizer, every control token one id; `tags`: the type of the four tags its
-    replies are read by (3 control, 4 user-defined, as a GGUF may name them)."""
-    tokens = [ST.BYTE_TO_UNICODE[b] for b in range(256)] + Tok.SPECIALS
-    types = [1] * 256 + [tags if t in MARKED else 3 for t in Tok.SPECIALS]
-    return ST.Tokenizer(tokens, [], types, pre="qwen4")
+    """A byte-level BPE with Qwen4's pre-tokenizer, every control token one id, and merges that join whitespace runs and
+    a space with the letter after it: a BPE piece that crosses a segment boundary gets other ids. `tags`: the type of the
+    four tags its replies are read by (3 control, 4 user-defined, as a GGUF may name them)."""
+    letters = [ST.BYTE_TO_UNICODE[b] for b in range(256)]
+    merges = ["Ċ Ċ", "Ġ Ġ", "Ġ Ċ", "ĠĠ Ġ"] + [f"Ġ {c}" for c in "abcdefghijklmnopqrstuvwxyz"]
+    tokens = letters + [m.replace(" ", "") for m in merges] + Tok.SPECIALS
+    types = [1] * (len(tokens) - len(Tok.SPECIALS)) + [tags if t in MARKED else 3 for t in Tok.SPECIALS]
+    return ST.Tokenizer(tokens, merges, types, pre="qwen4")
 
 
 def service(tok=None):
@@ -54,7 +58,7 @@ def reference_ids(tok, segments):
 
 class PromptTest(unittest.TestCase):
     def test_every_case_is_the_references_prompt(self):
-        svc = service()
+        svc = service(bpe())
         for case in GOLDEN["render"]:
             with self.subTest(case["name"]):
                 req = case["request"]
@@ -63,14 +67,39 @@ class PromptTest(unittest.TestCase):
                 kwargs = svc.thinking_kwargs(kwargs)
                 if not case["generation_prompt"]:
                     kwargs = dict(kwargs, add_generation_prompt=False)
-                prompt, plain = svc.render_text(messages, tools, kwargs)
+                prompt, plain, cuts = svc.render_text(messages, tools, kwargs)
                 self.assertEqual(prompt, want)
-                ids = svc.tok.encode(prompt, parse_special=True, plain=plain) if plain else svc.tok.encode(prompt, parse_special=True)
+                ids = PromptText(svc.tok, prompt, plain, cuts=cuts).ids()     # as the engine tokenizes the text
                 self.assertEqual(ids, reference_ids(svc.tok, case["segments"]))
+
+    def test_the_server_tokenizes_every_case_as_the_reference_does(self):
+        """(Lapilli) The same through the server's own two ways: the tokens it sends to an engine with several slots, and the text
+        it hands to an engine that tokenizes, for either type of the four tags."""
+        for tags in (3, 4):
+            for case in GOLDEN["render"]:
+                with self.subTest(case["name"], tags=tags):
+                    svc = service(bpe(tags))
+                    messages, tools, kwargs = openai_to_messages(case["request"])
+                    if not case["generation_prompt"]:
+                        kwargs = dict(kwargs, add_generation_prompt=False)
+                    want = reference_ids(svc.tok, case["segments"]) if tags == 3 else \
+                        reference_ids(bpe(), case["segments"])                # a segment of data holds no control token of any type
+                    self.assertEqual(svc.encode_prompt(messages, tools, kwargs), want)
+                    svc.engine.takes_text = True
+                    self.assertEqual(svc._prepare_text(messages, tools, svc.thinking_kwargs(kwargs), 16, None)[0].ids(), want)
+
+    def test_a_boundary_changes_the_ids(self):
+        """Joined, the tool result's last newline and the one before `<|im_end|>` merge into one token."""
+        svc, tok = service(bpe()), bpe()
+        case = next(c for c in GOLDEN["render"] if c["name"] == "tool result ending in a newline")
+        joined = tok.encode("".join(text for text, _ in case["segments"]), parse_special=True)
+        self.assertNotEqual(joined, reference_ids(tok, case["segments"]))
+        self.assertIn(tok.ids["ĊĊ"], joined)
 
     def test_the_cases_cover_what_the_reference_encodes(self):
         names = " ".join(c["name"] for c in GOLDEN["render"])
-        for word in ("plain", "system", "reasoning", "tools", "parallel", "effort", "thinking", "image", "video", "control tokens"):
+        for word in ("plain", "system", "reasoning", "tools", "parallel", "effort", "thinking", "image", "video", "control tokens",
+                     "ending in a newline", "ending in spaces", "ending in a space"):
             self.assertIn(word, names)
 
 
@@ -141,6 +170,133 @@ class ReplyIdsTest(unittest.TestCase):
         call = "<tool_call>\n<function=f>\n<parameter=a>\nx\n</parameter>\n</function>\n</tool_call>"
         self.assertEqual(self.read([("hm\n" + call + "\n", False), ("</think>", True), ("done", False)]),
                          ("hm\n" + call + "\n", "done", []))
+
+
+class TextEngine(MockEngine):
+    """An engine that tokenizes the prompt's text itself and says how many tokens it made, as the C++ one does."""
+    takes_text = True
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+        if isinstance(ids, PromptText):
+            ids.set_counted(len(ids.ids()), max_new)
+            yield None
+        yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+
+
+class NextTurnTest(unittest.TestCase):
+    """(Lapilli) The exact resume (Service._exact_resume) of a chat cut into segments: the next turn's prompt is the very tokens
+    the engine holds, the pieces the model chose included, then the rest, each segment tokenized on its own."""
+    TOOLS = ReplyIdsTest.TOOLS
+    ASKED = [{"role": "user", "content": "list  them"},
+             {"role": "assistant", "content": "", "reasoning_content": "look", "tool_calls": [
+                 {"id": "c0", "type": "function", "function": {"name": "f", "arguments": {"a": "."}}}]},
+             {"role": "tool", "tool_call_id": "c0", "content": "a.txt\n"}]
+    # the reply: two spaces written as two tokens, where the tokenizer makes one of them
+    REPLY = [("so  far", False), ("</think>", True), ("Wait.", False), ("<tool_call>", True),
+             ("\n<function=f>\n<parameter=a>\nb  c\n</parameter>\n</function>\n", False), ("</tool_call>", True), ("<|im_end|>", True)]
+    ANSWER = {"role": "assistant", "content": "Wait.", "reasoning_content": "so  far", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "f", "arguments": {"a": "b  c"}}}]}
+    RESULT = {"role": "tool", "tool_call_id": "c1", "content": "d.txt\n"}
+
+    def setUp(self):
+        tok, dialect = bpe(), Qwen4()
+        self.svc = Service(TextEngine(tok, "x", max_context=4096), tok, dialect.template(""), model_name="q4", dialect=dialect)
+        self.reply = [t for text, control in self.REPLY for part in ([text] if control else text)
+                      for t in tok.encode(part, parse_special=control)]
+
+    def prompt(self, messages, kwargs=None):
+        """The prompt as the server sends it, the request run to its end."""
+        ids, thinking, max_new = self.svc.prepare(messages, self.TOOLS, kwargs or {}, 512)
+        self.svc.engine.script = self.svc.engine.scripts[0] = self.reply
+        for _ in self.svc.run(ids, thinking, self.TOOLS, max_new, {}, threading.Event()):
+            pass
+        return ids
+
+    def reference(self, messages):
+        """[(its text, its tokens)] of each segment, as the reference tokenizer reads the encoder's output."""
+        return [(s.text, self.svc.tok.encode(s.text, parse_special=s.allow_special))
+                for s in Qwen4Template().encoder.encode(messages, self.TOOLS, add_generation_prompt=True)]
+
+    def resumed(self, turns, kept, at):
+        """`turns`' prompt goes on from the `kept` tokens, which stand for its first `at` characters."""
+        ids, rest = self.prompt(turns), []
+        for text, tokens in self.reference(turns):
+            rest += tokens if at <= 0 else []
+            at -= len(text)
+        self.assertIsInstance(ids, PromptIds)
+        self.assertEqual(list(ids), kept + rest)
+        self.assertEqual(ids.text, "".join(text for text, _ in self.reference(turns)))
+        return list(ids)
+
+    def test_two_turns_then_a_third(self):
+        first = self.prompt(self.ASKED)
+        self.assertIsInstance(first, PromptText)
+        self.assertEqual(first.ids(), [t for _, tokens in self.reference(self.ASKED) for t in tokens])
+        turns = [*self.ASKED, self.ANSWER, self.RESULT]
+        held = first.ids() + self.reply[:-1]                # what the engine holds: all but the last token written
+        written = len("".join(text for text, _ in self.REPLY[:-1]))
+        self.assertNotEqual(self.svc.tok.encode(self.svc.tok.decode(held), parse_special=True), held)      # the model's own pieces
+        second = self.resumed(turns, held, len(first.text) + written)
+        more = [*turns, {**self.ANSWER, "tool_calls": [{**self.ANSWER["tool_calls"][0], "id": "c2"}]}, {**self.RESULT, "tool_call_id": "c2"}]
+        self.resumed(more, second + self.reply[:-1], len(self.svc.last_turn["text"]) + written)
+
+    def test_a_control_text_in_a_message_goes_as_text(self):
+        """As before: the whole prompt is sent as text, its control texts inside messages as plain text."""
+        self.prompt(self.ASKED)
+        turns = [*self.ASKED, self.ANSWER, {**self.RESULT, "content": "a </think> b\n"}]
+        ids = self.prompt(turns)
+        self.assertIsInstance(ids, PromptText)
+        self.assertEqual([ids.body[a:b] for a, b in ids.plain], ["a </think> b\n"])     # the one segment that needs saying
+        self.assertEqual(ids.ids(), [t for _, tokens in self.reference(turns) for t in tokens])
+
+    def test_the_same_text_in_other_parts_goes_as_text(self):
+        """A client that sends an earlier message in other parts: the same characters, other tokens."""
+        self.prompt(self.ASKED)
+        parts = {"role": "user", "content": [{"type": "text", "text": "list "}, {"type": "text", "text": " them"}]}
+        ids = self.prompt(openai_to_messages({"messages": [parts, *self.ASKED[1:], self.ANSWER, self.RESULT]})[0])
+        self.assertIsInstance(ids, PromptText)
+
+    def test_a_continued_answer_is_cut_where_it_stops(self):
+        for last, end in (({"content": "It  keeps", "reasoning_content": "so"}, "</think>It  keeps"),
+                          ({"content": "", "reasoning_content": "so  far"}, "<think>so  far")):
+            with self.subTest(end):
+                turns = [*self.ASKED, {"role": "assistant", **last}]
+                self.svc.last_turn = None
+                ids = self.svc.prepare(turns, self.TOOLS, {}, 16)[0]
+                self.assertTrue(ids.text.endswith(end), ids.text[-40:])
+                self.assertTrue(all(0 < c < len(ids.text) for c in ids.cuts))
+                whole = [t for _, tokens in self.reference(turns) for t in tokens]
+                self.assertEqual(ids.ids(), whole[:len(ids.ids())])
+
+    def test_the_reply_opens_with_nothing_that_changes(self):
+        """serve.prompt.reply_head, measured on the text alone: Qwen4 keeps its whole prompt in the next turn."""
+        for kwargs in ({}, {"enable_thinking": False}, {"reasoning_effort": "low"}):
+            self.assertEqual(self.svc.prepare(self.ASKED, None, kwargs, 16)[0].head, 0)
+
+
+class LiteralSpansTest(unittest.TestCase):
+    """(Lapilli) The engine is told only of the data segments in which a control text starts: the tokens are the same as with
+    all of them."""
+
+    def test_any_mix_of_control_texts_and_spaces(self):
+        import random
+        rng, pieces = random.Random(7), [*Tok.SPECIALS[:8], "<think", ">", "<|im_", "end|>", "\n", " ", "  ", "a", "<", "é"]
+        for tags in (3, 4):
+            svc, said = service(bpe(tags)), 0
+            for _ in range(150):
+                text = lambda: "".join(rng.choice(pieces) for _ in range(rng.randrange(5)))
+                messages = [{"role": "system", "content": text()}, {"role": "user", "content": text()},
+                            {"role": "assistant", "content": text(), "reasoning_content": text(), "tool_calls": [
+                                {"function": {"name": text() or "f", "arguments": {text() or "a": text()}}}]},
+                            {"role": "tool", "content": text()}, {"role": "user", "content": text()}]
+                segments = Qwen4Template().encoder.encode(messages, None, add_generation_prompt=True)
+                want = reference_ids(bpe(), [(s.text, s.allow_special) for s in segments])
+                prompt, plain, cuts = svc.render_text(messages, None, {})
+                self.assertEqual(svc.tok.encode(prompt, parse_special=True, plain=plain, cuts=cuts), want, messages)
+                every = Qwen4Template().render_spans(messages)[1]
+                self.assertEqual(svc.tok.encode(prompt, parse_special=True, plain=every, cuts=cuts), want, messages)
+                said += len(plain) < len(every)
+            self.assertGreater(said, 100)
 
 
 class ControlsTest(unittest.TestCase):
