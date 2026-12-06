@@ -79,6 +79,11 @@ void prompt_windows() {
     check(!prompt_window_queue(commands, slots, stop) && commands == std::deque<std::string>{"TRACE", "GEN 1 4 hello"} &&
           handed.empty(),
           "the walk ends at the first line that is neither a leading stop nor a TRACE");
+    handed.clear();
+    commands = {"BSTOP 1 6", "PFREE 2"};
+    check(prompt_window_queue(commands, slots, stop) && handed == std::vector<std::string>{"BSTOP 1 6"} &&
+              commands == std::deque<std::string>{"PFREE 2"},
+          "an ended request's stop and PFREE do not hold the running slot's windows, and the PFREE stays queued");
     commands.clear();   // an empty queue: only the missing active slot can refuse the window
     slots[0].active = false;
     check(!prompt_window_queue(commands, slots, stop), "no active slot: no window ready");

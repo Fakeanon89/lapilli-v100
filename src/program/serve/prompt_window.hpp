@@ -40,14 +40,15 @@ bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next) {
     return true;
 }
 
-/// Hand the leading BSTOP lines to `stop`. A line that is exactly "TRACE" is passed over and stays in the queue:
-/// dispatch takes it later, and its trace_reply is a no-op once a window's gaps_flush answered it. Any other
-/// command keeps its place before the next window.
+/// Hand the leading BSTOP lines to `stop`. Lines that change nothing a window runs are passed over and stay in the queue
+/// for dispatch: "TRACE" (its trace_reply is a no-op once a window's gaps_flush answered it) and a held prompt's PFREE,
+/// which the server sends as a request ends: holding the windows behind it left the running slots without one for the
+/// rest of a long read. Any other command keeps its place before the next window.
 template <class Slot, class Stop>
 bool prompt_window_queue(std::deque<std::string>& lines, const std::vector<Slot>& slots, Stop stop) {
     for (size_t i = 0; i < lines.size();) {
         const std::string& cmd = lines[i];
-        if (cmd == "TRACE") { ++i; continue; }   // passed over, not popped: the walk continues past it
+        if (cmd == "TRACE" || cmd.rfind("PFREE ", 0) == 0) { ++i; continue; }   // passed over, not popped
         if (cmd.rfind("BSTOP ", 0) != 0) return false;
         stop(cmd);
         lines.erase(lines.begin() + (long) i);
