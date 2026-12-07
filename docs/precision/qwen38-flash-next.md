@@ -52,7 +52,10 @@ Decode activations are int8 (q8_1) into every quantized matmul. The hc read stay
 
 GPU experts run the same kernels on every tier, so an expert gives the same bits on either card. CPU experts quantize activations with
 ggml's `vec_dot_type` (Q8_K per 256 for i-quant gate/up, Q8_0 for down). They round about 1% of a layer's routed output differently, so
-which experts sit where changes the last bits. Pin `--adapt-swaps 0 --peer-adapt-swaps 0` for identity checks.
+which experts sit where changes the last bits. Pin `--adapt-swaps 0 --peer-adapt-swaps 0` for identity checks, or run both sides with
+`--adapt-fixed` (Lapilli): each move lands at a fixed window, so the same requests in the same order place their experts the same way.
+Both settings return prompt loans before decode, so a copy's completion time does not pick the expert tier. This changes which path
+computes an expert, not the arithmetic of either path.
 
 ### Prefill
 

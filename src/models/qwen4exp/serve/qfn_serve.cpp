@@ -82,6 +82,7 @@ int QfnEngine::serve() {
         return 1;
     }
     if (o.diag_batch_check) return batch_check(started);
+    loan_return_ready_ = true;
     const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
     at_exit();
     return code;
