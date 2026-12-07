@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -392,6 +393,28 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual(m.read("vision/text_vocab"), pack_vision.vocab_only_gguf(str(path)))
         self.assertEqual(meta["vision"], json.loads(base.read("meta"))["vision"])
         self.assertEqual(m.read("experts.layout").decode().splitlines()[1].split()[:3], ["0", "14", "8"])
+
+    def test_sections_from_takes_the_two_names_of_an_unused_id(self):
+        # (Lapilli) through convert() itself: a pack built from the checkpoint names its unused ids <|reserved_token_n|>,
+        # llama.cpp's GGUF of the same model [PADn]
+        import pack_vision
+        self.vision = pack_vision.vision_sections
+
+        def gguf(*unused):
+            with mock.patch.dict(globals(), TOKENS=TOKENS[:4] + list(unused)):
+                return [str(self.mixed_gguf(["Q6_K", "Q5_K"])[0])]
+        convert.convert(self.args(gguf=gguf("<|reserved_token_4|>", "<|reserved_token_5|>"), out=str(self.t / "base.basalt")))
+        base = ModelFile(str(self.t / "base.basalt"))
+        take = dict(out=str(self.t / "new.basalt"), sections_from=str(self.t / "base.basalt"), mmproj=None, name="Mixed")
+        convert.convert(self.args(gguf=gguf("[PAD4]", "[PAD5]"), **take))
+        m = ModelFile(str(self.t / "new.basalt"))
+        self.assertEqual(m.read("vision/mmproj"), base.read("vision/mmproj"))
+        self.assertEqual(json.loads(m.read("meta"))["gguf_kv"]["tokenizer.ggml.tokens"], TOKENS[:4] + ["[PAD4]", "[PAD5]"])
+        for unused in (("[PAD5]", "[PAD4]"), ("[PAD4]", "x")):      # another name, or the name of another id: another vocabulary
+            said = io.StringIO()
+            with self.subTest(unused=unused), self.assertRaises(SystemExit) as stopped, contextlib.redirect_stderr(said):
+                convert.convert(self.args(gguf=gguf(*unused), **{**take, "force": True}))
+            self.assertIn("vocabulary differs", f"{stopped.exception} {said.getvalue()}")
 
     def test_sections_from_dry_run_matches_real_build(self):
         import pack_vision
