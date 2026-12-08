@@ -1687,14 +1687,16 @@ class ProcessEngine:
                                     # a request not yet entitled to ask for room holds no place in the slot line
                                     if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         if ticket is None:
-                                            ticket = self.admission.join(prio)
+                                            ticket = self.admission.join(prio, session if pin_session else None)
                                     elif ticket is not None:
                                         self.admission.leave(ticket)
                                         ticket = None
                                     cur_meets = meets()
                                     slot = self.pick_slot(cur_meets, size(), session, pin_session)
+                                    busy_sessions = {self.slot_owner[b] for b in self.slot_order
+                                                     if self.slot_busy[b] and b in self.slot_owner}
                                     if (ticket is not None and slot is not None
-                                            and self.admission.may_go(ticket)):
+                                            and self.admission.may_go(ticket, busy_sessions)):
                                         self.slot_busy[slot] = True
                                         self.claim_slot(slot, session, prio)
                                         slot_gen = self.gen

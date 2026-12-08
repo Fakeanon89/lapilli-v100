@@ -3,12 +3,13 @@ one of the same priority, so with every request at the default priority it is vL
 from __future__ import annotations
 
 import itertools
+from collections.abc import Set
 
 class Waiter:
-    __slots__ = ("ticket", "priority")
+    __slots__ = ("ticket", "priority", "pinned_session")
 
-    def __init__(self, ticket: int, priority: int = 0):
-        self.ticket, self.priority = ticket, priority
+    def __init__(self, ticket: int, priority: int = 0, pinned_session: str | None = None):
+        self.ticket, self.priority, self.pinned_session = ticket, priority, pinned_session
 
 
 class RoomWaiter:
@@ -28,8 +29,8 @@ class AdmissionQueue:
         self.waiters, self._tickets = [], itertools.count()
         self.room, self._arrivals = [], itertools.count()
 
-    def join(self, priority: int = 0) -> Waiter:
-        w = Waiter(next(self._tickets), priority)
+    def join(self, priority: int = 0, pinned_session: str | None = None) -> Waiter:
+        w = Waiter(next(self._tickets), priority, pinned_session)
         self.waiters.append(w)
         return w
 
@@ -37,9 +38,13 @@ class AdmissionQueue:
         if w in self.waiters:
             self.waiters.remove(w)
 
-    def may_go(self, w: Waiter) -> bool:
-        """Whether `w` may take a free slot now: no waiter is ahead of it."""
-        return not self.waiters or min(self.waiters, key=lambda x: (x.priority, x.ticket)) is w
+    def may_go(self, w: Waiter, busy_sessions: Set[str] = frozenset()) -> bool:
+        """Whether `w` may take a free slot now: no waiter that could take one is ahead of it. Waiters pinned to a session
+        whose slot is busy keep their place without blocking the free slots."""
+        if not self.waiters:
+            return True
+        eligible = [x for x in self.waiters if x.pinned_session not in busy_sessions]
+        return bool(eligible) and min(eligible, key=lambda x: (x.priority, x.ticket)) is w
 
     def arrive(self, priority: int = 0) -> RoomWaiter:
         """A request's place for KV room, fixed for its life: by priority, then older requests first."""
