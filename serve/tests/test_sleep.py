@@ -270,6 +270,7 @@ class DriverCheckpointFailures(unittest.TestCase):
         calls.attach_mock(self.driver.cuCheckpointProcessRestore, "restore")
         calls.attach_mock(self.driver.cuCheckpointProcessUnlock, "unlock")
         calls.attach_mock(self.proc.stdin.write, "write")
+        self.proc.wait.side_effect = lambda timeout=None: setattr(self.proc.poll, "return_value", 0)   # it ends at QUIT
         self.engine.close()
         self.assertEqual(calls.mock_calls, [
             mock.call.restore(4242, None),
