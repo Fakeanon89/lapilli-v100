@@ -879,11 +879,11 @@ template <int KIND> void opt_in_merge(void (*kernel)(AttnArgs), size_t bytes) {
         }
     }
 }
-// Opt in until the native path has been validated against the existing draft kernel.
+// (Lapilli) Allow A/B measurements against the original draft path.
 bool draft_volta_enabled() {
     static const bool enabled = [] {
         const char* e = std::getenv("BASALT_DRAFT_V70");
-        return e != nullptr && e[0] == '1';
+        return e == nullptr || e[0] != '0';
     }();
     if (!enabled) return false;
     static std::atomic<int> cc[64];

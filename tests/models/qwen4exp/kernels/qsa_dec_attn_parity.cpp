@@ -3,7 +3,7 @@
 //   qsa_dec_attn_parity [iters]
 //   qsa_dec_attn_parity --a3b-draft [iters]
 //   qsa_dec_attn_parity --a3b-draft-bench [iters]  (also event-times warm calls; default 20)
-//   Run separate processes with BASALT_DRAFT_V70=0 and =1 to compare production dispatch on Volta.
+//   On Volta, the native path is the default; BASALT_DRAFT_V70=0 selects the original path.
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
