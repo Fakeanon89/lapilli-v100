@@ -81,6 +81,12 @@ Command line `--name`; the Where column says which config block takes it.
 | `answer-room` | entry | `auto` or integer | `auto` | Output tokens kept for closing the thinking and the answer: `auto`, or a fixed number (`0`: none). See [sampling](sampling.md#thinking). |
 | `config` | command line | path | none | The config file. Command line only. |
 
+### Allowed tools in Responses requests
+
+`/v1/responses` accepts `tool_choice` with `type: "allowed_tools"` and `mode: "auto"` or `"required"`.
+List names and types of function or custom tools declared in the same request. For a tool in a
+namespace, supply its `namespace` alongside its `name`. The server offers only these tools to the model.
+
 ## Model and GPUs
 
 | Setting | Where | Type, values | Default | What it does |
