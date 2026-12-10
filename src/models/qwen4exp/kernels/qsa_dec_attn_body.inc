@@ -460,20 +460,13 @@ struct DSmem {
     float alpha[16];
     int row[DCH];
 };
-// The native path uses only buffer 0, leaving buffer 1 for its temporaries.
-struct DSmem70 {
-    float (*part)[RB * 8][DT + 4];
-    __half (*q)[HD];
-};
+// The native path uses buffer 0 for tiles and aliases buffer 1 for query and score partials.
 static_assert(sizeof(float[4][RB * 8][DT + 4]) <= sizeof(((DSmem*) nullptr)->k[1]), "score partials fit K buffer");
 static_assert(sizeof(__half[RB * 8][HD]) <= sizeof(((DSmem*) nullptr)->v[1]), "queries fit V buffer");
 
-__device__ __forceinline__ void draft_mma884(float* c, uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
+__device__ __forceinline__ void draft_mma884(float (&c)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700 && __CUDA_ARCH__ < 750
-    asm volatile("mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32 {%0,%1,%2,%3,%4,%5,%6,%7}, {%8,%9}, {%10,%11}, "
-                 "{%0,%1,%2,%3,%4,%5,%6,%7};"
-                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]), "+f"(c[4]), "+f"(c[5]), "+f"(c[6]), "+f"(c[7])
-                 : "r"(a0), "r"(a1), "r"(b0), "r"(b1));
+    basalt::kernels::mma884(c, a0, a1, b0, b1);
 #else
     __trap();
 #endif
@@ -505,10 +498,9 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
     float* part_m = part_acc + (size_t) a.n_chunks * a.n_kv_heads * G * HD;
     float* part_l = part_m + (size_t) a.n_chunks * a.n_kv_heads * G;
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5, c4 = lane & 3, g8 = lane >> 2;
-    const int qp = (lane >> 2) & 3, jj = (lane & 3) + 4 * (lane >> 4);
-    const int crow = (lane & 1) + 4 * (lane >> 4), ccol = lane & 2;
-    DSmem70 native{reinterpret_cast<float (*)[RB * 8][DT + 4]>(sm.k[1]), reinterpret_cast<__half (*)[HD]>(sm.v[1])};
-    DSmem70* sm70 = &native;
+    const int qp = (lane >> 2) & 3, jj = basalt::kernels::mma884_ab_index(lane);
+    auto* part70 = reinterpret_cast<float (*)[RB * 8][DT + 4]>(sm.k[1]);
+    auto* q70 = reinterpret_cast<__half (*)[HD]>(sm.v[1]);
     const int n_ids = __ldg(step + kStepWidth);
     const int c0 = chunk * (DT * draft_tpc(n_ids));
     const int n_here = min(DT * draft_tpc(n_ids), n_ids - c0);
@@ -526,7 +518,7 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
     for (int i = t; i < 16 * (DT + 8); i += DTHREADS) (&sm.p[0][0])[i] = __float2half(0.0f);
     if constexpr (NATIVE70) {
         for (int i = t; i < RB * 8 * HD; i += DTHREADS)
-            sm70->q[i / HD][i % HD] = __float2half_rn(i / HD < G ? q[i] : 0.0f);
+            q70[i / HD][i % HD] = __float2half_rn(i / HD < G ? q[i] : 0.0f);
     }
     __syncthreads();
     const unsigned char* kb = (const unsigned char*) pools.k_q;
@@ -617,7 +609,7 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
                 const uint32_t b1 = pack_h2((float) (int8_t) k[2] * scale, (float) (int8_t) k[3] * scale);
 #pragma unroll
                 for (int rb = 0; rb < RB; ++rb) {
-                    const uint2 qa70 = *reinterpret_cast<const uint2*>(&sm70->q[rb * 8 + jj][d]);
+                    const uint2 qa70 = *reinterpret_cast<const uint2*>(&q70[rb * 8 + jj][d]);
                     draft_mma884(sc[rb], qa70.x, qa70.y, b0, b1);
                 }
             }
@@ -625,16 +617,16 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
             for (int rb = 0; rb < RB; ++rb)
 #pragma unroll
                 for (int i = 0; i < 8; ++i) {
-                    const int row = rb * 8 + crow + 2 * ((i >> 1) & 1);
-                    const int col = (warp >> 2) * 32 + qp * 8 + ccol + 4 * (i >> 2) + (i & 1);
-                    sm70->part[group][row][col] = sc[rb][i];
+                    const int row = rb * 8 + basalt::kernels::mma884_c_row(lane, i);
+                    const int col = (warp >> 2) * 32 + qp * 8 + basalt::kernels::mma884_c_col(lane, i);
+                    part70[group][row][col] = sc[rb][i];
                 }
             __syncthreads();
             for (int i = t; i < G * DT; i += DTHREADS) {
                 const int row = i / DT, col = i % DT;
                 const bool valid = base + col < n_here && sm.row[base + col] >= 0;
-                const float sum = ((sm70->part[0][row][col] + sm70->part[1][row][col]) +
-                                   sm70->part[2][row][col]) + sm70->part[3][row][col];
+                const float sum = ((part70[0][row][col] + part70[1][row][col]) +
+                                   part70[2][row][col]) + part70[3][row][col];
                 sm.s[row][col] = valid ? sum * a.scale : -FLT_MAX;
             }
         } else {
@@ -683,7 +675,7 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
             for (int rb = 0; rb < RB; ++rb)
 #pragma unroll
                 for (int i = 0; i < 8; ++i) {
-                    const int row = rb * 8 + crow + 2 * ((i >> 1) & 1);
+                    const int row = rb * 8 + basalt::kernels::mma884_c_row(lane, i);
                     o70[rb][i] *= row < G ? sm.alpha[row] : 1.0f;
                 }
             // Each quad-pair owns eight output dimensions.
@@ -746,8 +738,8 @@ __global__ void __launch_bounds__(DTHREADS) draft_attn_chunk(AttnArgs a) {
         for (int rb = 0; rb < RB; ++rb)
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                const int row = rb * 8 + crow + 2 * ((i >> 1) & 1);
-                const int dim = warp * 32 + qp * 8 + ccol + 4 * (i >> 2) + (i & 1);
+                const int row = rb * 8 + basalt::kernels::mma884_c_row(lane, i);
+                const int dim = warp * 32 + qp * 8 + basalt::kernels::mma884_c_col(lane, i);
                 if (row < G) part_acc[((size_t) slot * G + row) * HD + dim] = o70[rb][i];
             }
     } else {
@@ -879,7 +871,7 @@ template <int KIND> void opt_in_merge(void (*kernel)(AttnArgs), size_t bytes) {
         }
     }
 }
-// (Lapilli) Allow A/B measurements against the original draft path.
+// (Lapilli, V100) Allow A/B measurements against the fallback draft path.
 bool draft_volta_enabled() {
     static const bool enabled = [] {
         const char* e = std::getenv("BASALT_DRAFT_V70");
@@ -945,7 +937,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         a.chunk = 0;
         a.n_chunks = max_draft_chunks(cap);
         const dim3 draft_grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, 1u);
-        if (draft_volta_enabled()) {
+        if (draft_volta_enabled()) {   // (Lapilli, V100)
             constexpr size_t bytes = sizeof(DSmem);
             opt_in<10>(draft_attn_chunk<true>, bytes);
             launch_pdl(draft_attn_chunk<true>, draft_grid, dim3(DTHREADS), bytes, st, a);

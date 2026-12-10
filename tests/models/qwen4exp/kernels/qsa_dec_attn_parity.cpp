@@ -3,6 +3,8 @@
 //   qsa_dec_attn_parity [iters]
 //   qsa_dec_attn_parity --a3b-draft [iters]
 //   qsa_dec_attn_parity --a3b-draft-bench [iters]  (also event-times warm calls; default 20)
+//   qsa_dec_attn_parity --a3b-draft-output <file>  (write attention and gated outputs for A/B comparison)
+//   qsa_dec_attn_parity --compare-a3b-draft <native-file> <original-file>
 //   On Volta, the native path is the default; BASALT_DRAFT_V70=0 selects the original path.
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
@@ -22,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <fstream>
 #include <vector>
 
 namespace k = basalt::kernels;
@@ -51,7 +54,7 @@ struct Pools {
     int32_t* table = nullptr;
 };
 // Focused A3B draft coverage, separate from the larger Flash parity suite.
-int a3b_draft(bool bench, int iters) {
+int a3b_draft(bool bench, int iters, const char* output_path = nullptr) {
     namespace model = basalt::models::qwen4exp;
     model::active_shape_index_ref() = model::kA3bShape;
     const char* draft_v70 = std::getenv("BASALT_DRAFT_V70");
@@ -61,9 +64,21 @@ int a3b_draft(bool bench, int iters) {
     ck(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device), "get compute capability minor");
     std::printf("A3B draft: device %d compute capability %d.%d, BASALT_DRAFT_V70=%s\n",
                 device, major, minor, draft_v70 ? draft_v70 : "<unset>");
+    if (output_path && (major * 10 + minor < 70 || major * 10 + minor >= 75)) {
+        std::printf("A3B direct comparison requires compute capability 7.0-7.4\n");
+        return 77;
+    }
     if (draft_v70 && draft_v70[0] == '1' && (major * 10 + minor < 70 || major * 10 + minor >= 75)) {
         std::fprintf(stderr, "BASALT_DRAFT_V70=1 requested on an incompatible device (requires compute capability 7.0-7.4)\n");
         return 1;
+    }
+    std::ofstream output;
+    if (output_path) {
+        output.open(output_path, std::ios::binary);
+        if (!output) {
+            std::fprintf(stderr, "cannot open output file %s\n", output_path);
+            return 2;
+        }
     }
     k::QsaShapes s = k::qsa_real_shapes();
     s.n_head = model::kA3b.heads;
@@ -108,15 +123,24 @@ int a3b_draft(bool bench, int iters) {
     }
     struct Case { int cap, width; bool masked; };
     const Case cases[] = {{4096, 1250, false}, {8191, 1250, false},
-                          {8192, 1250, false}, {8192, 8192, false}, {8192, 8192, true},
+                          {8192, 1, false}, {8192, 63, false}, {8192, 64, false},
+                          {8192, 257, false}, {8192, 1250, false},
+                          {8192, 8192, false}, {8192, 8192, true},
                           {32768, 1250, false}, {32768, 1250, true},
+                          // 6250 uses two tiles per chunk; 16584 uses four, ending in its fourth tile.
+                          {32768, 6250, false}, {32768, 16584, false},
+                          {32768, 20000, false}, {32768, 20000, true},
                           {32768, 32768, false}, {32768, 32768, true}};
     auto h2f = [](uint16_t b) { return (double) __half2float(__ushort_as_half(b)); };
     for (const auto& c : cases) {
         auto tb = table;
-        if (c.masked) for (int i = 0; i < pages; i += 7) tb[i] = -1;
-        up(p.table, tb);
         const int start = 777, n_kv = start + c.width;
+        if (c.masked) {
+            for (int i = 0; i < pages; i += 7) tb[i] = -1;
+            // Mask a complete 256-cell span, leaving valid cells on both sides.
+            for (int page = (start + 256) / P; page <= (start + 511) / P; ++page) tb[page] = -1;
+        }
+        up(p.table, tb);
         std::vector<int32_t> hid(c.cap, 0), hs(k::kStepCount);
         for (int i = 0; i < c.width; ++i) hid[i] = start + i;
         k::qsa_step_fill(hs.data(), n_kv - 1, s);
@@ -133,6 +157,16 @@ int a3b_draft(bool bench, int iters) {
         ck(cudaStreamSynchronize(st), "draft sync");
         const auto old = down(ref, nout), actual = down(out, nout);
         const auto old_gated = down(gated_ref, nout), actual_gated = down(gated, nout);
+        if (output_path) {
+            const int header[] = {c.cap, c.width, c.masked ? 1 : 0, NH, D};
+            output.write(reinterpret_cast<const char*>(header), sizeof(header));
+            output.write(reinterpret_cast<const char*>(actual.data()), nout * sizeof(float));
+            output.write(reinterpret_cast<const char*>(actual_gated.data()), nout * sizeof(float));
+            if (!output) {
+                std::fprintf(stderr, "failed writing A3B outputs\n");
+                return 2;
+            }
+        }
         double max_ref = 0, old_err = 0, new_err = 0, gated_err = 0, max_gated = 0;
         double worst_head_old = 0, worst_head_new = 0, worst_head_gated = 0;
         int bad_heads = 0;
@@ -152,6 +186,11 @@ int a3b_draft(bool bench, int iters) {
                     dot += (double) hq[(size_t) h * D + d] * kq[row * D + d] * h2f(ks[row * (D / 64) + d / 64]);
                 scores.push_back(dot / std::sqrt((double) D));
                 selected.push_back(row);
+            }
+            if (scores.empty()) {
+                std::fprintf(stderr, "A3B cap %d width %d head %d has no valid cells\n", c.cap, c.width, h);
+                ++bad_heads;
+                continue;
             }
             const double mx = *std::max_element(scores.begin(), scores.end());
             double sum = 0;
@@ -227,12 +266,78 @@ int a3b_draft(bool bench, int iters) {
     cudaFree(p.kq); cudaFree(p.vq); cudaFree(p.ks); cudaFree(p.vs); cudaFree(p.table);
     cudaFree(q); cudaFree(qfull); cudaFree(ref); cudaFree(out); cudaFree(gated_ref); cudaFree(gated);
     cudaFree(ids); cudaFree(steps); cudaFree(scratch); cudaStreamDestroy(st);
+    if (output_path) {
+        output.close();
+        if (!output) {
+            std::fprintf(stderr, "failed closing A3B output file\n");
+            return 2;
+        }
+    }
     std::printf("qsa_dec_attn_parity A3B draft: %s\n", g_fail ? "FAIL" : "OK");
     return g_fail ? 1 : 0;
+}
+
+// Compare corresponding heads, including the gate, rather than comparing each path only to the CPU oracle.
+int compare_draft_outputs(const char* native_path, const char* fallback_path) {
+    std::ifstream native(native_path, std::ios::binary), fallback(fallback_path, std::ios::binary);
+    if (!native || !fallback) {
+        std::fprintf(stderr, "cannot open A3B comparison outputs\n");
+        return 2;
+    }
+    int cases = 0, failures = 0;
+    for (;;) {
+        int nhdr[5], fhdr[5];
+        native.read(reinterpret_cast<char*>(nhdr), sizeof(nhdr));
+        fallback.read(reinterpret_cast<char*>(fhdr), sizeof(fhdr));
+        if (native.gcount() == 0 && fallback.gcount() == 0 && native.eof() && fallback.eof()) break;
+        if (native.gcount() != (std::streamsize) sizeof(nhdr) || fallback.gcount() != (std::streamsize) sizeof(fhdr) ||
+            std::memcmp(nhdr, fhdr, sizeof(nhdr)) || nhdr[3] <= 0 || nhdr[4] <= 0) {
+            std::fprintf(stderr, "mismatched or truncated A3B comparison headers\n");
+            return 2;
+        }
+        const int heads = nhdr[3], dim = nhdr[4];
+        const size_t n = (size_t) heads * dim;
+        std::vector<float> a(2 * n), b(2 * n);
+        native.read(reinterpret_cast<char*>(a.data()), a.size() * sizeof(float));
+        fallback.read(reinterpret_cast<char*>(b.data()), b.size() * sizeof(float));
+        if (!native || !fallback) {
+            std::fprintf(stderr, "truncated A3B comparison outputs\n");
+            return 2;
+        }
+        double max_abs = 0, max_rel = 0;
+        bool ok = true;
+        for (int kind = 0; kind < 2; ++kind) {
+            for (int h = 0; h < heads; ++h) {
+                double ref_max = 0, err = 0;
+                for (int d = 0; d < dim; ++d) {
+                    const size_t i = (size_t) kind * n + (size_t) h * dim + d;
+                    if (!std::isfinite(a[i]) || !std::isfinite(b[i])) ok = false;
+                    ref_max = std::max(ref_max, std::fabs((double) b[i]));
+                    err = std::max(err, std::fabs((double) a[i] - b[i]));
+                }
+                max_abs = std::max(max_abs, err);
+                max_rel = std::max(max_rel, err / std::max(ref_max, 1e-6));
+                if (err > 1e-4 * std::max(ref_max, 1e-6)) ok = false;
+            }
+        }
+        std::printf("A3B native vs original cap %d width %d%s: max absolute %.6g, max per-head relative %.6g %s\n",
+                    nhdr[0], nhdr[1], nhdr[2] ? " masked" : "", max_abs, max_rel, ok ? "ok" : "FAIL");
+        ++cases;
+        if (!ok) ++failures;
+    }
+    if (!cases) {
+        std::fprintf(stderr, "no A3B comparison outputs\n");
+        return 2;
+    }
+    return failures ? 1 : 0;
 }
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 4 && !std::strcmp(argv[1], "--compare-a3b-draft"))
+        return compare_draft_outputs(argv[2], argv[3]);
+    if (argc == 3 && !std::strcmp(argv[1], "--a3b-draft-output"))
+        return a3b_draft(false, 1, argv[2]);
     if (argc > 1 && (!std::strcmp(argv[1], "--a3b-draft") || !std::strcmp(argv[1], "--a3b-draft-bench"))) {
         const int count = argc > 2 ? std::atoi(argv[2]) : 20;
         if (argc > 3 || count <= 0) {
