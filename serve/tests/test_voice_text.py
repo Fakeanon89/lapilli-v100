@@ -1,0 +1,136 @@
+"""(Lapilli, v0.14, the voice) What the voice says: numbers, times, dates and units in words, the Markdown taken off, and the
+stream cut into sentences while the model writes. Pocket TTS reads no digit at all (measured: « au 12 mars à 15 h » came out
+as noise), so the guarantee below matters: in French and English, no digit is ever left."""
+import re
+import unittest
+
+from serve import voice_text as vt
+
+
+class FrenchNumbers(unittest.TestCase):
+    def test_the_hard_ones(self):
+        for n, words in ((0, "zéro"), (16, "seize"), (17, "dix-sept"), (21, "vingt et un"), (22, "vingt-deux"), (70, "soixante-dix"),
+                         (71, "soixante et onze"), (72, "soixante-douze"), (80, "quatre-vingts"), (81, "quatre-vingt-un"),
+                         (91, "quatre-vingt-onze"), (99, "quatre-vingt-dix-neuf"), (100, "cent"), (101, "cent un"),
+                         (180, "cent quatre-vingts"), (200, "deux cents"), (201, "deux cent un"), (1000, "mille"),
+                         (1980, "mille neuf cent quatre-vingts"), (2000, "deux mille"), (2026, "deux mille vingt-six"),
+                         (200_000, "deux cent mille"), (1_000_000, "un million"), (3_200_000, "trois millions deux cent mille")):
+            self.assertEqual(vt.fr_number(n), words, n)
+        self.assertEqual(vt.fr_number(21, feminine=True), "vingt et une")
+        self.assertEqual(vt.fr_number(-7), "moins sept")
+
+    def test_ordinals(self):
+        for n, words in ((1, "premier"), (2, "deuxième"), (5, "cinquième"), (9, "neuvième"), (21, "vingt et unième"),
+                         (80, "quatre-vingtième"), (100, "centième")):
+            self.assertEqual(vt.fr_ordinal(n), words, n)
+        self.assertEqual(vt.fr_ordinal(1, feminine=True), "première")
+
+
+class FrenchText(unittest.TestCase):
+    def says(self, written, spoken):
+        self.assertEqual(vt.spoken(written, "fr"), spoken, written)
+
+    def test_times_dates_phones(self):
+        self.says("Le rendez-vous est fixé au 12 mars à 15 h, au 3e étage.",
+                  "Le rendez-vous est fixé au douze mars à quinze heures, au troisième étage.")
+        self.says("À 14h30, puis à 9 h 05.", "À quatorze heures trente, puis à neuf heures cinq.")
+        self.says("Il est 1 h, ou 0h15.", "Il est une heure, ou zéro heure quinze.")
+        self.says("Le 01/12/2026, ou 2026-12-12.", "Le premier décembre deux mille vingt-six, ou douze décembre deux mille vingt-six.")
+        self.says("le 12/03", "le douze mars.")
+        self.says("Appelle le 06 12 34 56 78.", "Appelle le zéro six, douze, trente-quatre, cinquante-six, soixante-dix-huit.")
+        self.says("Le 1er janvier, la 1re fois, le 21e jour.", "Le premier janvier, la première fois, le vingt et unième jour.")
+
+    def test_ranges_units_signs(self):
+        self.says("Entre 14h-16h.", "Entre quatorze heures et seize heures.")
+        self.says("De 10-20 % en 5-10 min.", "De dix à vingt pour cent en cinq à dix minutes.")
+        self.says("3,5 km à 70 °C, 1 ms, 21 min, 2 Go, 5 €, -3 °C.",
+                  "trois virgule cinq kilomètres à soixante-dix degrés Celsius, une milliseconde, vingt et une minutes, "
+                  "deux gigaoctets, cinq euros, moins trois degrés Celsius.")
+        self.says("2 998 jetons/s, n°5, R&D, 2 + 2 = 4.",
+                  "deux mille neuf cent quatre-vingt-dix-huit jetons par seconde, numéro cinq, R et D, deux plus deux égale quatre.")
+
+    def test_names_and_versions(self):
+        self.says("La V100 fait tourner Qwen3.6-35B-A3B, v0.13.0, GPT-4 et x86 à 16K.",
+                  "La V cent fait tourner Qwen trois point six trente-cinq B A trois B, v zéro point treize point zéro, GPT quatre "
+                  "et x quatre-vingt-six à seize K.")
+
+    def test_markdown_is_not_read(self):
+        self.says("## Titre\n\nVoici **deux** `points` :\n- un\n- [lien](https://exemple.fr/a?b=1)\n\n```python\nprint(42)\n```\n"
+                  "| A | B |\n|---|---|\n| 1 | 2 |\n\nFin 🙂 https://exemple.fr",
+                  "Titre. Voici deux points : un. lien. A, B. un, deux. Fin.")
+
+
+class EnglishText(unittest.TestCase):
+    def says(self, written, spoken):
+        self.assertEqual(vt.spoken(written, "en"), spoken, written)
+
+    def test_numbers(self):
+        self.says("It reads 2,998 tokens/s at 16K, 10-20% faster.",
+                  "It reads two thousand nine hundred ninety-eight tokens per second at sixteen K, ten to twenty percent faster.")
+        self.says("Between 3:05-4:00, the 2nd run took 1.5 s.",
+                  "Between three oh five and four o'clock, the second run took one point five seconds.")
+        self.says("On 2026-12-12, the 21st test.", "On December twelfth, two thousand twenty-six, the twenty-first test.")
+        self.assertEqual(vt.en_ordinal(1), "first")
+        self.assertEqual(vt.en_ordinal(20), "twentieth")
+        self.assertEqual(vt.en_ordinal(12), "twelfth")
+
+
+class NoDigitIsLeft(unittest.TestCase):
+    def test_french_and_english(self):
+        texts = ["Le 12 mars à 15 h", "06 12 34 56 78", "V100, A3B, RTX 5090, mp4, 4K", "3/4 de 1 000 000", "192.168.1.1:8080",
+                 "v0.13.0-v100.1", "10^3 et 2^10", "Q4_K_M, IQ4_XS", "1,234.56", "0,05 %", "2026-12-12T00:35:45", "« 14h30 » ?",
+                 "x=3.14159265358979", "commit ef26df5b9", "100 %", "H2O, CO2", "$5.50 ou 12,99 €", "1ère, 2ème, 3e", "007"]
+        for lang in ("fr", "en"):
+            for x in texts:
+                said = vt.spoken(x, lang)
+                self.assertFalse(re.search(r"\d", said), f"{lang}: {x!r} -> {said!r}")
+
+    def test_other_languages_are_left_alone(self):
+        self.assertEqual(vt.normalize("Am 12. März um 15 Uhr", "de"), "Am 12. März um 15 Uhr")
+
+
+class TheStream(unittest.TestCase):
+    TEXT = ("Bonjour ! M. Dupont arrive à 15 h. Voici un exemple, e.g. celui-ci :\n```python\nprint('3. non')\n```\n"
+            "Il y a deux points :\n1. Le premier. Il est court.\n2. Le second, qui est beaucoup plus long, avec des virgules, "
+            "des détails et encore des mots.\n\nVoilà, c'est tout.")
+
+    def pieces(self, text, step, lang="fr"):
+        s = vt.Sentences(lang)
+        out = []
+        for i in range(0, len(text), step):
+            out += s.feed(text[i:i + step])
+        return out + s.flush()
+
+    def test_nothing_is_lost_whatever_the_steps(self):
+        want = " ".join(self.TEXT.split())
+        for step in (1, 2, 3, 7, 50, 1000):
+            got = " ".join(" ".join(self.pieces(self.TEXT, step)).split())
+            self.assertEqual(got, want, f"step {step}")
+
+    def test_the_first_sentence_leaves_at_once(self):
+        s = vt.Sentences("fr")
+        self.assertEqual(s.feed("Bonjour"), [])
+        self.assertEqual(s.feed(" !"), [])
+        self.assertEqual(s.feed(" Je"), ["Bonjour !"])             # the end needs what follows to be sure
+
+    def test_a_long_first_sentence_leaves_at_a_comma(self):
+        s = vt.Sentences("fr")
+        out = s.feed("Je regarde ça tout de suite, et je te réponds dès que le modèle a fini de lire le message entier")
+        self.assertEqual(out, ["Je regarde ça tout de suite,"])
+
+    def test_abbreviations_and_decimals_do_not_cut(self):
+        # each sentence leaves as soon as it ends (the voice does not wait), never inside « M. » or « 1,8 »
+        self.assertEqual(self.pieces("M. Dupont est là. Il mesure 1,8 m. Voilà.", 1), ["M. Dupont est là.", "Il mesure 1,8 m.", "Voilà."])
+        self.assertEqual(self.pieces("It is 3.5 times faster, e.g. here. Done.", 1, "en")[0], "It is 3.5 times faster, e.g. here.")
+
+    def test_the_sentences_before_a_code_block_are_not_held(self):
+        s = vt.Sentences("fr")
+        self.assertEqual(s.feed("Voici le code"), [])
+        self.assertEqual(s.feed(" :\n```python\nprint("), ["Voici le code :"])
+        self.assertEqual(s.feed("1)\n"), [])
+        self.assertEqual(s.feed("```\nFin. "), ["```python\nprint(1)\n```\nFin."])
+        self.assertEqual(vt.spoken("```python\nprint(1)\n```\nFin.", "fr"), "Fin.")
+
+
+if __name__ == "__main__":
+    unittest.main()
