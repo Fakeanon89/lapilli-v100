@@ -23,7 +23,7 @@ from serve.handler import Server, serve
 from serve.router import Router
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
-from serve.tests.voice_fakes import SMALL_EAR, SPEECH, Client, a_voice, sound
+from serve.tests.voice_fakes import SMALL_EAR, SPEECH, Client, PlainClient, a_voice, sound
 from serve.util import websocket
 from serve.util.text import ByteTokenizer
 from serve.voice import VoiceError
@@ -241,6 +241,14 @@ class WholeServer(Case):
             return trusting.wrap_socket(plain(address, timeout=timeout), server_hostname="127.0.0.1")
         with mock.patch.object(websocket.socket, "create_connection", secure):
             c = Client(self, self.port)
+        self.speak(c)
+
+    def test_a_conversation_over_requests(self):
+        """What a phone does whose browser refuses the WebSocket of a certificate this server made."""
+        self.voice.change({"https": True})
+        self.speak(PlainClient(self, self.port, trusting=self.trusting()))
+
+    def speak(self, c):
         c.until("ready")
         c.tell("say", id=1, text="slowly " * 4 + ". Une autre phrase. ")                              # it speaks
         c.tell("said", id=1)

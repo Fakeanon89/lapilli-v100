@@ -16,7 +16,7 @@ from serve.handler import serve
 from serve.router import Router
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
-from serve.tests.voice_fakes import AROUND, CUT, HUM, LEFT_IN_THE_AIR, NOISE, SMALL_EAR, SPEECH, Client, a_voice, sound
+from serve.tests.voice_fakes import AROUND, CUT, HUM, LEFT_IN_THE_AIR, NOISE, SMALL_EAR, SPEECH, Client, OverRequests, PlainClient, a_voice, sound
 from serve.util import websocket
 from serve.util.text import ByteTokenizer
 
@@ -24,6 +24,7 @@ QWEN = Path(__file__).resolve().parents[2] / "serve/chat_template.jinja"
 
 
 class Case(unittest.TestCase):
+    CLIENT = Client
     key = ""
 
     def setUp(self):
@@ -45,7 +46,7 @@ class Case(unittest.TestCase):
         return SMALL_EAR                                 # the processor's: no card is looked for
 
     def client(self, **kw):
-        c = Client(self, self.port, **kw)
+        c = self.CLIENT(self, self.port, **kw)
         c.ready = c.until("ready")
         return c
 
@@ -364,6 +365,85 @@ class Trouble(Case):
         self.assertEqual(c.next(), {"type": "closed", "code": 1001})
         c = Client(self, self.port)
         self.assertEqual(c.until("error")["code"], "off")
+
+
+class TalkOverRequests(Talk):
+    """The whole of it again, for a browser that refuses the WebSocket (serve/voice_http.py)."""
+    CLIENT = PlainClient
+
+
+class SpeakingOverRequests(Speaking):
+    CLIENT = PlainClient
+
+
+class Requests(Case):
+    CLIENT = PlainClient
+
+    def test_the_client_leaves(self):
+        c = self.client()
+        self.assertEqual(len(self.voice.sessions), 1)
+        self.assertEqual(list(self.voice.talks), [c.ws.id])
+        c.ws.close()                                                         # it says so
+        for _ in range(100):
+            if not self.voice.sessions and not self.voice.talks:
+                break
+            time.sleep(0.02)
+        self.assertEqual((len(self.voice.sessions), self.voice.talks), (0, {}))
+
+    def test_the_client_vanishes(self):
+        with mock.patch.object(voice_session, "BEAT_S", 0.1):
+            c = self.client()
+            c.ws.down.sock and c.ws.down.sock.close()
+            c.ws.rfile.close()                                               # the answer's connection cut, nothing said
+            for _ in range(200):
+                if not self.voice.sessions:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(len(self.voice.sessions), 0)                    # seen at the next sign of life
+
+    def test_signs_of_life(self):
+        with mock.patch.object(voice_session, "BEAT_S", 0.05), mock.patch.object(voice_session, "SILENT_S", 0.5):
+            c = self.client()
+            end = time.monotonic() + 1.2                                     # it says nothing, but gives them back
+            got = threading.Thread(target=c.ws.receive)
+            got.start()
+            while time.monotonic() < end:
+                self.assertEqual(len(self.voice.sessions), 1)
+                time.sleep(0.05)
+            self.voice.change({"on": False})
+            got.join(5)
+
+    def test_what_is_refused(self):
+        c = self.client()
+        self.assertEqual(c.ws.post(b"B\x05\0\0\0abc"), 400)                  # longer than its request
+        self.assertEqual(c.ws.post(b"Z\0\0\0\0"), 400)
+        self.assertEqual(c.ws.post(b"T\x01\0\0\0\xff"), 400)                 # not a text
+        self.assertEqual(c.ws.post(b"", "nobody"), 404)
+        self.assertEqual(c.ws.post(b""), 204)
+        c.ws.send_text("{")                                                  # a wrong message is said, as over a WebSocket
+        self.assertEqual(c.until("error")["what"], "message")
+        for start, headers, status in (({"type": "hello"}, {}, 400), ({"type": "start"}, {"Origin": "https://elsewhere.example"}, 403)):
+            o = OverRequests(self.port, start, headers)
+            self.addCleanup(o.down.close)
+            self.assertEqual(o.status, status)
+
+    def test_turned_off_meanwhile(self):
+        c = self.client()
+        self.voice.change({"on": False})
+        self.assertEqual(c.until("bye")["why"], "off")
+        self.assertEqual((c.next()["type"], c.ws.close_code), ("closed", 1001))
+        self.assertEqual(c.ws.post(b""), 404)
+
+
+class RequestsWithAKey(Case):
+    key = "secret"
+
+    def test_the_key_is_the_request_s(self):
+        o = OverRequests(self.port, {"type": "start"})
+        self.addCleanup(o.down.close)
+        self.assertEqual(o.status, 401)
+        c = PlainClient(self, self.port, headers={"Authorization": "Bearer secret"})
+        self.assertEqual(c.until("ready")["lang"], "fr")
 
 
 class Who(Case):

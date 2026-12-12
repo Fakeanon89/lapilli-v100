@@ -1,5 +1,7 @@
 """What the voice's tests share: a voice folder whose programs are the stand-ins of fixtures/voice, a machine with two cards, and
 a client that speaks the voice's WebSocket."""
+import contextlib
+import http.client
 import json
 import os
 import struct
@@ -13,6 +15,7 @@ import numpy as np
 from serve import voice_companions as K
 from serve.util import websocket
 from serve.voice import Voice, VoiceConfig
+from serve.voice_http import HEAD
 from serve.voice_place import Card
 from serve.voice_sound import AFTER, BEFORE, RATE, STEP
 
@@ -142,3 +145,74 @@ class Client:
     def sounds(self, ident):
         """The seconds of sound got of an answer."""
         return sum(len(m[2]) for m in self.got if isinstance(m, tuple) and m[0] == ident) / 48000
+
+
+class OverRequests:
+    """A WebSocket's part over plain requests (serve/voice_http.py), as the page plays it for a browser that refuses one."""
+
+    def __init__(self, port, start, headers=None, trusting=None):
+        self.headers = headers or {}
+
+        def connection():
+            return http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=trusting) if trusting else http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.down = connection()
+        self.down.request("POST", "/api/voice/talk", json.dumps(start), {"Content-Type": "application/json", **self.headers})
+        self.sock = self.down.sock                           # (the answer takes it: its end is the connection's)
+        self.rfile = self.down.getresponse()
+        self.status, self.close_code = self.rfile.status, None
+        if self.status == 200:
+            self.id = json.loads(self.receive())["id"]
+            self.up = connection()
+
+    def post(self, body, ident=None):
+        self.up.request("POST", f"/api/voice/talk/{ident or self.id}", body, self.headers)
+        r = self.up.getresponse()
+        r.read()
+        return r.status
+
+    def send_text(self, text):
+        self.post(HEAD.pack(b"T", len(text.encode())) + text.encode())
+
+    def send_binary(self, data):
+        self.post(HEAD.pack(b"B", len(data)) + data)
+
+    def receive(self):
+        while True:
+            try:
+                head = self.rfile.read(HEAD.size)
+                kind, n = HEAD.unpack(head) if len(head) == HEAD.size else (b"C", 0)
+                data = self.rfile.read(n)
+            except OSError:                                  # (a test's own short wait)
+                return None
+            if kind == b"V":
+                continue
+            if kind == b"P":
+                self.post(HEAD.pack(b"P", 0))
+                continue
+            if kind == b"C":
+                self.close_code = struct.unpack("<H", data[:2])[0] if len(data) > 1 else None
+                return None
+            return data.decode() if kind == b"T" else data
+
+    def ping(self):
+        self.post(HEAD.pack(b"P", 0))
+
+    def close(self):
+        if self.status == 200:
+            with contextlib.suppress(OSError, http.client.HTTPException):      # it may be over already
+                self.post(HEAD.pack(b"C", 0))
+            self.up.close()
+        self.down.close()
+
+
+class PlainClient(Client):
+    """The same client, without a WebSocket."""
+
+    def __init__(self, case, port, start=None, headers=None, trusting=None, **kw):
+        self.case, self.got = case, []
+        self.ws = OverRequests(port, {"type": "start", **(start or {}), **kw}, headers, trusting)
+        case.addCleanup(self.close)
+
+    def hear(self, *sounds):
+        pcm = b"".join(sounds)                               # as a page does: all that waits, in one request
+        self.ws.post(b"".join(HEAD.pack(b"B", len(p)) + p for p in (pcm[i:i + 1024] for i in range(0, len(pcm), 1024))))

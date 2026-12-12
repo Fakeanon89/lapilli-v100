@@ -707,6 +707,8 @@ def make_handler(target: Service | Router):
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
                 if path.startswith("/v1/audio/"):
                     return self._audio(path)                 # (Lapilli, v0.14) the voice, by OpenAI's routes (serve/voice_api.py)
+                if path == "/api/voice/talk" or path.startswith("/api/voice/talk/"):
+                    return self._voice_talk(path[len("/api/voice/talk/"):])
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
@@ -1249,6 +1251,49 @@ def make_handler(target: Service | Router):
                 return ws.close(1008, "missing or wrong API key")
             self.connection.settimeout(SILENT_S)
             Session(v, ws).run(start)
+
+        def _voice_talk(self, ident: str) -> None:
+            """(Lapilli, v0.14) POST /api/voice/talk: the same conversation over plain requests (serve/voice_http.py), for a browser or a
+            proxy that refuses the WebSocket; with its id, what the client says in it. The key came in the request's header."""
+            v = getattr(router, "voice", None)
+            if v is None:
+                return self._json(404, {"error": {"message": "this server has no voice (--voice-dir)"}})
+            if not self._own_origin():
+                return self._json(403, {"error": {"message": "the voice answers only the server's own page"}})
+            from serve.voice_http import TALK_MAX, Talk
+            body = self._body(TALK_MAX)
+            if ident:
+                talk = v.talks.get(ident)
+                if talk is None or talk.over:
+                    return self._json(404, {"error": {"message": "this conversation is over"}})
+                talk.take(body)
+                self.send_response(204)
+                self.end_headers()
+                return
+            start = json.loads(body or b"null")
+            if not isinstance(start, dict) or start.get("type") != "start":
+                raise ValueError("the first message starts the conversation")
+            from serve.voice_session import SILENT_S, Session
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")      # proxies pass each piece at once
+            self.send_header("Connection", "close")          # its end is the answer's
+            self.end_headers()
+
+            def write(data: bytes) -> None:
+                self.wfile.write(data)
+                self.wfile.flush()
+            talk = Talk(write, SILENT_S)
+            v.talks[talk.id] = talk
+            try:
+                talk.send_text(json.dumps({"type": "talk", "id": talk.id}))
+                Session(v, talk).run(start)
+            except ConnectionError:                          # they left at once
+                pass
+            finally:
+                v.talks.pop(talk.id, None)
+                talk.close()
 
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""

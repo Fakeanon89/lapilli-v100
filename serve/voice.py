@@ -154,6 +154,7 @@ class Voice:
         # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
         self.mouths: collections.OrderedDict = collections.OrderedDict()
         self._said_by: dict[str, tuple] = {}                 # language -> (what its voice was chosen from, when, the voice): _speaker()
+        self.talks: dict = {}                                # id -> a conversation over plain requests (serve/voice_http.py)
         self._stifled = False                                # the processor is full: the ear works with one thread (_pace)
         self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, engine, why}: it stopped there, no card is tried again
         self.sessions: set = set()

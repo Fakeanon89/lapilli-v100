@@ -126,14 +126,63 @@ const Voix = (() => {
     if (moi && navigator.wakeLock && document.visibilityState === "visible") navigator.wakeLock.request("screen").then((v) => { if (s === moi) moi.veille = v; else v.release(); }).catch(() => {});
   }
 
+  /** The same conversation over plain requests (serve/voice_http.py): Safari refuses a WebSocket to a certificate that it has just let the
+   *  page have, and some proxies refuse them all. What is needed of a WebSocket, under the same names. */
+  function parRequetes(debut) {
+    const l = {readyState: 0, onmessage: null, onclose: null}, c = new AbortController(), T = 84, B = 66, P = 80, C = 67, V = 86;
+    let id = "", file = [], enVol = false;
+    const trame = (sorte, x) => {
+      const d = typeof x === "string" ? new TextEncoder().encode(x) : new Uint8Array(x), t = new Uint8Array(5 + d.length);
+      t[0] = sorte; new DataView(t.buffer).setUint32(1, d.length, true); t.set(d, 5);
+      return t;
+    };
+    const poster = (corps, plus = {}) => fetch(`api/voice/talk/${id}`, {method: "POST", headers: entetes(), body: corps, ...plus});
+    const fin = (code = 1006) => { if (l.readyState === 3) return; l.readyState = 3; c.abort(); if (l.onclose) l.onclose({code}); };
+    async function pousser() {                       // one request at a time, with all that waits
+      if (enVol) return;
+      enVol = true;
+      while (file.length && l.readyState === 1) {
+        try { if (!(await poster(new Blob(file.splice(0)))).ok) fin(); } catch (e) { fin(); }
+      }
+      enVol = false;
+    }
+    l.send = (x) => { file.push(trame(typeof x === "string" ? T : B, x)); pousser(); };
+    l.close = () => {
+      if (l.readyState === 1) poster(trame(C, ""), {keepalive: true}).catch(() => {});
+      l.readyState = 3;
+      c.abort();
+    };
+    (async () => {
+      const r = await fetch("api/voice/talk", {method: "POST", headers: entetes(true), body: JSON.stringify(debut), signal: c.signal});
+      if (!r.ok) { fin(r.status === 401 || r.status === 403 ? 1008 : 1006); return; }
+      const lecteur = r.body.getReader();
+      let reste = new Uint8Array(0);
+      for (let m = await lecteur.read(); !m.done; m = await lecteur.read()) {
+        const tout = new Uint8Array(reste.length + m.value.length);
+        tout.set(reste); tout.set(m.value, reste.length);
+        let i = 0;
+        for (let n; i + 5 <= tout.length && i + 5 + (n = new DataView(tout.buffer).getUint32(i + 1, true)) <= tout.length; i += 5 + n) {
+          const sorte = tout[i], d = tout.slice(i + 5, i + 5 + n);
+          if (l.readyState === 3) return;
+          if (sorte === V) continue;                 // nothing: it pushed out what was before it
+          if (sorte === P) { file.push(trame(P, "")); pousser(); }
+          else if (sorte === C) { fin(new DataView(d.buffer).getUint16(0, true)); return; }
+          else if (!id) { id = JSON.parse(new TextDecoder().decode(d)).id; l.readyState = 1; pousser(); }
+          else l.onmessage({data: sorte === T ? new TextDecoder().decode(d) : d.buffer});
+        }
+        reste = tout.slice(i);
+      }
+      fin();
+    })().catch(() => fin());
+    return l;
+  }
+
   function brancher(moi) {
+    const debut = {type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient, tongue: LANGUE};
     const u = new URL("api/voice/ws", location.href);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
     u.hash = "";
-    const ws = moi.ws = new WebSocket(u.href);
-    ws.binaryType = "arraybuffer";
-    ws.onopen = () => ws.send(JSON.stringify({type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient, tongue: LANGUE}));
-    ws.onmessage = ({data}) => {
+    const recevoir = ({data}) => {
       if (s !== moi) return;
       if (typeof data === "string") recu(JSON.parse(data));
       else {
@@ -141,11 +190,19 @@ const Voix = (() => {
         if (moi.rep && id === moi.rep.id) { const son = data.slice(8); moi.rep.recu += son.byteLength / 2 / RATE; moi.voix.port.postMessage({id, son}, [son]); }
       }
     };
-    ws.onclose = (e) => {
+    const finir = (e) => {
       if (s !== moi) return;
       fermer(moi.adieu || (e.code === 1008 ? tr("The server refused: check the API key (About > Page settings).", "Le serveur a refusé\u00a0: vérifie la clé d'API (À propos › Réglages de la page).")
         : tr("The connection to the server was lost.", "La connexion avec le serveur a été perdue.")));
     };
+    let ouverte = false;
+    const secours = () => { if (s !== moi || moi.ws !== ws) return; Object.assign(moi.ws = parRequetes(debut), {onmessage: recevoir, onclose: finir}); };
+    let ws = null;
+    try { ws = moi.ws = new WebSocket(u.href); } catch (e) { secours(); return; }
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => { ouverte = true; ws.send(JSON.stringify(debut)); };
+    ws.onmessage = recevoir;
+    ws.onclose = (e) => (ouverte ? finir(e) : secours());      // refused before it was open
   }
 
   function lacher(x) {

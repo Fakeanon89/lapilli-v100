@@ -28,6 +28,10 @@ server with `--https`): the server then answers `https://` too, at the same addr
 the browser warns you once. With a certificate of your own (mkcert's, Tailscale's), give it with `--https-cert` and `--https-key`, and
 there is no warning.
 
+Safari, on an iPhone or an iPad, accepts the page after its warning and then refuses it a WebSocket; some proxies refuse every WebSocket.
+The conversation then goes over plain requests by itself, a tenth of a second later. We have no iPhone: this was tried in WebKit, Firefox and
+Chromium on a computer, the WebSocket refused.
+
 ## What listens, and what speaks
 
 Three small programs run beside the chat model, each a process of its own. They start with a conversation and stop ten minutes after the
