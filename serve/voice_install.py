@@ -26,10 +26,10 @@ OPENED = 4                      # an opened archive weighs at most about this ma
 class VoiceInstaller(Installer):
     KEEP_PART_ON_CANCEL = False
 
-    def __init__(self, folder: str, plat: str | None = None, opener=None):
+    def __init__(self, folder: str, plat: str | None = None, opener=None, speech: bool = True):
         super().__init__(folder, opener=opener)
         self.folder = self.models                        # the voice folder, under the name this module uses
-        self.items = C.items(plat)
+        self.items = C.items(plat, speech)
 
     # ------------------------------------------------------------------------------------------------ what is there
     def _mark(self, f: C.File) -> Path:
@@ -47,12 +47,17 @@ class VoiceInstaller(Installer):
         item = self.items.get(key)
         return item is not None and all(self.has(f) for f in item.files)
 
-    def plan(self, key: str) -> dict | None:
-        """What Download would do for this item: how many files, how much to download, whether it can; None: no such item."""
-        item = self.items.get(key)
-        if item is None:
+    def missing(self, keys: list) -> list[C.File]:
+        """The files of these items that are not here, each once: an ear and a voice may share their program."""
+        return [f for f in {(f.dest, f.sha256): f for k in keys for f in self.items[k].files}.values() if not self.has(f)]
+
+    def plan(self, keys) -> dict | None:
+        """What Download would do for an item, or for several at once: how many files, how much to download, whether it can; None: no
+        such item."""
+        keys = [keys] if isinstance(keys, str) else list(keys)
+        if not keys or any(k not in self.items for k in keys):
             return None
-        missing = [f for f in item.files if not self.has(f)]
+        missing = self.missing(keys)
         download = sum(f.size for f in missing)
         need = download + sum(f.size * (OPENED - 1) for f in missing if f.unpack)
         free = shutil.disk_usage(self._existing(self.folder)).free
@@ -60,7 +65,7 @@ class VoiceInstaller(Installer):
         if missing and free < need + MARGIN:
             why = f"It needs {_gb(need + MARGIN)} free on this disk; {_gb(free)} are free."
         return {"files": len(missing), "download": download, "disk": need, "free": free, "blocked": why,
-                "licenses": [{"name": C.LICENSES[k][0], "url": C.LICENSES[k][1]} for k in item.licenses]}
+                "licenses": [{"name": C.LICENSES[x][0], "url": C.LICENSES[x][1]} for x in dict.fromkeys(x for k in keys for x in self.items[k].licenses)]}
 
     # -------------------------------------------------------------------------------------------------- the install
     def start(self, keys, accept, done=None) -> dict:
@@ -72,15 +77,10 @@ class VoiceInstaller(Installer):
             raise InstallError("These voice files cannot be downloaded from the page.")
         if accept is not True:
             raise InstallError("Accept the licenses first.")
-        files, seen = [], set()
-        for k in keys:
-            blocked = self.plan(k)["blocked"]
-            if blocked:
-                raise InstallError(blocked)
-            for f in self.items[k].files:
-                if (f.dest, f.sha256) not in seen and not self.has(f):
-                    seen.add((f.dest, f.sha256))
-                    files.append(f)
+        blocked = self.plan(keys)["blocked"]
+        if blocked:
+            raise InstallError(blocked)
+        files = self.missing(keys)
         if not files:
             raise InstallError("These files are already here.")
         self.cancel_flag.clear()

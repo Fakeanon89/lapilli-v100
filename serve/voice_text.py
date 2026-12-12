@@ -482,23 +482,58 @@ def spoken(piece: str, lang: str) -> str:
 
 
 # --------------------------------------------------------------------------------------------- what was heard: a whole sentence?
+# the sounds of someone who looks for a word
+_FILLER = r"(?:e+u+h+|h+e+u+|h+u*m+|m+h*m+|u+h+m*|u+m+|ä+h+m*|e+h+m+)"
+_FILLERS = rf"(?<![\w'’-]){_FILLER}(?:[\s,.…]+{_FILLER})*(?![\w'’-])"
+_LAST_FILLER = re.compile(rf"(?:^|[\s,.…]){_FILLER}[\s.,…?!]*$", re.IGNORECASE)
+_A_FILLER = re.compile(rf"([,;.?!]|^)?\s*{_FILLERS}\s*([,;]|\.\.\.|…)?\s*(\w?)", re.IGNORECASE)
+_AGAIN = re.compile(rf"\b([\w'’-]+(?:\s+[\w'’-]+){{0,3}})[\s,]+{_FILLERS}[\s,]+\1\b", re.IGNORECASE)     # « je suis, euh, je suis »
+# said twice in a row, a stammer: never « nous nous », « vous vous », « très très »
+_STAMMER = re.compile(r"\b(je|tu|il|elle|on|le|la|les|un|une|des|du|de|et|que|qui|à|au|aux|dans|pour|sur|avec|mon|ma|mes|ce|cette|est|the|an?|and|of|to|"
+                      r"in|is|i|it|my|for|on|with)(?:\s+\1\b)+", re.IGNORECASE)
+
+
 def unfinished(text: str) -> bool:
-    """Whether the words heard so far stop in the middle of a sentence, as the ear wrote them: it ends a whole one with a point, and
-    one left in the air with « ... », a comma or nothing. Measured on 539 requests spoken in French (MInDS-14): it says so of 107
-    pauses in the middle and of 2 ends, both of recordings cut short; a list of words that cannot end a sentence added
-    nothing to that."""
+    """Whether the words heard so far stop in the middle of a sentence, as the ear wrote them word for word: it ends a whole one with a
+    point, and one left in the air with « ... », a comma or nothing; and a person who ends on « euh » goes on. Measured on 447 pauses of
+    people who spoke French to a bank (MInDS-14): it says so of 53 of the 193 in the middle of a request, 16 of them for the « euh », and
+    of none of the 254 ends; a list of words that cannot end a sentence added nothing to that."""
     said = text.strip().rstrip("\"'»”) ")
-    return bool(said) and (said.endswith(("...", "…")) or said[-1] not in ".?!。？！")
+    return bool(said) and (said.endswith(("...", "…")) or said[-1] not in ".?!。？！" or bool(_LAST_FILLER.search(said)))
+
+
+def without_fillers(text: str) -> str:
+    """What was said as one would write it down: no « euh », no small word said twice; « j'aimerais euh. » is « j'aimerais… »."""
+    left = bool(_LAST_FILLER.search(text))
+
+    def gone(m) -> str:
+        before, after, letter = m[1], m[2], m[3]
+        if before is not None and before not in ",;":        # the first word of a sentence: the next one is
+            return f"{before} {letter.upper()}"
+        return f"{before or (after if after in (',', ';') else '')} {letter}"
+    text = _A_FILLER.sub(gone, _AGAIN.sub(r"\1", text))
+    text = re.sub(r"\s+([,;.…])", r"\1", re.sub(r"\s+", " ", _STAMMER.sub(r"\1", text))).strip(" ,;")
+    if left:
+        text = text.rstrip(" ,;.?!…") + "…"
+    return text[:1].upper() + text[1:] if any(c.isalnum() for c in text) else ""
 
 
 # ---------------------------------------------------------------------------------------------------- what language a text is in
-_COMMON = {"fr": frozenset("le la les un une des du de et est en que qui ne pas pour dans sur au aux avec ce cette il elle je tu nous vous ils mais ou où plus".split()),
-           "en": frozenset("the a an of and is are in to that it for on with as this you he she we they but or not be was were have has i".split())}
+# words of one of the two and never of the other (« on », « a », « as », « or » are left out). On 1,131 spoken requests (MInDS-14) the first
+# word tells the right language of 89%, the first three of 98%, and never the wrong one
+_COMMON = {"fr": frozenset("""le la les un une des du de et est en que qui ne pas pour dans sur au aux avec ce cette il elle je tu nous vous ils mais où
+                              plus oui non merci bonjour bonsoir salut pourquoi comment quand quel quelle quoi ça c' j' l' d' qu' n' s' m' t' accord
+                              voilà bien très ai ont sont suis sommes êtes fait faire dit peut peux veux voudrais tout tous toute rien ici là alors donc
+                              si se sa ses mon ma mes ta tes leur notre votre être avoir été par sans moi toi lui ou cela ceci aussi""".split()),
+           "en": frozenset("""the of and is are in to that it for with this you he she we they not be was were have has had i yes no thanks thank hello
+                              hi why how when what where which who please well very do does did can could would should will my your his her our their
+                              its i' it' that' what' don' can' let' isn' doesn' didn' won' there' he' she' we' you' they' from at by there here been
+                              about just like know think want need get so if then""".split())}
 
 
-def guess_language(text: str) -> str:
-    """The language of a text whose reader must be chosen: the one whose most common words it holds most of, French when neither
-    does (a name, a number: both read it)."""
-    words = re.findall(r"[^\W\d_]+", text.lower().replace("’", "'"))
-    count = {lang: sum(w in common for w in words) for lang, common in _COMMON.items()}
-    return max(count, key=lambda lang: count[lang])
+def guess_language(text: str, lead: int = 1) -> str | None:
+    """The language of a text, of those the voices speak: the one whose most common words it holds most of. None when nothing tells
+    it (a name, a number), or when it does not lead the next one by this many words."""
+    words = re.findall(r"[^\W\d_]+'?", text.lower().replace("’", "'"))     # « c' » is French, « it' » English
+    count = sorted(((sum(w in common for w in words), lang) for lang, common in _COMMON.items()), reverse=True)
+    return count[0][1] if count[0][0] - count[1][0] >= lead else None

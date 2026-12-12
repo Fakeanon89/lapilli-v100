@@ -124,7 +124,7 @@ const Voix = (() => {
     u.hash = "";
     const ws = moi.ws = new WebSocket(u.href);
     ws.binaryType = "arraybuffer";
-    ws.onopen = () => ws.send(JSON.stringify({type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient}));
+    ws.onopen = () => ws.send(JSON.stringify({type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient, tongue: LANGUE}));
     ws.onmessage = ({data}) => {
       if (s !== moi) return;
       if (typeof data === "string") recu(JSON.parse(data));

@@ -14,8 +14,6 @@ RUNTIME = {
          12608406, "1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147"),
         ("https://files.pythonhosted.org/packages/07/ff/c797464da311c580ec477077a5c65d7841599a46c35392b5978c0a5ae9a4/onnxruntime-1.32.0-cp311-cp311-win_amd64.whl",
          16695880, "d7e0c45cc5f456ad7805e6dd256a7662736cda9c2fd17becae194eb3c2f6df72"),
-        ("https://files.pythonhosted.org/packages/b4/80/ae4dee0244d9053631764e3ee52493432c54e181fd37d777951329f39c30/onnx_asr-0.13.0-py3-none-any.whl",
-         340379, "086b6b8caf6986e23d80a992dec4066e4427df315345a0bb0f342002861141cd"),
     ],
     "linux": [
         ("https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.11.18%2B20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
@@ -24,11 +22,9 @@ RUNTIME = {
          16918164, "89cd468399cfd2504718f0ba50e410dca55a170b61a02ad92bb18c8a65186e93"),
         ("https://files.pythonhosted.org/packages/1d/46/e6f356c9539d2eed44126de3421a81e217da2ad91b22dc11b379cb1e384f/onnxruntime-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl",
          27773237, "5a34fc4dfeb5a7b4a74c95dcba1e773d722abda720b474edf1b0c419dc6d163d"),
-        ("https://files.pythonhosted.org/packages/b4/80/ae4dee0244d9053631764e3ee52493432c54e181fd37d777951329f39c30/onnx_asr-0.13.0-py3-none-any.whl",
-         340379, "086b6b8caf6986e23d80a992dec4066e4427df315345a0bb0f342002861141cd"),
     ],
 }
-RUNTIME_VERSION = "3.11.18-20261211-2.4.6-1.32.0-0.13.0"
+RUNTIME_VERSION = "3.11.18-20261211-2.4.6-1.32.0"
 
 SILERO_VAD = ("https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad_16k_op15.onnx",
               1250932, "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b")
@@ -38,20 +34,17 @@ REPOS = {
     "smart-turn": ("pipecat-ai/smart-turn-v3", "f766f81d3cfdf7737ac64aad813d91bbfd56bf93", {
         "smart-turn-v3.2-cpu.onnx": (8679182, "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"),
     }),
-    "parakeet-v3": ("istupakov/parakeet-tdt-0.6b-v3-onnx", "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce", {
-        "config.json": (97, "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
-        "decoder_joint-model.int8.onnx": (18202004, "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"),
-        "encoder-model.int8.onnx": (652183999, "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
-        "vocab.txt": (93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    "cohere-nano": ("sakasegawa/cohere-transcribe-2.0-nano-GGUF", "4155e4a616703c5ca9c62e75b3fb73c12abaaecf", {
+        "cohere-transcribe-456M-v2.0-Q8_0.gguf": (493259520, "5c697c255404e2dfc006c96500d34db677f2c750172065f5ff1ff3ce982fc672"),
     }),
-    "canary-1b-v2": ("istupakov/canary-1b-v2-onnx", "5ebc1520cef7b6b318b3526ad17adbfe00bc1bfc", {
-        "config.json": (68, "f90ace8e35326dcd47c7330b230644fa0835083ed1e89e2f59aa08ba10d74f54"),
-        "decoder-model.int8.onnx": (170040374, "52d83aa7aad41fbbe4f9dfcd341d784735a6eb4c6eb0d3290fc27a0d8ac39abf"),
-        "encoder-model.int8.onnx": (859078138, "6d96e9945898e5ace48f4efecd459ca1df81859730be27b8af6b197639403ee1"),
-        "vocab.txt": (208022, "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3"),
+    "cohere": ("sakasegawa/cohere-transcribe-2.0-GGUF", "2216e3e003943341daeebb0bdcd82cf9f749c188", {
+        "cohere-transcribe-2.1B-v2.0-Q8_0.gguf": (2294619296, "1c4cd29d85424305b0f9b0b16b730a153e36fd0dd80f1e66a0f2f120c31caf7a"),
     }),
-    "whisper": ("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1", {
-        "ggml-large-v3-turbo.bin": (1624555275, "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"),
+    "qwen3": ("sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF", "fd9df9364613a92a86b4137074bc281204823033", {
+        "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf": (1213534464, "f606ea3981aa42762b16db9a94826d2d560eb60f0b102001618f40d5a2f78cc6"),
+    }),
+    "qwen3-1.7b": ("sakasegawa/Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF", "a72e6c6575d67652488cdffc1c863215a9899978", {
+        "Qwen3-TTS-12Hz-1.7B-CustomVoice-Q8_0.gguf": (2287780352, "1bc0ef69547c003507b6536639a6080c8856382f4d0963b15d4475528330592d"),
     }),
 }
 
@@ -62,6 +55,12 @@ PROGRAMS = {
                     7914990, "98753041f2e65744b989776f87bccb93f1f574a08afe1890c5427ec94cd6309c"),
         "linux": ("https://github.com/kyutai-labs/pocket-tts/releases/download/v4.0.1/pocket-tts-3.3.0-x86_64-unknown-linux-gnu.tar.gz",
                     8641335, "9abff0aa138a804e44052952d8c3bdaae247fb267ca8f4b83fe178897d1a0559"),
+    },
+    "speech": {
+        "windows": ("https://github.com/nyosegawa/speech.cpp/releases/download/v0.17.0/speech-0.17.0-windows-x64-vulkan.zip",
+                    30189743, "eafa1bbf43f8d5476fc0c3c11a2d5d1eae0ffb845ca691fc76d449e6df050dda"),
+        "linux": ("https://github.com/nyosegawa/speech.cpp/releases/download/v0.17.0/speech-0.17.0-linux-x64-cpu.zip",
+                    7128790, "61aec9484ee197686518c26014a5f2bcb975e3e859d33da5ff358abf585964e5"),
     },
 }
 

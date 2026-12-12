@@ -15,7 +15,7 @@ from serve.handler import serve
 from serve.router import Router
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
-from serve.tests.voice_fakes import AROUND, CUT, EVERYTHING, HUM, LEFT_IN_THE_AIR, SPEECH, Client, a_voice, sound
+from serve.tests.voice_fakes import AROUND, CUT, HUM, LEFT_IN_THE_AIR, NOISE, SMALL_EAR, SPEECH, Client, a_voice, sound
 from serve.util import websocket
 from serve.util.text import ByteTokenizer
 
@@ -41,7 +41,7 @@ class Case(unittest.TestCase):
         self.port = self.httpd.server_port
 
     def here(self):
-        return EVERYTHING - {"ear:whisper"}              # the processor's ear: its text says how long the sound was
+        return SMALL_EAR                                 # the processor's: no card is looked for
 
     def client(self, **kw):
         c = Client(self, self.port, **kw)
@@ -53,7 +53,7 @@ class Talk(Case):
     def test_a_turn(self):
         c = self.client()
         self.assertEqual((c.ready["rate"], c.ready["lang"], c.ready["hold"], c.ready["voice"]), (24000, "fr", False, "pocket:estelle"))
-        self.assertEqual((c.ready["ear"]["engine"], c.ready["ear"]["where"]), ("canary-1b-v2", "cpu"))
+        self.assertEqual((c.ready["ear"]["engine"], c.ready["ear"]["where"]), ("cohere-nano", "cpu"))
         c.hear(sound(1.0), sound(1.6, SPEECH), sound(0.6))
         heard = c.until("heard")
         self.assertEqual(c.kinds(), ["ready", "speech", "turn", "heard"])
@@ -112,7 +112,7 @@ class Talk(Case):
     def test_a_long_turn_is_written_a_part_at_a_time(self):
         c = self.client()
         heard, hear = [], self.voice.hear
-        self.voice.hear = lambda pcm, lang: heard.append(round(len(pcm) / 32000, 1)) or hear(pcm, lang)
+        self.voice.hear = lambda pcm, lang, live: heard.append(round(len(pcm) / 32000, 1)) or hear(pcm, lang, live)
         c.hear(sound(0.5), sound(9.0, SPEECH), sound(0.3), sound(2.0, SPEECH), sound(0.3), sound(2.0, CUT), sound(0.3), sound(1.2, SPEECH), sound(0.5))
         out = c.until("heard")
         self.assertEqual(c.kinds(), ["ready", "speech", "speech", "speech", "speech", "turn", "heard"])
@@ -130,6 +130,33 @@ class Talk(Case):
         self.assertNotIn("turn", c.kinds())
         c.hear(sound(0.6, HUM), sound(0.5), sound(1.0, SPEECH), sound(0.5))                           # « hum… oui, voilà. »: one turn
         self.assertTrue(c.until("heard")["text"].endswith("s fr."))
+
+    def test_a_sneeze(self):
+        c = self.client()
+        c.hear(sound(0.5), sound(0.5, NOISE), sound(0.4))                                             # a voice, for the detectors
+        c.until("silence")
+        c.hear(sound(2.5))
+        self.assertEqual(c.until("heard")["text"], "")
+        self.assertNotIn("turn", c.kinds())
+
+    def test_either_language(self):
+        self.voice.change({"language": "auto"})
+        c = self.client(start={"tongue": "en"})                                                       # the page's
+        self.assertEqual((c.ready["lang"], c.ready["tongue"]), ("auto", "en"))
+        c.hear(sound(0.5), sound(0.6, SPEECH), sound(0.5))                                            # a few words: in the conversation's language
+        self.assertRegex(c.until("heard")["text"], r"^1\.[123] s en\.$")
+        c.hear(sound(0.5), sound(3.0, SPEECH), sound(0.5))                                            # a sentence: in its own
+        heard = c.until("heard")
+        self.assertEqual((heard["text"][3:], heard["lang"]), (" s auto.", None))
+        said, hear = ["Quelle heure est-il, et que fait-on ce soir ?"], self.voice.hear
+        self.voice.hear = lambda pcm, lang, live: {**hear(pcm, lang, live), "text": said[0]}
+        c.hear(sound(0.5), sound(3.0, SPEECH), sound(0.5))
+        self.assertEqual(c.until("heard")["lang"], "fr")                                              # the conversation goes on in French
+        self.voice.hear = hear
+        c.hear(sound(0.5), sound(0.6, SPEECH), sound(0.5))
+        self.assertRegex(c.until("heard")["text"], r"^1\.[123] s fr\.$")
+        c = self.client(start={"tongue": "xx"})
+        self.assertEqual(c.ready["tongue"], "fr")
 
     def test_a_noise(self):
         c = self.client()
@@ -170,6 +197,33 @@ class Speaking(Case):
         self.assertAlmostEqual(c.sounds(2), 0.16 + AROUND, places=2)
         order = [m[0] for m in c.got if isinstance(m, tuple)]
         self.assertEqual(order, sorted(order))                                                       # nothing of 1 after 2 began
+
+    def test_an_answer_is_read_in_its_own_language(self):
+        said, say = [], self.voice.say
+        self.voice.say = lambda text, lang, voice=None, lead=0.0: said.append((lang, text)) or say(text, lang, voice, lead)
+
+        def answer(c, ident, *pieces):
+            said.clear()
+            for p in pieces:
+                c.tell("say", id=ident, text=p)
+            c.tell("said", id=ident)
+            c.until("spoken")
+            return list(said)
+        self.voice.change({"language": "auto"})
+        c = self.client(start={"tongue": "en"})
+        self.assertEqual(answer(c, 1, "Bonjour ! ", "Il est 14 h 30. "), [("fr", "Bonjour !"), ("fr", "Il est quatorze heures trente.")])
+        self.assertEqual(answer(c, 2, "Paris. ", "It is 3 pm in the city. "), [("en", "Paris."), ("en", "It is three pm in the city.")])
+        # one word does not change the reader in the middle of an answer, a sentence does
+        self.assertEqual([x for x, _ in answer(c, 3, "En anglais, on dit ceci. ", "Hello! ", "How are you, and what do you do? ", "Voilà. ",
+                                               "C'est ce que dit un Anglais. ")], ["fr", "fr", "en", "en", "fr"])
+        self.voice.here.discard("voice:en")                                                          # no voice for it: the one there is
+        c = self.client(start={"tongue": "en"})
+        self.assertEqual(c.ready["tongue"], "fr")
+        self.assertEqual([x for x, _ in answer(c, 1, "Paris. ", "How are you, and what do you do? ")], ["fr", "fr"])
+        self.voice.here.add("voice:en")
+        self.voice.change({"language": "fr"})
+        c = self.client()
+        self.assertEqual([x for x, _ in answer(c, 1, "How are you, and what do you do? ")], ["fr"])   # the language set
 
     def test_it_does_not_run_far_ahead(self):
         with mock.patch.object(voice_session, "AHEAD_S", 1.0):
@@ -225,14 +279,14 @@ class Trouble(Case):
 
     def test_the_voice_stops(self):
         c = self.client()
-        for m in self.voice.mouths.values():
+        for _, _, m in self.voice.mouths.values():
             m.proc.kill()
             m.proc.wait()
         c.tell("say", id=1, text="Une. Deux. ")
         c.tell("said", id=1)
         c.until("spoken")                                                                            # started again
         self.voice.here.discard("voice:fr")
-        for m in self.voice.mouths.values():
+        for _, _, m in self.voice.mouths.values():
             m.proc.kill()
             m.proc.wait()
         c.tell("say", id=2, text="Trois. Quatre. ")
@@ -243,12 +297,22 @@ class Trouble(Case):
         self.assertEqual(c.kinds().count("error"), 1)                                                # said once, not a sentence
 
     def test_a_missing_ear(self):
-        self.voice.here -= {"ear:canary-1b-v2", "ear:parakeet-v3"}
+        self.voice.here -= {"ear:cohere-nano"}
         c = Client(self, self.port)
         e = c.until("error")
-        self.assertEqual((e["what"], e["code"], e["place"]["engine"]), ("start", "missing", "canary-1b-v2"))
+        self.assertEqual((e["what"], e["code"], e["place"]["engine"]), ("start", "missing", "cohere-nano"))
         self.assertEqual(c.next()["type"], "closed")
         self.assertEqual(self.voice.sessions, set())
+
+    def test_what_nobody_expected(self):
+        c = self.client()
+        with mock.patch("traceback.print_exc") as said, mock.patch.object(self.voice, "hear", side_effect=TypeError("a defect")):
+            c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.5))
+            e = c.until("error")
+            self.assertEqual((e["what"], e["message"]), ("listen", "a defect"))
+            self.assertEqual(c.until("bye")["why"], "broken")                                        # not a page that waits for ever
+            self.assertEqual(c.next()["type"], "closed")
+        said.assert_called_once()
 
     def test_the_client_leaves(self):
         c = self.client()

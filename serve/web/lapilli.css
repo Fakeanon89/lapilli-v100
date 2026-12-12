@@ -375,7 +375,7 @@ div.outil__cle { margin: 0 0 6px; }
 @keyframes vx-souffle { 50% { opacity: .2; } }
 .vx-details { row-gap: 2px; font-size: 13px; color: var(--encre-douce); }
 .vx-toutes { display: none; align-self: flex-start; }
-.vx-deux { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.vx-deux { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; }
 .vx-https { display: flex; flex-direction: column; gap: 8px; }
 .vx-https:not(:has(> :not([hidden]))) { display: none; }
 .vx-adresses { display: flex; flex-wrap: wrap; gap: 6px 14px; }
@@ -1297,9 +1297,10 @@ div.outil__cle { margin: 0 0 6px; }
   .pastille { flex: 0 1 auto; min-width: 0; max-width: none; }
 }
 @media (max-width: 560px) {
-  .vx-deux, .vx-fichier[data-sur] { grid-template-columns: minmax(0, 1fr); }
+  .vx-fichier[data-sur] { grid-template-columns: minmax(0, 1fr); }
   .vx-fichier[data-sur] .vx-fichier__actions { justify-content: flex-start; padding-bottom: 6px; }
   .vx-voix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vx-style { min-height: 228px; }                   /* its original sentence, whole */
   /* on a phone, the first eight voices; the others come with the button under them */
   .champ:not([data-tout]) > .vx-voix > :nth-child(n+9) { display: none; }
   .champ:not([data-tout]) > .vx-toutes { display: inline-flex; }

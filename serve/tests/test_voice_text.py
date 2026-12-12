@@ -140,11 +140,32 @@ class Heard(unittest.TestCase):
                   "Combien je peux retirer maximum au", "l'argent qui est disponible pour mes futurs achats,", "Le montant de la facture est…",
                   "Can you tell me if my", "Ich möchte wissen, ob"):
             self.assertTrue(vt.unfinished(s), s)
+        for s in ("J'avais changé d'adresse euh.", "Le montant que je peux retirer euh ?", "Euh, hum.", "I want to pay, um."):       # they look for a word
+            self.assertTrue(vt.unfinished(s), s)
 
     def test_whole_sentences(self):
         for s in ("Oui.", "Je souhaite changer mon adresse.", "Quelle heure est-il ?", "Merci beaucoup !", "Il a dit « non ».", "Elle a dit : « Non. »", "(Oui.)",
                   "Je voudrais en annuler un.", "Where are you from?", "你好。", ""):
             self.assertFalse(vt.unfinished(s), s)
+
+
+
+class Fillers(unittest.TestCase):
+    def test_what_was_said_is_written_without_them(self):                 # as the ear wrote people who spoke to a bank (MInDS-14)
+        for raw, want in (
+                ("Bonjour, euh j'appelle euh car j'aimerais euh.", "Bonjour, j'appelle car j'aimerais…"),
+                ("Donc voilà, euh, je voulais savoir euh... si c'est possible.", "Donc voilà, je voulais savoir si c'est possible."),
+                ("Euh je n'arrive plus à l'utiliser.", "Je n'arrive plus à l'utiliser."), ("Hum, oui.", "Oui."), ("Oui euh, non.", "Oui, non."),
+                ("C'est fait. Euh vous voulez autre chose ?", "C'est fait. Vous voulez autre chose ?"), ("Non euh euh, si.", "Non, si."),
+                ("Je vous appelle car je suis euh je suis partie en Suède.", "Je vous appelle car je suis partie en Suède."),
+                ("au niveau des des retraits, et et si je peux", "Au niveau des retraits, et si je peux"), ("Euh...", ""), ("Euh, hum.", ""),
+                ("I I want to, um, pay my my bill, uh.", "I want to, pay my bill…")):
+            self.assertEqual(vt.without_fillers(raw), want)
+
+    def test_words_are_left_alone(self):
+        for s in ("Nous nous sommes vus, vous vous trompez.", "Le museum et l'humeur du maximum.", "Il est très très tard.", "Non, non.", "Ah bon ?",
+                  "L'été, c'est où ?", "Hein ?", "D'un euro à l'autre.", "Hello there."):
+            self.assertEqual(vt.without_fillers(s), s)
 
 
 if __name__ == "__main__":

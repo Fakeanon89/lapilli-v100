@@ -23,7 +23,8 @@ flow_lm:
   lookup_table:
     tokenizer_path: hf://x/tokenizer.json@1
 """
-EVERYTHING = {"listen", "ear:canary-1b-v2", "ear:parakeet-v3", "ear:whisper", "voice:fr", "voice:fr-24l", "voice:en"}
+EVERYTHING = {"listen", "ear:cohere-nano", "ear:cohere", "voice:fr", "voice:fr-24l", "voice:en", "voice:qwen3", "voice:qwen3-1.7b"}
+SMALL_EAR = EVERYTHING - {"ear:cohere"}      # the processor's alone: no card is chosen for it
 
 
 class Svc:
@@ -60,6 +61,9 @@ def a_voice(case, folder, router, here=EVERYTHING, fixed=None, cards=((0, 10000)
         (folder / "pocket" / key / "config.yaml").write_text(CONFIG, encoding="utf-8")
         for name in ("estelle", "alba", "lola"):
             (folder / "pocket" / key / "voices" / f"{name}.safetensors").write_bytes(b"x")
+    for key in ("ears/cohere-nano", "ears/cohere", "qwen3", "qwen3-1.7b"):
+        (folder / key).mkdir(parents=True, exist_ok=True)
+        (folder / key / "model-Q8_0.gguf").write_bytes(b"x")
     here = set(here)
     for target, name, value in ((K, "clean_env", lambda **more: {**os.environ, **more}),      # numpy is this interpreter's here
                                 (Voice, "_python", lambda self: (sys.executable, str(HERE / "packages"))),
@@ -68,8 +72,7 @@ def a_voice(case, folder, router, here=EVERYTHING, fixed=None, cards=((0, 10000)
         p = mock.patch.object(target, name, value)
         p.start()
         case.addCleanup(p.stop)
-    v = Voice(VoiceConfig(str(folder), [sys.executable, str(HERE / "fake_whisper_server.py")], fixed or {}), router,
-              folder / "kept" / "voice.json")
+    v = Voice(VoiceConfig(str(folder), [sys.executable, str(HERE / "fake_speech.py")], fixed or {}), router, folder / "kept" / "voice.json")
     v.installer.installed = lambda key: key in here
     v.cards = lambda: [Card(i, free, i in v._held()) for i, free in cards]
     case.addCleanup(v.close)
@@ -83,6 +86,7 @@ def sound(seconds, level=0):
 
 SPEECH = 5000                                # what the stand-ins take for a sentence said whole
 LEFT_IN_THE_AIR, CUT, HUM = 9000, 7000, 3000 # a voice that does not sound finished; words that stop in the middle; « hum, hum »
+NOISE = 11000                                # a sneeze: the detectors take it for a voice, the ear for a word, never the same
 AROUND = (BEFORE + AFTER) * STEP / RATE      # what is kept of the silences around a sentence said
 
 

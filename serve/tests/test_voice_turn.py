@@ -53,6 +53,13 @@ class Turn(unittest.TestCase):
         self.assertAlmostEqual(secs(end["from"]), 1.0 - 0.4, delta=0.04)      # the pre-roll
         self.assertEqual(m.calls, [end["to"] - end["from"]])                  # Smart Turn heard the turn, once
 
+    def test_a_turn_starts_on_a_sure_sound(self):
+        self.assertEqual(Mic().play((0.5, 0.02), (1.0, 0.7), (1.0, 0.02)), [])          # a sneeze, a chair: never sure
+        ev = Mic().play((0.5, 0.02), (0.2, 0.7), (0.5, 0.9), (1.0, 0.02))
+        self.assertEqual(names(ev), ["start", "pause", "end"])
+        self.assertAlmostEqual(ev[0][0], 0.7 + FRAME / RATE, delta=0.04)                # at its first sure frame
+        self.assertLessEqual(secs(ev[-1][1]["from"]), 0.5)                              # nothing of the word is lost
+
     def test_an_unfinished_sentence_waits(self):
         m = Mic(over=lambda s: 0.1 if len(s) < 3.2 * RATE else 0.9)
         ev = m.play((0.5, 0.0), (1.0, 0.9), (0.8, 0.0), (1.5, 0.9), (0.5, 0.0))

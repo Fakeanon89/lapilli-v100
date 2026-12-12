@@ -53,16 +53,19 @@ class Voices(unittest.TestCase):
         for key, (_, _, _, voices) in F.POCKET.items():
             self.assertEqual(set(voices), set(C.VOICES), key)
         by = {v["id"]: v for v in C.voices()}
-        self.assertEqual(len(by), 2 * len(C.VOICES))
+        self.assertEqual(len(by), 2 * len(C.VOICES) + 2 * len(C.QWEN3))
         self.assertIs(by["pocket:cosette"]["commercial"], False)
         self.assertIs(by["pocket:jean"]["commercial"], False)
         self.assertIsNone(by["pocket:rafael"]["commercial"])
         self.assertEqual(by["pocket:bill_boerst"]["name"], "Bill Boerst")
         self.assertEqual(by["pocket:estelle"]["languages"], ["fr", "en"])
         self.assertEqual(by["pocket-24l:estelle"]["languages"], ["fr"])      # English has no larger model
+        self.assertEqual((by["qwen3:ono_anna"]["name"], by["qwen3:ono_anna"]["native"]), ("Ono Anna", "ja"))
+        self.assertEqual((by["qwen3-1.7b:ryan"]["languages"], by["qwen3-1.7b:ryan"]["commercial"]), (["fr", "en"], True))
 
     def test_every_voice_has_its_level(self):
         self.assertEqual(set(C.GAINS_DB), set(C.VOICES))
+        self.assertEqual(set(C.QWEN3_GAINS_DB), set(C.QWEN3))
         self.assertAlmostEqual(C.gain("pocket:stuart_bell"), 3.98, places=2)
         self.assertLess(C.gain("pocket-24l:alba"), 1.0)
 
@@ -71,10 +74,18 @@ class Voices(unittest.TestCase):
             item = C.voice_item(C.default_voice(lang), lang)
             self.assertIn(item, C.items())
         self.assertEqual(C.default_voice("fr"), "pocket:estelle")
+        self.assertEqual(C.voice_item("qwen3-1.7b:ryan", "fr"), "voice:qwen3-1.7b")          # one model for its ten languages
+        self.assertEqual((C.default_voice("fr", "qwen3"), C.default_voice("en", "qwen3-1.7b")), ("qwen3:serena", "qwen3-1.7b:aiden"))
+        self.assertEqual((C.default_voice("fr", "pocket-24l"), C.default_voice("en", "pocket-24l")), ("pocket-24l:estelle", ""))
+        for engine in (*C.ENGINES, *C.QWEN3_MODELS):
+            for lang in C.LANGUAGES:
+                if v := C.default_voice(lang, engine):
+                    C.voice_item(v, lang)
 
     def test_unknown_names_are_refused(self):
         for voice, lang in (("pocket:nobody", "fr"), ("other:estelle", "fr"), ("pocket:estelle", "xx"), ("estelle", "fr"),
-                            ("pocket-24l:estelle", "en"), ("pocket:../x", "fr")):
+                            ("pocket-24l:estelle", "en"), ("pocket:../x", "fr"), ("qwen3:estelle", "fr"), ("qwen3:ryan", "nl"),
+                            ("pocket:ryan", "fr")):
             with self.assertRaises(ValueError, msg=(voice, lang)):
                 C.voice_item(voice, lang)
 
@@ -88,8 +99,22 @@ class Ears(unittest.TestCase):
         for key, ear in C.EARS.items():
             self.assertIn(key, F.REPOS)
             for lang in C.LANGUAGES:
-                self.assertTrue(ear.languages is None or lang in ear.languages, (key, lang))
-            self.assertTrue(ear.told or ear.guesses, key)
+                self.assertIn(lang, ear.languages, key)
+
+    def test_the_program_comes_with_what_it_runs(self):
+        for plat, exe in (("windows", "windows-x64"), ("linux", "linux-x64-cpu")):
+            for key, item in C.items(plat).items():
+                program = [f for f in item.files if "speech.cpp" in f.url]
+                self.assertEqual(len(program), key.startswith(("ear:", "voice:qwen3")), key)
+                for f in program:
+                    self.assertIn(exe, f.url)
+                    self.assertEqual((f.dest, f.unpack), (C.SPEECH_FOLDER, True))
+        # a server given its own build asks for the model alone
+        self.assertEqual([f.name for f in C.items("windows", speech=False)["ear:cohere-nano"].files], ["cohere-transcribe-456M-v2.0-Q8_0.gguf"])
+
+    def test_a_folder_holds_one_model(self):                                # the program is given the .gguf of its folder
+        for key in (*C.EARS, *C.QWEN3_MODELS):
+            self.assertEqual([p.endswith(".gguf") for p in F.REPOS[key][2]], [True], key)
 
 
 if __name__ == "__main__":

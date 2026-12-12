@@ -72,7 +72,7 @@ class Case(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name) / "voice"
         self.web = Web(dict(WEB))
-        patcher = mock.patch("serve.voice_catalog.items", lambda plat=None: dict(ITEMS))
+        patcher = mock.patch("serve.voice_catalog.items", lambda plat=None, speech=True: dict(ITEMS))
         patcher.start()
         self.addCleanup(patcher.stop)
         patcher = mock.patch("serve.voice_install.MARGIN", 0)
@@ -102,6 +102,14 @@ class Case(unittest.TestCase):
             self.i.start("fr", True)
 
     def test_two_items_share_their_program(self):
+        both = len(PROGRAM) + 5300 + len(WHEEL) + 400
+        plan = self.i.plan(["fr", "en"])
+        self.assertEqual((plan["files"], plan["download"], len(plan["licenses"])), (5, both, 1))       # the program counts once
+        room = self.i.plan("fr")["free"]
+        with mock.patch("serve.voice_install.MARGIN", room - self.i.plan("fr")["disk"] - 10):           # each fits, not both
+            self.assertIsNone(self.i.plan("fr")["blocked"])
+            with self.assertRaisesRegex(InstallError, "free on this disk"):
+                self.i.start(["fr", "en"], True)
         job = self.get(["fr", "en"])
         self.assertEqual((job["state"], job["steps"]), ("done", 5))
         self.assertEqual(self.web.asked.count("https://x/prog.tar.gz"), 1)

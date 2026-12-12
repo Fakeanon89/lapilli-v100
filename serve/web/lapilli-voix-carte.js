@@ -14,8 +14,21 @@ const VoixCarte = (() => {
   const $v = (x) => $("vx-" + x);
   const mille = (o) => taillePlace(o, LANGUE === "fr");
   const langues = () => (etat.settings.language === "auto" ? etat.languages.map((l) => l.id) : [etat.settings.language]);
-  const nomLangue = (id) => (LANGUE === "fr" ? {fr: "français", en: "anglais", de: "allemand", es: "espagnol", it: "italien", pt: "portugais", nl: "néerlandais"}
-    : {fr: "French", en: "English", de: "German", es: "Spanish", it: "Italian", pt: "Portuguese", nl: "Dutch"})[id] || id;
+  const nomLangue = (id) => (LANGUE === "fr" ? {fr: "français", en: "anglais", de: "allemand", es: "espagnol", it: "italien", pt: "portugais", nl: "néerlandais", zh: "chinois", ja: "japonais", ko: "coréen"}
+    : {fr: "French", en: "English", de: "German", es: "Spanish", it: "Italian", pt: "Portuguese", nl: "Dutch", zh: "Chinese", ja: "Japanese", ko: "Korean"})[id] || id;
+  // the voices' models: the name in full, the button, and what to know of each
+  const MODELES = {
+    pocket: [() => "Pocket TTS", () => "Pocket", () => tr("Light and quick, on the processor.", "Léger et vif, sur le processeur.")],
+    "pocket-24l": [() => tr("Pocket TTS, large", "Pocket TTS, grand"), () => tr("Pocket, large", "Pocket, grand"),
+      () => tr("Four times the size, and three times the work for the processor. Its authors give it as a preview.", "Quatre fois plus gros, et trois fois plus de travail pour le processeur. Ses auteurs le donnent comme un aperçu.")],
+    qwen3: [() => "Qwen3-TTS 0.6B", () => tr("Qwen3 0.6B", "Qwen3 0,6B"),
+      () => tr("Nine voices, the same ones in every language. It needs a card that the model does not use.", "Neuf voix, les mêmes dans toutes les langues. Il lui faut une carte dont le modèle ne se sert pas.")],
+    "qwen3-1.7b": [() => "Qwen3-TTS 1.7B", () => tr("Qwen3 1.7B", "Qwen3 1,7B"),
+      () => tr("The same nine voices, finer, and you can tell them how to speak. It needs a card that the model does not use.", "Les neuf mêmes voix, plus fines, et tu peux leur dire comment parler. Il lui faut une carte dont le modèle ne se sert pas.")],
+  };
+  const moteurDe = (voix) => voix.split(":")[0];
+  const surCarte = (moteur) => moteur.startsWith("qwen3");
+  const elementDe = (voix, l) => `voice:${surCarte(moteurDe(voix)) ? moteurDe(voix) : l + (moteurDe(voix) === "pocket-24l" ? "-24l" : "")}`;
   const oreille = (id) => (etat.ears.find((e) => e.id === id) || {label: id}).label;
   const fixe = (cle) => etat.fixed.includes(cle);
   // an item of the download, in the page's words
@@ -23,6 +36,7 @@ const VoixCarte = (() => {
     const i = etat.items[cle], [sorte, x] = cle.split(":");
     if (cle === "listen") return tr("Listening", "Écoute");
     if (sorte === "ear") return tr(`${i.label}, the ear`, `${i.label}, l'oreille`);
+    if (surCarte(x)) return tr(`${MODELES[x][0]()}, nine voices`, `${MODELES[x][0]()}, neuf voix`);
     const [l, taille] = x.split("-");
     return taille ? tr(`Larger voices in ${nomLangue(l)}`, `Grandes voix en ${nomLangue(l)}`) : tr(`Voices in ${nomLangue(l)}`, `Voix en ${nomLangue(l)}`);
   };
@@ -101,7 +115,7 @@ const VoixCarte = (() => {
 
   // ------------------------------------------------------------------------------------------------------------ the card
   const option = (v, texte, non = false) => { const o = document.createElement("option"); o.value = v; o.textContent = texte; o.disabled = non; return o; };
-  function segments(boite, liste, choisi, interdit) {   // [value, label]; redrawn only when its buttons change (the focus stays)
+  function segments(boite, liste, choisi, interdit) {   // [value, label, why not]; redrawn only when its buttons change (the focus stays)
     const cle = JSON.stringify(liste);
     if (boite._cle !== cle) {
       boite._cle = cle;
@@ -112,9 +126,10 @@ const VoixCarte = (() => {
       }));
     }
     for (const b of boite.children) {
-      b.setAttribute("aria-checked", String(b.dataset.v === choisi));
-      b.disabled = interdit;
-      b.title = interdit ? tr("Set when the server was started", "Réglé au démarrage du serveur") : "";
+      const non = (liste.find(([v]) => v === b.dataset.v) || [])[2] || "", pris = b.dataset.v === choisi;
+      b.setAttribute("aria-checked", String(pris));
+      b.disabled = interdit || (!!non && !pris);
+      b.title = interdit ? tr("Set when the server was started", "Réglé au démarrage du serveur") : non;
     }
   }
 
@@ -145,8 +160,8 @@ const VoixCarte = (() => {
     $v("essayer-texte").textContent = non && non.action ? non.action.libelle : tr("Talk now", "Parler maintenant");
 
     segments($v("langue"), [...etat.languages.map((l) => [l.id, l.name]), ["auto", tr("Either one", "Les deux")]], r.language, fixe("language"));
-    $v("langue-note").textContent = r.language === "auto" ? tr("It works out the language of each sentence by itself. With one language set, it hears short answers better.",
-      "Il reconnaît tout seul la langue de chaque phrase. Avec une seule langue, il entend mieux les réponses courtes.") : "";
+    $v("langue-note").textContent = r.language === "auto" ? tr("It hears which language you speak, and each answer is read by the voice of its own language.",
+      "Il entend quelle langue tu parles, et chaque réponse est lue par la voix de sa langue.") : "";
     dessinerVoix();
     segments($v("parler"), [["libre", tr("Hands free", "Mains libres")], ["appui", tr("Push to talk", "Appuyer pour parler")]], r.hands_free ? "libre" : "appui", fixe("hands_free"));
     $v("parler-note").textContent = r.hands_free ? tr("It hears when you have finished. Speak to interrupt it.", "Il entend quand tu as fini. Parle pour l'interrompre.")
@@ -195,14 +210,12 @@ const VoixCarte = (() => {
       $v("inst-note").hidden = true;
       return;
     }
-    const plans = manque.map((k) => etat.items[k].plan).filter(Boolean);
-    const total = plans.reduce((n, p) => n + p.download, 0), bloque = plans.map((p) => p.blocked).find(Boolean);
+    const bloque = etat.need.blocked;                // of them all at once: what two of them share is fetched once
     $v("inst-titre").textContent = tr("To download", "À télécharger");
-    $v("inst-taille").textContent = mille(total);
+    $v("inst-taille").textContent = mille(etat.need.download);
     $v("inst-infos").innerHTML = morceaux(manque.map((k) => `${nomElement(k)} (${mille(etat.items[k].plan.download)})`));
-    const licences = new Map(plans.flatMap((p) => p.licenses).map((x) => [x.name, x.url]));
     $v("inst-licences").innerHTML = `<span class="im-installer__lib">${tr("Licenses:", "Licences\u00a0:")}</span>` +
-      `<span class="morceaux--propres">${[...licences].map(([n, u]) => `<span class="morceau"><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(licence(n))}</a></span>`).join("")}</span>`;
+      `<span class="morceaux--propres">${etat.need.licenses.map((x) => `<span class="morceau"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(licence(x.name))}</a></span>`).join("")}</span>`;
     const derniere = etat.job && etat.job.state === "failed" ? etat.job.error : "";
     $v("inst-note").hidden = !bloque && !derniere;
     $v("inst-note").dataset.ton = "alerte";
@@ -214,14 +227,13 @@ const VoixCarte = (() => {
   const duree = (s) => (s < 90 ? `${nf(s)}\u00a0s` : `${nf(Math.round(s / 60))}\u00a0min`);
   const licence = (n) => (n === "not stated by its authors" ? tr(n, "non précisée par ses auteurs") : n === "Python Software Foundation License" ? "Python" : n);
 
-  const MODELES = {pocket: ["Small", "Petit"], "pocket-24l": ["Large (preview)", "Grand (aperçu)"]};
   function dessinerVoix() {
     const ls = langues(), boite = $v("voix");
-    const cle = JSON.stringify([ls, ls.map((l) => etat.settings.voice[l].split(":")[0])]);
+    const cle = JSON.stringify([ls, ls.map((l) => moteurDe(etat.settings.voice[l]))]);
     if (boite._cle !== cle) {                        // the voices of each language, in the chosen model
       boite._cle = cle;
       boite.replaceChildren(...ls.map((l) => {
-        const bloc = document.createElement("div"), moteur = etat.settings.voice[l].split(":")[0];
+        const bloc = document.createElement("div"), moteur = moteurDe(etat.settings.voice[l]);
         bloc.className = "champ"; bloc.dataset.langue = l;
         bloc.innerHTML = `<span class="champ__libelle" id="lib-vx-voix-${l}"><span>${ls.length > 1 ? tr(`Voice in ${nomLangue(l)}`, `Voix en ${nomLangue(l)}`) : tr("Voice", "Voix")}</span> <output></output></span>` +
           `<div class="vx-voix" role="radiogroup" aria-labelledby="lib-vx-voix-${l}"></div>` +
@@ -236,6 +248,7 @@ const VoixCarte = (() => {
           grille.appendChild(b);
         }
         bloc.querySelector("[data-toutes]").textContent = tr(`Show the ${liste.length} voices`, `Voir les ${liste.length} voix`);
+        if (liste.length < 12) bloc.dataset.tout = "true";       // few enough for a phone
         return bloc;
       }));
     }
@@ -248,7 +261,8 @@ const VoixCarte = (() => {
         b.title = fixe("voice") ? tr("Set when the server was started", "Réglé au démarrage du serveur") : `${tr("Hear and choose", "Écouter et choisir")} ${x ? x.name : ""}`;
       }
       bloc.querySelector("output").textContent = v.name;
-      bloc.querySelector(".vx-details").innerHTML = morceaux([tr(`recorded in ${nomLangue(v.native)}`, `enregistrée en ${nomLangue(v.native)}`), v.source]) +
+      bloc.querySelector(".vx-details").innerHTML = morceaux([surCarte(moteurDe(choisie)) ? tr(`its first language: ${nomLangue(v.native)}`, `sa première langue\u00a0: ${nomLangue(v.native)}`)
+        : tr(`recorded in ${nomLangue(v.native)}`, `enregistrée en ${nomLangue(v.native)}`), v.source]) +
         `<span class="morceau">${v.license_url ? `<a href="${esc(v.license_url)}" target="_blank" rel="noopener noreferrer">${esc(licence(v.license))}</a>` : ""}</span>` +
         (v.commercial === false ? `<span class="morceau">${tr("no commercial use", "pas d'usage commercial")}</span>` : "");
     }
@@ -257,28 +271,27 @@ const VoixCarte = (() => {
     const moteurs = [...new Set(etat.voices.filter((v) => ls.some((l) => v.languages.includes(l))).map((v) => v.engine))];
     $v("modele-champ").hidden = moteurs.length < 2;
     if (moteurs.length > 1) {
-      const m = etat.settings.voice[ls[0]].split(":")[0];
-      segments($v("modele"), moteurs.map((x) => [x, MODELES[x] ? tr(...MODELES[x]) : x]), m, fixe("voice"));
-      $v("modele-note").textContent = m === "pocket-24l" ? tr("Four times the size, and three times the work for the processor. Its authors give it as a preview.",
-        "Quatre fois plus gros, et trois fois plus de travail pour le processeur. Ses auteurs le donnent comme un aperçu.") : "";
+      const m = moteurDe(etat.settings.voice[ls[0]]);
+      segments($v("modele"), moteurs.map((x) => [x, MODELES[x][1](), surCarte(x) && !etat.cards.length ? tr("It needs a card, and this server has none for it", "Il lui faut une carte, et ce serveur n'en a pas pour lui") : ""]), m, fixe("voice"));
+      $v("modele-note").textContent = MODELES[m][2]();
     }
   }
 
-  // why it listens where it does: the server gives a code and its figures
-  function raison(p) {
+  // why it listens, or speaks, where it does: the server gives a code and its figures
+  function raison(p, parle = false) {
     const g = (m) => `${nf(m / 1024, 1)}\u00a0${tr("GB", "Go")}`;
     const place = p.need_mib != null && p.free_mib != null ? tr(` (${g(p.need_mib)} needed, ${g(p.free_mib)} free)`, ` (il faut ${g(p.need_mib)}, il y a ${g(p.free_mib)})`) : "";
     return {
       free_card: () => tr("this card is free: the model does not use it", "cette carte est libre\u00a0: le modèle ne s'en sert pas"),
       cpu: () => (etat.cards.length && etat.cards.every((c) => c.chat) ? tr("the cards are kept for the model", "les cartes sont gardées pour le modèle") : ""),
       forced_cpu: () => tr("as you chose", "comme tu l'as choisi"), forced_card: () => tr("as you chose", "comme tu l'as choisi"),
-      forced_chat_card: () => tr(`as you chose; the model writes ${nf((p.chat_cost || 0) * 100)}% slower while it listens`, `comme tu l'as choisi\u00a0; le modèle écrit ${nf((p.chat_cost || 0) * 100)}\u00a0% moins vite pendant qu'il écoute`),
+      forced_chat_card: () => tr(`as you chose; the model writes up to ${nf((p.chat_cost || 0) * 100)}% slower while it ${parle ? "speaks" : "listens"}`,
+        `comme tu l'as choisi\u00a0; le modèle écrit jusqu'à ${nf((p.chat_cost || 0) * 100)}\u00a0% moins vite pendant qu'elle ${parle ? "parle" : "écoute"}`),
       cpu_only: () => tr("this one runs on the processor only", "celle-ci ne tourne que sur le processeur"),
       no_cpu: () => tr("it needs a card: on the processor it would be too slow", "il lui faut une carte\u00a0: sur le processeur, elle serait trop lente"),
       no_room: () => tr(`not enough room on this card${place}`, `pas assez de place sur cette carte${place}`),
       no_card: () => tr("this card is not in the machine", "cette carte n'est pas dans la machine"),
       no_free_card: () => tr("no card is free of the model", "aucune carte n'est libre du modèle"),
-      language: () => tr("it cannot listen to the language set", "elle ne peut pas écouter la langue choisie"),
       missing: () => tr("to download", "à télécharger"),
       no_ram: () => tr(`not enough memory in this machine${place}`, `pas assez de mémoire dans cette machine${place}`),
     }[p.reason]?.() ?? p.reason;
@@ -289,32 +302,33 @@ const VoixCarte = (() => {
   function dessinerDetail() {
     const r = etat.settings, p = etat.places.ear, v = etat.places.voice[langues()[0]];
     const tourne = etat.running, vive = tourne.ear || tourne.listen || tourne.voices.length, n = etat.sessions;
-    const refusee = p.card_refused ? tr(`Card ${p.card} has no room for another ear.`, `La carte ${p.card} n'a pas la place pour une autre oreille.`) : "";
+    const refusee = p.extra ? tr(`Card ${p.extra.card} has no room for it.`, `La carte ${p.extra.card} n'a pas la place pour elle.`) : "";
+    const nomVoix = (id) => (etat.voices.find((x) => x.id === id) || {name: id}).name, e = v.extra || {};
+    const relais = e.instead_of ? tr(`${nomVoix(e.voice)} speaks for ${nomVoix(e.instead_of)}: ${raison({...e, reason: e.refused})}`,
+      `${nomVoix(e.voice)} remplace ${nomVoix(e.instead_of)}\u00a0: ${raison({...e, reason: e.refused})}`) : "";
     $v("ou").innerHTML = [
       [tr("Ear in use", "Oreille en service"), [oreille(p.engine), ou(p)], [raison(p), refusee]],
-      [tr("Voice in use", "Voix en service"), [v.engine === "pocket-24l" ? tr("Pocket TTS, large", "Pocket TTS, grand") : "Pocket TTS", ou(v)], [v.where ? "" : raison(v)]],
+      [tr("Voice in use", "Voix en service"), [MODELES[v.engine][0](), ou(v)], [v.where && !surCarte(v.engine) ? "" : raison(v, true), relais]],
       [tr("In memory", "En mémoire"), vive ? [tr("yes", "oui"), n ? trN(n, "1 conversation open", `${n} conversations open`, "1 conversation ouverte", `${n} conversations ouvertes`) : ""]
         : [tr("no, a conversation loads them", "non, une conversation les charge")], []],
     ].map(([k, x, notes]) => `<dt>${esc(k)}</dt><dd><span class="morceaux--propres">${morceaux(x)}</span>` +
       `${notes.filter((y) => y).map((y) => `<span class="doux petit">${esc(phrase(y))}</span>`).join("")}</dd>`).join("");
-    const choixOreille = $v("oreille"), aRefaire = JSON.stringify([etat.ears, etat.items, r.language]);
+    const choixOreille = $v("oreille"), aRefaire = JSON.stringify([etat.ears, etat.items]);
     if (choixOreille._cle !== aRefaire) {
       choixOreille._cle = aRefaire;
       choixOreille.replaceChildren(option("auto", tr("Automatic", "Automatique")), ...etat.ears.map((e) => {
-        const i = etat.items[`ear:${e.id}`], sait = r.language === "auto" ? e.guesses : true;
-        return option(e.id, `${e.label}${i.installed ? "" : ` (${i.usable ? tr(`${mille(i.bytes)} to download`, `${mille(i.bytes)} à télécharger`) : tr("not on this server", "absente de ce serveur")})`}${sait ? "" : tr(": one language only", "\u00a0: une seule langue")}`,
-                      !sait || (!i.installed && !i.usable));
+        const i = etat.items[`ear:${e.id}`];
+        return option(e.id, `${e.label}${i.installed ? "" : ` (${tr(`${mille(i.plan.download)} to download`, `${mille(i.plan.download)} à télécharger`)})`}`);
       }));
     }
     choixOreille.value = r.ear; choixOreille.disabled = fixe("ear");
-    const cartes = JSON.stringify(etat.cards), lieu = $v("lieu");
-    if (lieu._cle !== cartes) {
-      lieu._cle = cartes;
-      lieu.replaceChildren(option("auto", tr("Automatic, from what is free", "Automatique, selon ce qui est libre")), option("cpu", tr("Processor", "Processeur")),
-        ...etat.cards.map((c) => option(`card:${c.index}`, tr(`Card ${c.index}, ${nf(c.free_mib / 1024, 1)} GB free${c.chat ? ", holds the model" : ""}`, `Carte ${c.index}, ${nf(c.free_mib / 1024, 1)}\u00a0Go libres${c.chat ? ", tient le modèle" : ""}`))));
-      if (r.ear_place.startsWith("card:") && !etat.cards.some((c) => `card:${c.index}` === r.ear_place)) lieu.append(option(r.ear_place, tr(`Card ${r.ear_place.slice(5)}`, `Carte ${r.ear_place.slice(5)}`)));
-    }
-    lieu.value = r.ear_place; lieu.disabled = fixe("ear_place");
+    const moteur = moteurDe(r.voice[langues()[0]]);
+    lieux($v("lieu"), "ear_place");
+    lieux($v("lieu-voix"), "voice_place");
+    $v("lieu-voix-champ").hidden = !surCarte(moteur);          // Pocket speaks on the processor only
+    $v("ton-champ").hidden = moteur !== "qwen3-1.7b";
+    if (document.activeElement !== $v("ton")) $v("ton").value = r.voice_style ?? "";
+    $v("ton").disabled = fixe("voice_style");
     const style = $v("style");
     style.placeholder = Voix.consigneDe(r.language === "auto" ? LANGUE : r.language);
     if (document.activeElement !== style) style.value = r.style ?? "";
@@ -323,8 +337,19 @@ const VoixCarte = (() => {
     dessinerFichiers();
   }
 
+  function lieux(choix, cle) {                       // automatic, the processor (a voice of a card does not run there), each card with its room
+    const r = etat.settings, neuf = JSON.stringify([etat.cards, r[cle]]);
+    if (choix._cle !== neuf) {
+      choix._cle = neuf;
+      choix.replaceChildren(option("auto", tr("Automatic, from what is free", "Automatique, là où c'est libre")), ...(cle === "ear_place" || r[cle] === "cpu" ? [option("cpu", tr("Processor", "Processeur"))] : []),
+        ...etat.cards.map((c) => option(`card:${c.index}`, tr(`Card ${c.index}${c.chat ? " (the model)" : ""}, ${nf(c.free_mib / 1024, 1)} GB free`, `Carte ${c.index}${c.chat ? " (modèle)" : ""}, ${nf(c.free_mib / 1024, 1)}\u00a0Go libres`))));
+      if (r[cle].startsWith("card:") && !etat.cards.some((c) => `card:${c.index}` === r[cle])) choix.append(option(r[cle], tr(`Card ${r[cle].slice(5)}`, `Carte ${r[cle].slice(5)}`)));
+    }
+    choix.value = r[cle]; choix.disabled = fixe(cle);
+  }
+
   function dessinerFichiers() {
-    const liste = Object.entries(etat.items).filter(([, i]) => i.installed || i.usable), j = etat.job && !etat.job.finished ? etat.job : null;
+    const liste = Object.entries(etat.items), j = etat.job && !etat.job.finished ? etat.job : null;
     $v("fichiers").innerHTML = liste.map(([k, i]) => {
       const ici = i.installed;
       const bouton = effacer === k ? `<span class="vx-fichier__sur">${tr("Remove it?", "L'effacer\u00a0?")}</span><button type="button" class="btn btn--doux btn--petit" data-garder>${tr("Cancel", "Annuler")}</button>` +
@@ -369,26 +394,26 @@ const VoixCarte = (() => {
   function brancherPage() {
     $v("on").onclick = () => {
       const veut = !etat.settings.on;
-      // turned on for the first time: the language of the page, which an ear that is told it hears better
+      // turned on for the first time: the language of the page, whose voices alone are then asked for
       changer({on: veut, ...(veut && !etat.kept.includes("language") && !fixe("language") && etat.languages.some((l) => l.id === LANGUE) ? {language: LANGUE} : {})});
     };
-    $v("langue").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && b.dataset.v !== etat.settings.language) { taire(); changer({language: b.dataset.v, ...(b.dataset.v === "auto" && !(etat.ears.find((x) => x.id === etat.settings.ear) || {guesses: true}).guesses ? {ear: "auto"} : {})}); } };
+    $v("langue").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && b.dataset.v !== etat.settings.language) { taire(); changer({language: b.dataset.v}); } };
     $v("voix").onclick = (e) => {
       const toutes = e.target.closest("[data-toutes]"), b = e.target.closest("[data-voix]");
       if (toutes) { toutes.closest(".champ").dataset.tout = "true"; return; }
       if (!b) return;
-      const l = b.dataset.langue, v = b.dataset.voix, la = etat.voices.find((x) => x.id === v);
-      const element = `voice:${l}${la.engine === "pocket-24l" ? "-24l" : ""}`;
-      if ((etat.items[element] || {}).installed) ecouter(v, l);
+      const l = b.dataset.langue, v = b.dataset.voix;
+      if ((etat.items[elementDe(v, l)] || {}).installed) ecouter(v, l);
       if (etat.settings.voice[l] !== v) changer({voice: {[l]: v}});
     };
     $v("modele").onclick = (e) => {
       const b = e.target.closest("[data-v]");
       if (!b) return;
       const neuf = {};
-      for (const l of langues()) {                   // the same voice in the other model, where that model speaks the language
-        const v = `${b.dataset.v}:${etat.settings.voice[l].split(":")[1]}`;
-        if (etat.voices.some((x) => x.id === v && x.languages.includes(l)) && etat.settings.voice[l] !== v) neuf[l] = v;
+      for (const l of langues()) {                   // the same voice in the other model when it has it, else its first one
+        const meme = `${b.dataset.v}:${etat.settings.voice[l].split(":")[1]}`;
+        const v = etat.voices.some((x) => x.id === meme && x.languages.includes(l)) ? meme : etat.first_voices[b.dataset.v][l];
+        if (v && etat.settings.voice[l] !== v) neuf[l] = v;
       }
       if (Object.keys(neuf).length) { taire(); changer({voice: neuf}); }
     };
@@ -398,6 +423,8 @@ const VoixCarte = (() => {
     $v("pense").onclick = () => changer({thinking: !etat.settings.thinking});
     $v("oreille").onchange = () => changer({ear: $v("oreille").value});
     $v("lieu").onchange = () => changer({ear_place: $v("lieu").value});
+    $v("lieu-voix").onchange = () => changer({voice_place: $v("lieu-voix").value});
+    $v("ton").onchange = () => changer({voice_style: $v("ton").value.trim() || null});
     $v("style").onchange = () => { const t = $v("style").value.trim(); changer({style: t || null}); };
     $v("style-defaut").onclick = () => { $v("style").value = ""; changer({style: null}); };
     $v("inst-accord").onchange = dessiner;

@@ -79,7 +79,9 @@ class Reading(unittest.TestCase):
 
     def test_the_language_of_a_text(self):
         for text, lang in (("Le chat est sur la table, et il dort.", "fr"), ("The cat is on the table and it sleeps.", "en"), ("Bonjour", "fr"),
-                           ("What do you think of this?", "en"), ("L'été, c'est où ?", "fr"), ("42", "fr")):
+                           ("What do you think of this?", "en"), ("L'été, c'est où ?", "fr"), ("42", None), ("Non.", "fr"), ("No, thanks.", "en"),
+                           ("Paris", None), ("It's fine.", "en"), ("C’est bon.", "fr"), ("3.6 s", None), ("I don't know.", "en"), ("J'sais pas.", "fr"),
+                           ("Ok.", None)):
             self.assertEqual(voice_text.guess_language(text), lang, text)
 
 

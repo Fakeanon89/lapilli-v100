@@ -743,7 +743,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--voice-name", default=None, metavar="NAME",
                     help="the voice, like estelle or pocket-24l:estelle (for --voice-language, else for every language)")
     ap.add_argument("--voice-ear", default=None, metavar="NAME",
-                    help="what listens: auto, canary-1b-v2, parakeet-v3 (both on the processor) or whisper (on a card)")
+                    help="what listens: auto, cohere-nano (made for the processor) or cohere (finer, made for a card)")
     ap.add_argument("--voice-ear-place", default=None, metavar="auto|cpu|N",
                     help="where it listens: auto (a card the chat model does not use, else the processor), cpu, or a card's number")
     ap.add_argument("--voice-hands-free", action=argparse.BooleanOptionalAction, default=None,
@@ -754,9 +754,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="let the model think before a spoken answer (default: no, the answer starts sooner)")
     ap.add_argument("--voice-style", default=None, metavar="TEXT",
                     help="what the model is told for a spoken answer (default: the page's own sentence; \"\": nothing)")
-    ap.add_argument("--voice-whisper", default="", metavar="EXE",
-                    help="whisper-server (whisper.cpp), the ear on a card (default: bin/whisper-server next to basalt when it is "
-                         "there; off: none)")
+    ap.add_argument("--voice-speech", default="", metavar="EXE",
+                    help="speech.cpp built for the cards: the ear and Qwen3-TTS's voices on a card the chat model does not use (default: "
+                         "bin/speech next to basalt when it is there; off: its release, on the processor)")
     ap.add_argument("--models-dir", default="", metavar="DIR",
                     help="(Lapilli) the folder of the packs About > Models downloads: a pack of its catalog found there is "
                          "served with its measured settings (default: models next to the server)")

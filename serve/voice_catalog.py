@@ -2,8 +2,9 @@
 license, and the files it needs. The files themselves (addresses, sizes, SHA-256) are serve/voice_files.py's, data only.
 
 A voice is written "engine:name": "pocket:estelle" (Pocket TTS, on the processor), "pocket-24l:estelle" (its larger model, which
-its authors give as a preview). Pocket TTS has one model per language and the same 27 voices in each: a voice recorded in
-English speaks French too, with its accent. The licenses of the voices are those of their recordings, from Kyutai's own pages
+its authors give as a preview), "qwen3:ryan" and "qwen3-1.7b:ryan" (Qwen3-TTS, best on a card). Pocket TTS has one model per
+language and the same 27 voices in each: a voice recorded in English speaks French too, with its accent; Qwen3-TTS's nine speakers
+come with the model and speak its ten languages. The licenses of Pocket's voices are those of their recordings, from Kyutai's own pages
 (kyutai/tts-voices and Pocket TTS's README): most are free, two forbid a commercial use, and for two nothing is said; the page
 shows it beside the voice.
 
@@ -47,6 +48,12 @@ VOICES = {
     "peter_yearsley": ("en", "cc0", _ZERO), "rafael": ("pt", "unsaid", "Kyutai"), "stuart_bell": ("en", "cc0", _ZERO),
     "vera": ("en", "cc-by-4.0", _VCTK),
 }
+# Qwen3-TTS's speakers: the language of each, as its card says
+QWEN3 = {"aiden": "en", "dylan": "zh", "eric": "zh", "ono_anna": "ja", "ryan": "en", "serena": "zh", "sohee": "ko", "uncle_fu": "zh", "vivian": "zh"}
+QWEN3_MODELS = {"qwen3": "Qwen3-TTS 0.6B", "qwen3-1.7b": "Qwen3-TTS 1.7B"}     # the second follows an instruction on how to speak
+QWEN3_FIRST = {"fr": "serena", "en": "aiden"}        # the first one heard: 3% and 6% of words wrong as the large ear writes them, among the lowest
+QWEN3_LANGUAGES = ("de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh")
+
 # what brings each voice to the same level (-22 dB where it speaks), in dB: they were 17 dB apart, measured on eight sentences in
 # French and eight in English; held so that no peak passes -1 dB
 GAINS_DB = {
@@ -55,27 +62,29 @@ GAINS_DB = {
     "javert": 4.5, "jean": -4, "juergen": 5.5, "lola": -2, "marius": 8, "mary": -3, "michael": -2, "paul": -3,
     "peter_yearsley": 7.5, "rafael": 5, "stuart_bell": 12, "vera": -2.5,
 }
+QWEN3_GAINS_DB = {"aiden": -4.5, "dylan": 4.0, "eric": 0.5, "ono_anna": 7.0, "ryan": 0.5, "serena": 3.0, "sohee": -1.5, "uncle_fu": -3.0, "vivian": -2.5}
 
 
 # -------------------------------------------------------------------------------------------------------------------- ears
-_EUROPE = ("bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru",
-           "sk", "sl", "es", "sv", "uk")
-
-
 @dataclass(frozen=True)
 class Ear:
     label: str
     by: str
     license: str
-    languages: tuple | None                  # None: about a hundred
-    told: bool                               # it can be told the language; one that cannot guesses it, badly on a few words
-    guesses: bool                            # it finds the language by itself
+    languages: tuple                         # it can be told one of them, or finds it by itself
 
 
+# Why these, measured on recordings in French: 80 short sentences and 120 long ones of people (FLEURS), one-word answers said by 27 voices
+#                                                  words wrong, short / long     right answers of 324     time for 3 s / 11 s of speech
+#   Cohere Transcribe 2.0 nano, 6 threads              3.0% / 4.4%                     287                    0.15 s / 0.43 s
+#   Cohere Transcribe 2.0, the large one, 10 threads   2.9% / 3.0%                     -                      0.56 s / 1.43 s
+#   Canary 1B v2 (int8), 6 threads                     4.2% / 5.9%                     248                    0.20 s / 0.71 s
+#   Parakeet TDT 0.6B v3 (int8), 6 threads             5.7% / 6.7%                     194                    0.15 s / 0.30 s
+# and the nano holds 0.6 GB of memory where Canary held 2.3. Both of Cohere's write the points that say a sentence is whole.
+_COHERE = ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
 EARS = {
-    "canary-1b-v2": Ear("Canary 1B v2", "NVIDIA", "cc-by-4.0", _EUROPE, True, False),
-    "parakeet-v3": Ear("Parakeet TDT 0.6B v3", "NVIDIA", "cc-by-4.0", _EUROPE, False, True),
-    "whisper": Ear("Whisper large-v3 turbo", "OpenAI", "mit", None, True, True),
+    "cohere-nano": Ear("Cohere Transcribe 2.0 nano", "Cohere Labs", "apache-2.0", _COHERE),
+    "cohere": Ear("Cohere Transcribe 2.0", "Cohere Labs", "apache-2.0", _COHERE),
 }
 
 
@@ -120,6 +129,13 @@ def listen_files(plat: str) -> list[File]:
     return out + _repo("smart-turn", "listen")
 
 
+def speech_files(plat: str) -> list[File]:
+    """speech.cpp, as its author publishes it: what runs the ears and Qwen3-TTS's voices on the processor, where this server was not
+    given its own build (bin/speech, which runs on the cards too)."""
+    url, size, sha = F.PROGRAMS["speech"][plat]
+    return [File(_leaf(url), url, size, sha, SPEECH_FOLDER, True)]
+
+
 def pocket_files(key: str, plat: str) -> list[File]:
     """A language of Pocket TTS: the program, the model, its configuration, the 27 voices."""
     folder, (cfg_url, cfg_size, cfg_sha), model, voices = F.POCKET[key]
@@ -143,27 +159,37 @@ class Item:
     files: tuple
 
 
-def items(plat: str | None = None) -> dict[str, Item]:
-    """What the page may download, in the order it shows it."""
+SPEECH_FOLDER = "programs/speech-0.17.0"
+
+
+def items(plat: str | None = None, speech: bool = True) -> dict[str, Item]:
+    """What the page may download, in the order it shows it. speech: with speech.cpp's own release, for a server without its build."""
     plat = plat or platform()
+    program = speech_files(plat) if speech else []
     out = [Item("listen", "listen", "Listening: speech and end-of-sentence detection", ("mit", "bsd-2", "psf"),
                 tuple(listen_files(plat)))]
     for key, ear in EARS.items():
-        out.append(Item(f"ear:{key}", "ear", ear.label, (ear.license,), tuple(_repo(key, f"ears/{key}"))))
+        out.append(Item(f"ear:{key}", "ear", ear.label, (ear.license, "mit"), (*program, *_repo(key, f"ears/{key}"))))
     for code, (label, _) in LANGUAGES.items():
         for key in (code, code + "-24l"):
             if key in F.POCKET:
                 out.append(Item(f"voice:{key}", "voice", label, ("cc-by-4.0", "mit"), tuple(pocket_files(key, plat))))
+    for key, label in QWEN3_MODELS.items():
+        out.append(Item(f"voice:{key}", "voice", label, ("apache-2.0", "mit"), (*program, *_repo(key, key))))
     return {i.key: i for i in out}
 
 
 # -------------------------------------------------------------------------------------------------------- a voice's name
-ENGINES = {"pocket": "", "pocket-24l": "-24l"}         # engine -> what its language keys end with
+ENGINES = {"pocket": "", "pocket-24l": "-24l"}         # Pocket TTS's: engine -> what its language keys end with
 
 
 def voice_item(voice: str, lang: str) -> str:
     """The item that holds a voice ("pocket:estelle") in a language; ValueError for one that does not exist."""
     engine, _, name = voice.partition(":")
+    if engine in QWEN3_MODELS and name in QWEN3:
+        if lang not in LANGUAGES or lang not in QWEN3_LANGUAGES:
+            raise ValueError(f"voice: {voice!r} does not speak {lang!r}")
+        return f"voice:{engine}"
     if engine not in ENGINES or name not in VOICES:
         raise ValueError(f"voice: {voice!r} is not one of this server's voices")
     key = lang + ENGINES[engine]
@@ -174,11 +200,15 @@ def voice_item(voice: str, lang: str) -> str:
 
 def gain(voice: str) -> float:
     """What a voice's samples are multiplied by."""
-    return 10 ** (GAINS_DB[voice.partition(":")[2]] / 20)
+    engine, _, name = voice.partition(":")
+    return 10 ** ((GAINS_DB if engine in ENGINES else QWEN3_GAINS_DB).get(name, 0.0) / 20)
 
 
-def default_voice(lang: str) -> str:
-    return f"pocket:{LANGUAGES[lang][1]}"
+def default_voice(lang: str, engine: str = "pocket") -> str:
+    """An engine's first voice in a language; "" when it does not speak it."""
+    if engine in QWEN3_MODELS:
+        return f"{engine}:{QWEN3_FIRST.get(lang, 'serena')}" if lang in QWEN3_LANGUAGES else ""
+    return f"{engine}:{LANGUAGES[lang][1]}" if lang + ENGINES[engine] in F.POCKET else ""
 
 
 def voices() -> list[dict]:
@@ -191,4 +221,9 @@ def voices() -> list[dict]:
             out.append({"id": f"{engine}:{name}", "engine": engine, "name": name.replace("_", " ").title(), "languages": langs,
                         "native": native, "source": source, "license": label, "license_url": url, "commercial": commercial,
                         "preview": bool(end)})
+    label, url, commercial = LICENSES["apache-2.0"]
+    for engine in QWEN3_MODELS:
+        out += [{"id": f"{engine}:{name}", "engine": engine, "name": name.replace("_", " ").title(), "languages": [c for c in LANGUAGES if c in QWEN3_LANGUAGES],
+                 "native": native, "source": "Qwen", "license": label, "license_url": url, "commercial": commercial, "preview": False}
+                for name, native in QWEN3.items()]
     return out

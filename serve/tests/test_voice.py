@@ -14,7 +14,8 @@ import numpy as np
 
 from serve import ROOT
 from serve import voice as V
-from serve.tests.voice_fakes import AROUND, EVERYTHING, OneRouter, Svc, a_voice, sound
+from serve import voice_catalog as C
+from serve.tests.voice_fakes import AROUND, HERE, NOISE, SMALL_EAR, OneRouter, Svc, a_voice, sound
 from serve.voice import Voice, VoiceConfig, VoiceError
 from serve.voice_place import Card
 
@@ -54,7 +55,7 @@ class Settings(Case):
         for bad in ({}, {"on": 1}, {"language": "xx"}, {"voice": "pocket:lola"}, {"voice": {"fr": "pocket:nobody"}}, {"voice": {}},
                     {"voice": {"en": "pocket-24l:alba"}}, {"ear": "other"}, {"ear_place": "card:7"}, {"ear_place": "card:x"},
                     {"ear_place": 1}, {"patience": 0.1}, {"patience": True}, {"patience": float("nan")}, {"style": 3},
-                    {"style": "x" * 3000}, {"unknown": 1}, {"on": True, "language": "xx"}):
+                    {"style": "x" * 3000}, {"voice_style": 3}, {"voice": {"fr": "qwen3:estelle"}}, {"unknown": 1}, {"on": True, "language": "xx"}):
             with self.assertRaises(VoiceError, msg=bad):
                 v.change(bad)
         self.assertEqual(v.settings, V.DEFAULTS)
@@ -63,7 +64,7 @@ class Settings(Case):
     def test_a_broken_kept_file(self):
         v = self.voice()
         v.keep.parent.mkdir(parents=True, exist_ok=True)
-        for text, want in (("{", {}), ("[]", {}), (json.dumps({"on": True, "patience": 99, "later": 1}), {"on": True})):
+        for text, want in (("{", {}), ("[]", {}), (json.dumps({"on": True, "patience": 99, "ear": "canary-1b-v2", "later": 1}), {"on": True})):
             v.keep.write_text(text, encoding="utf-8")
             self.assertEqual(Voice(v.cfg, v.router, v.keep).kept, want)
 
@@ -73,7 +74,7 @@ class Settings(Case):
         with self.assertRaisesRegex(VoiceError, "when the server was started") as e:
             v.change({"on": False})
         self.assertEqual(e.exception.code, "fixed")
-        v.change({"on": True, "ear": "parakeet-v3"})                         # the same value is no change
+        v.change({"on": True, "ear": "cohere"})                              # the same value is no change
         self.assertEqual(v.state()["fixed"], ["language", "on", "voice"])
 
 
@@ -81,8 +82,10 @@ class Running(Case):
     def test_an_ear_beside_a_model_of_one_card(self):
         v = self.voice(0)
         out = v.hear(sound(1.0, 500), "fr")
-        self.assertEqual((out["text"], out["lang"]), ("Il ajoutait un bailleur de monnaie, et voilà.", "fr"))
-        self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("whisper", "card:1"))
+        self.assertEqual((out["text"], out["lang"]), ("1.0 s fr.", "fr"))
+        self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("cohere", "card:1"))
+        self.assertEqual(v.ear_now[2].about["device"], "CUDA0")                              # the only one it sees
+        self.assertIn("ears/cohere/", v.ear_now[2].model.replace("\\", "/"))
         proc = v.ear_now[2]
         v.hear(sound(1.0), "fr")
         self.assertIs(v.ear_now[2], proc)                                    # it stays
@@ -97,47 +100,94 @@ class Running(Case):
         v.leave([0, 1])                                                      # before it loads (Service.ensure_loaded)
         self.assertFalse(proc.alive())
         self.assertEqual(v.hear(sound(2.0, 1000), "fr")["text"], "2.0 s fr.")    # the next sentence: the processor's ear
-        self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("canary-1b-v2", "cpu"))
+        self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("cohere-nano", "cpu"))
         self.svc.gpu_indices = [0]                                           # and back, when the model shown changes again
         v.hear(sound(1.0), "fr")
         self.assertEqual(v.ear_now[1].where, "card:1")
 
     def test_a_setting_changes_the_ear(self):
-        v = self.voice(0, here=EVERYTHING - {"ear:whisper"})
-        v.change({"on": True, "language": "fr"})
-        self.assertEqual(v.hear(sound(1.0), "fr")["text"], "1.0 s fr.")
+        v = self.voice(0)
+        v.change({"on": True, "language": "fr", "ear_place": "cpu"})
+        v.hear(sound(1.0), "fr")
         proc = v.ear_now[2]
-        v.change({"ear": "parakeet-v3"})
-        self.assertEqual(v.hear(sound(1.0), "fr")["text"], "1.0 s None.")
+        self.assertEqual((v.ear_now[1].engine, proc.about["device"]), ("cohere-nano", "CPU"))
+        v.change({"ear": "cohere"})
+        v.hear(sound(1.0), "fr")
+        self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("cohere", "cpu"))
         self.assertFalse(proc.alive())
-        v.change({"ear": "auto", "patience": 1.0})
-        v.ear("auto")
-        self.assertEqual(v.ear_now[1].engine, "parakeet-v3")                 # the same ear still: the same process
+        proc = v.ear_now[2]
+        v.change({"patience": 1.0, "language": "auto"})
+        self.assertIs(v.ear(), proc)                                         # the same ear still: the same process
         with mock.patch.object(Voice, "ram_free_mib", staticmethod(lambda: 500)):
-            v.ear("auto")                                                    # running: its memory is its own
+            self.assertIs(v.ear(), proc)                                     # running: its memory is its own
 
     def test_nothing_to_listen_with(self):
         v = self.voice(0, here={"listen"})
         with self.assertRaises(VoiceError) as e:
             v.hear(sound(1.0), "fr")
-        self.assertEqual((e.exception.code, e.exception.about["place"]["engine"]), ("missing", "canary-1b-v2"))
+        self.assertEqual((e.exception.code, e.exception.about["place"]["engine"]), ("missing", "cohere-nano"))
 
-    def test_noise_is_no_words(self):
-        v = self.voice(0, here=EVERYTHING - {"ear:whisper"})
-        with mock.patch.object(v, "ear", lambda lang: types.SimpleNamespace(hear=lambda p, g: {"text": " ... ", "ms": 1})):
-            self.assertEqual(v.hear(b"", "fr")["text"], "")
+    def ear_that_says(self, v, *texts):
+        """An ear whose answers are these, in turn (the last one again and again); what it was given is kept."""
+        given, texts = [], list(texts)
+
+        def hear(pcm, lang):
+            given.append((pcm, lang))
+            return {"text": texts.pop(0) if len(texts) > 1 else texts[0], "ms": 1}
+        p = mock.patch.object(v, "ear", lambda: types.SimpleNamespace(hear=hear))
+        p.start()
+        self.addCleanup(p.stop)
+        return given
+
+    def test_no_words(self):
+        v = self.voice(0, here=SMALL_EAR)
+        for live in (False, True):
+            self.ear_that_says(v, " ... ")
+            self.assertEqual(v.hear(b"", "fr", live)["text"], "")
+        self.ear_that_says(v, "Euh, j'aimerais savoir comment euh.")
+        self.assertEqual({k: x for k, x in v.hear(b"", "fr", live=True).items() if k != "ms"}, {"text": "J'aimerais savoir comment…", "lang": "fr", "open": True})
+        self.assertEqual({k: x for k, x in v.hear(b"", "fr").items() if k != "ms"}, {"text": "Euh, j'aimerais savoir comment euh.", "lang": "fr"})
 
     def test_a_listener_s_hum_is_not_a_message(self):
         v = self.voice()
-        said = {"text": ""}
-        with mock.patch.object(v, "ear", lambda lang: types.SimpleNamespace(hear=lambda p, g: {**said, "ms": 1})):
-            for hum in ("Hum.", "Hmm…", "Mmh, mmh.", "Mm-hmm.", "Uh-huh.", "Euh...", "Heu, euh.", "Ah !", "Oh.", "Um, uh."):
-                said["text"] = hum
-                self.assertEqual(v.hear(b"", "fr")["text"], "", hum)
-            for words in ("Oui.", "Non.", "Ok.", "Hein ?", "Euh, non.", "Ah bon ?", "Eh bien, oui.", "Un.", "Hume.", "Huh, why?", "Aha, on y va.",
-                          "Ohm.", "Hé !", "Me."):
-                said["text"] = words
-                self.assertEqual(v.hear(b"", "fr")["text"], words)
+        for hum in ("Hum.", "Hmm…", "Mmh, mmh.", "Mm-hmm.", "Uh-huh.", "Euh...", "Heu, euh.", "Ah !", "Oh.", "Um, uh.", "Ha ha ha !", "Hahaha.",
+                    "Ah ha ha ha!", "Oh ha ha ha ha ha !", "Hé hé hé.", "Ho, ho, ho."):
+            self.ear_that_says(v, hum)
+            self.assertEqual(v.hear(b"", "fr", live=True)["text"], "", hum)
+            self.assertEqual(v.hear(b"", "fr")["text"], hum)                 # a recording: written as it was said
+        for words in ("Oui.", "Non.", "Ok.", "Hein ?", "Euh, non.", "Ah bon ?", "Eh bien, oui.", "Un.", "Hume.", "Huh, why?", "Aha, on y va.",
+                      "Ohm.", "Hé !", "Me.", "Hi!", "Hello.", "He has.", "Ha, non !", "Aha.", "Ohé !"):
+            self.ear_that_says(v, words)
+            self.assertEqual(v.hear(b"", "fr", live=True)["text"], "Non." if words == "Euh, non." else words)
+
+    def test_a_few_words_are_heard_twice(self):
+        v = self.voice(0, here=SMALL_EAR)
+        pcm = sound(1.0, 900)
+        # a sneeze: an ear writes words for it, others each time
+        given = self.ear_that_says(v, "Voilà.", "Et si !")
+        self.assertEqual(v.hear(pcm, "fr", live=True)["text"], "")
+        self.assertEqual(given, [(pcm, "fr"), (bytes(8000) + pcm, "fr")])
+        for a, b, kept in (("Stop.", "Stop !", True), ("Quelle heure est-il ?", "Quel heure est il", True), ("No.", "Non.", True),
+                           ("Stop.", "Stock.", False), ("Arrête.", "Parrot.", False), ("Voilà.", "", False), ("Oui.", "うん。", False)):
+            self.ear_that_says(v, a, b)
+            self.assertEqual(v.hear(pcm, "fr", live=True)["text"], a if kept else "", (a, b))
+        for a in ("Je voudrais savoir quelle heure il est.", "明日の東京は晴れですか、それとも雨が降りますか。教えてください、お願いします、今日中に。本当に。"):
+            given = self.ear_that_says(v, a, "Voilà.")                       # a sentence: once
+            self.assertEqual((v.hear(pcm, "fr", live=True)["text"], len(given)), (a, 1))
+        given = self.ear_that_says(v, "Voilà.", "Et si !")                   # a recording: once, word for word
+        self.assertEqual((v.hear(pcm, "fr")["text"], len(given)), ("Voilà.", 1))
+
+    def test_a_noise_through_the_ear(self):
+        v = self.voice(0, here=SMALL_EAR)
+        self.assertEqual(v.hear(sound(0.5, NOISE), "fr", live=True)["text"], "")
+        self.assertIn(v.hear(sound(0.5, NOISE), "fr")["text"], ("Voilà.", "Et si !"))
+        self.assertEqual(v.hear(sound(1.0, 900), "fr", live=True)["text"], "1.0 s fr.")
+
+    def test_the_language_of_what_was_said(self):
+        v = self.voice()
+        for text, lang, want in (("Yes, please.", "auto", "en"), ("Non merci.", "auto", "fr"), ("42.", "auto", None), ("Yes, please.", "fr", "fr")):
+            self.ear_that_says(v, text)
+            self.assertEqual(v.hear(b"", lang, live=True)["lang"], want, text)
 
     def test_voices(self):
         v = self.voice(0)
@@ -154,11 +204,63 @@ class Running(Case):
         with self.assertRaises(ValueError):
             v.sample("pocket:nobody", "fr")
 
+    def test_the_voices_of_a_card(self):
+        v = self.voice(0)
+        v.change({"on": True, "language": "fr", "voice": {"fr": "qwen3:ryan", "en": "qwen3:aiden"}})
+        said = np.frombuffer(b"".join(v.say("un deux trois", "fr")), "<i2")
+        self.assertAlmostEqual(len(said) / 24000, 3 * 0.08 + AROUND, places=2)
+        m = v.mouth("fr")
+        self.assertEqual((v.mouths["*", "qwen3"][1].where, m.about["device"]), ("card:1", "CUDA0"))
+        self.assertIs(v.mouth("en"), m)                                      # its nine voices and ten languages: one process
+        self.assertEqual(v.running()["voices"], [{"lang": "*", "voice": "qwen3", "where": "card:1"}])
+        self.svc.gpu_indices = [0, 1]
+        v.leave([0, 1])                                                      # the chat model takes the card
+        self.assertFalse(m.alive())
+        b"".join(v.say("un", "fr"))                                          # the next sentence: the processor's own voice
+        self.assertEqual([(k, x[1].where) for k, x in v.mouths.items()], [(("fr", "pocket:estelle"), "cpu")])
+        p = v.state()["places"]["voice"]["fr"]
+        self.assertEqual((p["engine"], p["where"], p["extra"]), ("pocket", "cpu", {"voice": "pocket:estelle", "instead_of": "qwen3:ryan", "refused": "no_free_card",
+                                                                                "need_mib": 1800 + 1024}))
+        self.svc.gpu_indices = [0]
+        b"".join(v.say("un", "fr"))                                          # and back, when the card is free again
+        self.assertEqual(v.mouths["*", "qwen3"][1].where, "card:1")
+        self.assertEqual(v.settings["voice"]["fr"], "qwen3:ryan")            # the setting never moved
+
+    def test_a_voice_told_how_to_speak(self):
+        v = self.voice(0)
+        v.change({"voice_style": "doucement", "voice": {"fr": "qwen3-1.7b:serena"}})
+        b"".join(v.say("un", "fr"))
+        b"".join(v.say("un", "fr", "qwen3:serena"))                          # the small model takes no instruction
+        log = (self.dir / "logs" / "voice.log").read_text(encoding="utf-8")
+        self.assertEqual([x for x in log.splitlines() if x.startswith("said")], ["said serena fr doucement", "said serena fr None"])
+
+    def test_a_voice_that_has_no_place(self):
+        v = self.voice(0, 1)                                                 # the chat model holds both cards
+        for ask in (lambda: v.say("un", "fr", "qwen3-1.7b:ryan"), lambda: v.say("un", "fr")):     # one asked for; the one set, with no other here
+            v.change({"voice": {"fr": "qwen3:ryan"}})
+            with self.assertRaises(VoiceError) as e:
+                b"".join(ask())
+            self.assertEqual(e.exception.code, "no_free_card")
+            self.assertIn("the voice: no card is free", str(e.exception))
+            v.here.discard("voice:fr")
+
+    def test_its_published_program(self):
+        v = self.voice(0, here=set())
+        v.cfg.speech = ""                                                    # no build of ours: speech.cpp's release, on the processor
+        self.assertEqual(Voice.cards(v), [])
+        f = self.dir / C.SPEECH_FOLDER / "speech"
+        f.parent.mkdir(parents=True)
+        f.write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_speech.py'} \"$@\"\n")
+        f.chmod(0o644)                                                       # as a zip leaves it
+        v.cards = lambda: []
+        v.here.update(("listen", "ear:cohere-nano"))
+        self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")
+
     def test_off_stops_everything(self):
         v = self.voice(0)
         v.change({"on": True, "language": "fr"})
         v.warm("fr")
-        procs = [v.detectors, v.ear_now[2], *v.mouths.values()]
+        procs = [v.detectors, v.ear_now[2], *(m[2] for m in v.mouths.values())]
         self.assertTrue(all(p.alive() for p in procs))
         v.change({"on": False})
         self.assertFalse(any(p.alive() for p in procs))
@@ -179,7 +281,7 @@ class Light(unittest.TestCase):
         code = ("import sys, tempfile; from serve.voice import Voice, VoiceConfig; import serve.handler\n"
                 "class R: engines, images = [], None\n"
                 "v = Voice(VoiceConfig(tempfile.mkdtemp()), R(), tempfile.mkdtemp() + '/v.json'); v.summary(); v.close()\n"
-                "print([m for m in ('numpy', 'onnxruntime', 'onnx_asr', 'serve.voice_session') if m in sys.modules])")
+                "print([m for m in ('numpy', 'onnxruntime', 'serve.voice_session') if m in sys.modules])")
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=60)
         self.assertEqual(out.stdout.strip(), "[]", out.stderr)
 
@@ -187,29 +289,29 @@ class Light(unittest.TestCase):
 class State(Case):
     def test_what_is_needed(self):
         v = self.voice(0, here=set())
-        self.assertEqual(v.needs(), ["listen", "ear:parakeet-v3", "voice:fr"])           # "auto": an ear that guesses
-        v.change({"language": "fr"})
-        self.assertEqual(v.needs(), ["listen", "ear:canary-1b-v2", "voice:fr"])
+        self.assertEqual(v.needs(), ["listen", "ear:cohere-nano", "voice:fr", "voice:en"])     # "auto": a voice for each language
+        v.change({"voice": {"fr": "qwen3:ryan", "en": "qwen3:aiden"}})
+        self.assertEqual(v.needs(), ["listen", "ear:cohere-nano", "voice:qwen3"])              # one model speaks both
+        v.change({"voice": {"fr": "pocket:estelle", "en": "pocket:alba"}})
         v.change({"language": "en", "voice": {"fr": "pocket-24l:estelle"}})
-        self.assertEqual(v.needs(), ["listen", "ear:canary-1b-v2", "voice:en"])
+        self.assertEqual(v.needs(), ["listen", "ear:cohere-nano", "voice:en"])
         v.change({"language": "fr"})
         self.assertEqual(v.needs()[-1], "voice:fr-24l")
-        v.here.update({"listen", "ear:whisper"})
-        self.assertEqual(v.needs(), ["voice:fr-24l"])                                    # Whisper is here and has a card
+        v.change({"voice": {"fr": "qwen3:ryan"}})
+        self.assertEqual(v.needs()[-1], "voice:qwen3")
+        v.here.update({"listen", "ear:cohere"})
+        self.assertEqual(v.needs(), ["voice:qwen3"])                                     # an ear is here
 
     def test_the_state(self):
         v = self.voice(0)
         s = v.state()
         json.dumps(s)
         self.assertEqual(s["cards"], [{"index": 0, "free_mib": 10000, "chat": True}, {"index": 1, "free_mib": 32000, "chat": False}])
-        self.assertEqual((s["places"]["ear"]["engine"], s["places"]["ear"]["where"]), ("whisper", "card:1"))
+        self.assertEqual((s["places"]["ear"]["engine"], s["places"]["ear"]["where"]), ("cohere", "card:1"))
         self.assertEqual(set(s["places"]["voice"]), {"fr", "en"})
         self.assertEqual(s["needs"], [])
-        self.assertTrue(s["items"]["ear:whisper"]["usable"])
-        v.cfg.whisper = ""                                                               # no whisper-server here
-        s = v.state()
-        self.assertFalse(s["items"]["ear:whisper"]["usable"])
-        self.assertEqual(s["places"]["ear"]["where"], "cpu")
+        self.assertEqual([e["id"] for e in s["ears"]], ["cohere-nano", "cohere"])
+        self.assertEqual(s["items"]["voice:qwen3"]["installed"], True)
 
     def test_remove_stops_what_runs(self):
         v = self.voice(0)
@@ -224,7 +326,7 @@ class Cards(Case):
     def test_the_cards_as_measured(self):
         svc = Svc([0])
         r = OneRouter(svc)
-        v = Voice(VoiceConfig(str(self.dir)), r, self.dir / "kept.json")
+        v = Voice(VoiceConfig(str(self.dir), "speech"), r, self.dir / "kept.json")
         self.addCleanup(v.close)
         with mock.patch("serve.util.vram.gpu_count", lambda: 3), \
                 mock.patch("serve.util.vram.free_mib", {0: 9000, 1: 28000, 2: 20000}.get), \
@@ -241,8 +343,11 @@ class Cards(Case):
             r.images = types.SimpleNamespace(files=lambda: {"turbo": {}}, cfg=types.SimpleNamespace(card=1))
             self.assertTrue(v.cards()[1].chat)                                           # the images' card
             r.images = None
-            v.ear_now = ((), types.SimpleNamespace(card=1, engine="whisper"), types.SimpleNamespace(alive=lambda: True, stop=lambda: None))
-            self.assertEqual(v.cards()[1].free_mib, 28000 + 2600)                        # what our ear holds is not lost to it
+            runs = types.SimpleNamespace(alive=lambda: True, stop=lambda: None)
+            v.ear_now = ((), types.SimpleNamespace(card=1, engine="cohere"), runs)
+            self.assertEqual(v.cards()[1].free_mib, 28000 + 2900)                        # what our ear holds is not lost to it
+            v.mouths["*", "qwen3"] = ((), types.SimpleNamespace(card=1, engine="qwen3"), runs)
+            self.assertEqual(v.cards()[1].free_mib, 28000 + 2900 + 1800)
 
     def test_before_the_models_are_checked(self):
         v = Voice(VoiceConfig(str(self.dir)), OneRouter(), self.dir / "kept.json")

@@ -2,7 +2,7 @@
 measured, every time.
 
 Measured on two V100s (2026-12-11/12, the Qwen3.6-35B-A3B on card 0 with its drafts, a voice working without a pause beside
-it): a voice on the chat model's own card costs the model a lot (Qwen3-TTS 0.6B -37%, Whisper -14%), on the other card or on
+it): a voice on the chat model's own card costs the model a lot (Qwen3-TTS 0.6B -37%, an ear -14%), on the other card or on
 the processor nothing measurable. Hence the one rule that matters: by default, NEVER on a card the chat model holds.
 
 place() and place_ear() take what was measured (each card's free memory, the cards this server's engines hold), what is
@@ -30,11 +30,12 @@ class Engine:
 
 
 ENGINES = {e.name: e for e in (
-    Engine("whisper", 2600, 1000, False, 0.14),     # on the processor: ~6 s a sentence, too slow to talk
-    Engine("canary-1b-v2", None, 2300, True),       # 0.2 s for 3 s of speech, 0.7 s for 10
-    Engine("parakeet-v3", None, 1350, True),        # 0.15 s and 0.3 s
+    Engine("cohere-nano", 1000, 650, True, 0.14),   # on the processor: 0.15 s for 3 s of speech, 0.4 s for 11
+    Engine("cohere", 2900, 2600, True, 0.14),       # on the processor: 0.5 s for 3 s
     Engine("pocket", None, 650, True),              # 8x real time, its first sound in 0.05 s
     Engine("pocket-24l", None, 1300, True),         # 2.6x real time
+    Engine("qwen3", 1800, 1500, False, 0.37),       # on the processor: 1.2x real time with ten threads, a chat beside it and it stops and starts
+    Engine("qwen3-1.7b", 2900, 2600, False, 0.37),
 )}
 
 
@@ -54,7 +55,6 @@ class Place:
     need_mib: int | None = None
     free_mib: int | None = None
     chat_cost: float | None = None                  # the speed the chat model loses there, when measured
-    guesses: bool | None = None                     # an ear that cannot be told the language, although one is set
     extra: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -72,7 +72,6 @@ REASONS = {
     "no_room": "not enough free memory on the card",
     "no_card": "that card does not exist",
     "no_free_card": "every card holds the chat model, or has no room; this engine needs a free card",
-    "language": "this ear does not know the language set, or must be told one",
     "missing": "its files are not here yet",
     "no_ram": "not enough free memory in this machine",
 }
@@ -108,51 +107,35 @@ def place(engine_name: str, cards: list[Card], setting: str = "auto", ram_free: 
         return Place(engine.name, None, "no_cpu")
     if engine.card_mib is None:                      # processor-only: a card setting cannot apply, and says so
         return Place(engine.name, "cpu", "cpu_only" if setting.startswith("card:") else "cpu")
-    return _card_choice(engine, cards, setting)
+    p = _card_choice(engine, cards, setting)
+    if p.where is None and setting == "auto" and engine.cpu:
+        return Place(engine.name, "cpu", "cpu")
+    return p
 
 
-def knows(ear: str, lang: str) -> bool:
-    """Whether this ear can listen with this language setting: one it knows, or "auto" when it guesses."""
-    e = EARS[ear]
-    if lang == "auto":
-        return e.guesses
-    return e.languages is None or lang in e.languages
-
-
-def wanted_ear(lang: str) -> str:
-    """The ear of the processor for a language setting: the one that is told it, else the one that guesses."""
-    return "canary-1b-v2" if lang != "auto" and knows("canary-1b-v2", lang) else "parakeet-v3"
-
-
-def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto", lang: str = "auto", has=frozenset(EARS),
-              ram_free: int | None = None) -> Place:
-    """Which ear, and where. engine "auto", among those installed (has): Whisper where a card has room for it (it answers in the
-    same time whatever the sentence's length, knows a hundred languages, and leaves the processor alone); else the processor's
-    ear for this language; else whichever is here and knows it. Nothing here: the one to download."""
-    def told(p: Place) -> Place:
-        if p.where is not None and lang != "auto" and not EARS[p.engine].told:
-            p.guesses = True
-        return p
-
+def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto", has=frozenset(EARS), ram_free: int | None = None) -> Place:
+    """Which ear, and where. engine "auto", among those installed (has): the large one where a card has room for it; else the small
+    one, on the processor; else whichever is here. Nothing here: the small one, to download."""
     if engine != "auto":
-        if not knows(engine, lang):
-            return Place(engine, None, "language")
-        if engine not in has:
-            return Place(engine, None, "missing")
-        return told(place(engine, cards, setting, ram_free))
-    refused = None
-    if setting != "cpu" and "whisper" in has and knows("whisper", lang):
-        w = place("whisper", cards, setting, ram_free)
-        if w.where is not None:
-            return w
-        if setting.startswith("card:"):             # the card set cannot take it: said, beside the ear that replaces it
-            refused = {"card_refused": w.reason, "card": w.card}
-    best, first = wanted_ear(lang), None
-    for ear in (best, "canary-1b-v2", "parakeet-v3"):
-        if ear in has and knows(ear, lang):
-            p = told(place(ear, cards, "cpu" if setting == "cpu" else "auto", ram_free))
-            p.extra = refused or {}
-            if p.where is not None:                 # short of memory for Canary: Parakeet needs a gigabyte less
+        return place(engine, cards, setting, ram_free) if engine in has else Place(engine, None, "missing")
+    refused = {}
+    if setting != "cpu":
+        for ear in ("cohere", "cohere-nano"):
+            # a card for the small one only when it is set: the processor hears as well, and leaves the card free
+            if ear in has and (ear == "cohere" or setting != "auto"):
+                p = place(ear, cards, setting, ram_free)
+                if p.card is not None and p.where is not None:
+                    return p
+                if setting.startswith("card:"):              # the card set cannot take it: said, beside the ear that replaces it
+                    refused = {"card_refused": p.reason, "card": p.card}
+    first = None
+    for ear in ("cohere-nano", "cohere"):
+        if ear in has:
+            p = place(ear, cards, "cpu", ram_free)
+            if setting != "cpu" and p.reason == "forced_cpu":
+                p.reason = "cpu"
+            p.extra = refused
+            if p.where is not None:
                 return p
             first = first or p
-    return first or Place(best, None, "missing", extra=refused or {})
+    return first or Place("cohere-nano", None, "missing", extra=refused)

@@ -221,7 +221,7 @@ def speech(voice, req: dict, ffmpeg: str | None) -> tuple[str, object]:
         raise VoiceError("stream_format: audio", "stream_format")
     lang = req.get("language") or voice.settings["language"]
     if lang == "auto":
-        lang = guess_language(text)
+        lang = guess_language(text) or next(iter(C.LANGUAGES))
     if lang not in C.LANGUAGES:
         raise VoiceError(f"language: {', '.join(C.LANGUAGES)}", "language")
     who = speaker(voice, req.get("voice"), lang)

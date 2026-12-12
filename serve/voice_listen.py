@@ -1,39 +1,34 @@
 """(Lapilli, v0.14, the voice) The companion that listens, on the processor: a process of its own, so that what it loads (ONNX
 Runtime, the models) never enters the server, and a failure here never takes the chat down.
 
-    python -m serve.voice_listen --packages DIR --vad FILE --turn FILE              the detectors: microphones
-    python -m serve.voice_listen --packages DIR --ear-kind NAME --ear DIR          the ear on the processor: sounds to write
-                                 [--threads N]
+    python -m serve.voice_listen --packages DIR --vad FILE --turn FILE [--threads N]
 
-Two processes rather than one: an ear can be changed, or work for half a second, without a microphone noticing. It talks through its own pipes only, nothing is opened on the network. Each message, both ways, is a length (4 bytes), a kind
-(1 byte), an id (4 bytes), then the payload. From the server:
+The ear is another process (serve/voice_companions.py, Speech): it can be changed, or work for half a second, without a microphone
+noticing. This one talks through its own pipes only, nothing is opened on the network. Each message, both ways, is a length (4 bytes),
+a kind (1 byte), an id (4 bytes), then the payload. From the server:
     OPEN     id of a microphone; JSON: {"hold": true} for push to talk, and Timing's names to change
     SOUND    its sound: 16 kHz, 16-bit, mono, pieces of any size
     PLAYING  one byte: 1 while the voice speaks, 0 when it is silent (it takes more to interrupt it)
     COMMIT   the person says their turn is over (push to talk)
     CLOSE    the microphone is gone
     SETTLE   the position of a pause (8 bytes) and the seconds of silence that end the turn there (a 4-byte float)
-    HEAR     id of a request; a JSON line ({"lang": "fr"}), then the sound to write down (the ear on the processor)
 To the server:
     READY    JSON: what was loaded and how long it took
     EVENT    id of the microphone; JSON: an event of serve.voice_turn.Turns
-    HEARD    id of the request; JSON: {"text", "ms"} or {"error"}
 The end of its input is its end."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import queue
 import struct
 import sys
-import threading
 import time
 
 HEAD = struct.Struct("<IBI")
 SETTLED = struct.Struct("<Qf")
-OPEN, SOUND, PLAYING, COMMIT, CLOSE, HEAR, SETTLE = 1, 2, 3, 4, 5, 6, 7
-READY, EVENT, HEARD = 10, 11, 12
+OPEN, SOUND, PLAYING, COMMIT, CLOSE, SETTLE = 1, 2, 3, 4, 5, 6
+READY, EVENT = 10, 11
 PAYLOAD_MAX = 1 << 24
 
 
@@ -72,8 +67,8 @@ class Vad:
 
 def options(ort, threads: int):
     """ONNX Runtime's settings here. Its threads spin while a run needs them and stop dead at its end: measured, Smart Turn in
-    14 ms against 23 without spinning, Canary in 0.53 s against 0.82 for a sentence of 5 s, for a tenth more processor; spinning
-    left on between two runs costs three times the processor, which the chat model may be computing on."""
+    14 ms against 23 without spinning, for a tenth more processor; spinning left on between two runs costs three times the processor,
+    which the chat model may be computing on."""
     o = ort.SessionOptions()
     o.intra_op_num_threads, o.inter_op_num_threads = threads, 1
     o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
@@ -130,10 +125,8 @@ class Microphones:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--packages", default="")
-    ap.add_argument("--vad", default="")
-    ap.add_argument("--turn", default="")
-    ap.add_argument("--ear", default="")
-    ap.add_argument("--ear-kind", default="canary-1b-v2")
+    ap.add_argument("--vad", required=True)
+    ap.add_argument("--turn", required=True)
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args(argv)
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
@@ -145,51 +138,20 @@ def main(argv=None) -> int:
     import onnxruntime as ort
 
     from serve.voice_turn import FRAME, WINDOW, smart_turn_features
-    lock = threading.Lock()
+    vad_session, turn_session = session(ort, a.vad, 1), session(ort, a.turn, min(4, a.threads))
 
     def write(kind: int, ident: int, obj: dict) -> None:
-        with lock:
-            write_message(stdout, kind, ident, json.dumps(obj, ensure_ascii=False).encode())
-
-    vad_session = turn_session = ear = None
+        write_message(stdout, kind, ident, json.dumps(obj, ensure_ascii=False).encode())
 
     def complete(sound) -> float:
         return float(turn_session.run(None, {"input_features": smart_turn_features(sound)})[0][0, 0])
 
-    if a.vad:
-        vad_session, turn_session = session(ort, a.vad, 1), session(ort, a.turn, min(4, a.threads))
-        Vad(vad_session, np)(np.zeros(FRAME, dtype=np.int16))    # the first run of each allocates: now, not in a sentence
-        complete(np.zeros(WINDOW, dtype=np.float32))
-    if a.ear:
-        from serve.voice_ear import OnnxEar
-        ear = OnnxEar(a.ear_kind, a.ear, a.threads)
-    write(READY, 0, {"ms": round((time.perf_counter() - t0) * 1000), "onnxruntime": ort.__version__,
-                     "ear": ear.name if ear else None})
-
+    Vad(vad_session, np)(np.zeros(FRAME, dtype=np.int16))    # the first run of each allocates: now, not in a sentence
+    complete(np.zeros(WINDOW, dtype=np.float32))
+    write(READY, 0, {"ms": round((time.perf_counter() - t0) * 1000), "onnxruntime": ort.__version__})
     mics = Microphones(vad_session, complete, np, lambda ident, e: write(EVENT, ident, e))
-    asked: queue.Queue = queue.Queue()
-
-    def hear() -> None:                                      # apart from the microphones: they never wait for it
-        while True:
-            ident, data = asked.get()
-            t = time.perf_counter()
-            try:
-                if ear is None:
-                    raise ValueError("no ear was loaded here")
-                head, _, pcm = data.partition(b"\n")
-                sound = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
-                out = ear.hear(sound, json.loads(head or b"{}").get("lang") or "auto")
-            except Exception as e:                           # a request that fails says so; the companion stays
-                out = {"error": f"{type(e).__name__}: {e}"}
-            write(HEARD, ident, {**out, "ms": round((time.perf_counter() - t) * 1000)})
-
-    threading.Thread(target=hear, daemon=True, name="hear").start()
     while (m := read_message(stdin)) is not None:
-        kind, ident, data = m
-        if kind == HEAR:
-            asked.put((ident, data))
-        elif vad_session is not None:
-            mics.message(kind, ident, data)
+        mics.message(*m)
     return 0
 
 

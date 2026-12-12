@@ -23,7 +23,7 @@ from serve.handler import Server, serve
 from serve.router import Router
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
-from serve.tests.voice_fakes import EVERYTHING, SPEECH, Client, a_voice, sound
+from serve.tests.voice_fakes import SMALL_EAR, SPEECH, Client, a_voice, sound
 from serve.util import websocket
 from serve.util.text import ByteTokenizer
 from serve.voice import VoiceError
@@ -191,7 +191,7 @@ class WholeServer(Case):
         svc = Service(ResidentEngine(tok), tok, ChatTemplate.from_file(QWEN), model_name="chat")
         svc.gpu_indices = [0]
         self.router = Router([svc])
-        self.voice = self.router.voice = a_voice(self, str(self.dir), self.router, here=EVERYTHING - {"ear:whisper"})
+        self.voice = self.router.voice = a_voice(self, str(self.dir), self.router, here=SMALL_EAR)
         self.voice.change({"on": True, "language": "fr"})
         self.httpd = serve(self.router, port=0)
         self.addCleanup(self.httpd.server_close)

@@ -46,10 +46,6 @@ class Listening(Case):
         self.own()
         return K.Detectors(sys.executable, PACKAGES, str(self.dir / "vad.onnx"), str(self.dir / "turn.onnx"), self.dir / "l.log")
 
-    def ear(self, kind="canary-1b-v2"):
-        self.own()
-        return K.CpuEar(sys.executable, PACKAGES, kind, str(self.dir), self.dir / "l.log")
-
     def wait(self, ok, seconds=5.0):
         end = time.monotonic() + seconds
         while not ok():
@@ -58,7 +54,7 @@ class Listening(Case):
 
     def test_two_microphones(self):
         li = self.started(self.detectors())
-        self.assertEqual((li.about["onnxruntime"], li.about["ear"]), ("0.0-fake", None))
+        self.assertEqual(li.about["onnxruntime"], "0.0-fake")
         a, b = [], []
         ma, mb = li.microphone(a.append), li.microphone(b.append, patience=0.5)
         ma.sound(sound(0.5) + sound(1.0, 5000) + sound(0.5))
@@ -88,28 +84,6 @@ class Listening(Case):
         self.assertEqual([e["e"] for e in ev], ["start", "end"])
         self.assertEqual(ev[-1]["why"], "commit")
 
-    def test_the_ear(self):
-        li = self.started(self.ear())
-        self.assertEqual(li.about["ear"], "canary-1b-v2")
-        out = li.hear(sound(2.0, 1000), "fr")
-        self.assertEqual(out["text"], "2.0 s fr.")
-        self.assertIsInstance(out["ms"], int)
-        for bad, lang, why in ((sound(0.5), "fr", "cannot read"), (sound(1.0), "auto", "told the language")):
-            with self.assertRaisesRegex(K.CompanionError, why):
-                li.hear(bad, lang)
-        self.assertEqual(li.hear(sound(1.0), "en")["text"], "1.0 s en.")    # it is still there
-
-    def test_an_ear_that_guesses(self):
-        li = self.started(self.ear("parakeet-v3"))
-        self.assertEqual({k: v for k, v in li.hear(sound(1.0), "auto").items() if k != "ms"}, {"text": "1.0 s None."})
-
-    def test_the_ear_dies_while_someone_waits(self):
-        li = self.started(self.ear())
-        li.proc.kill()
-        with self.assertRaisesRegex(K.CompanionError, "the ear stopped"):
-            for _ in range(50):
-                li.hear(sound(1.0), "fr", timeout=5)
-
     def test_it_dies(self):
         li = self.started(self.detectors())
         ev = []
@@ -134,35 +108,103 @@ class Listening(Case):
             li.start()
 
 
-class Whisper(Case):
-    def server(self, **env):
+class Speech(Case):
+    """speech.cpp's worker: an ear, or Qwen3-TTS's voices."""
+
+    def speech(self, folder="ears", program=None, **env):
         e = mock.patch.dict(os.environ, env)
         e.start()
         self.addCleanup(e.stop)
-        return K.WhisperServer([sys.executable, str(HERE / "fake_whisper_server.py")], "model.bin", self.dir / "w.log")
+        (self.dir / folder).mkdir(exist_ok=True)
+        (self.dir / folder / "model-Q8_0.gguf").write_bytes(b"x")
+        return K.Speech(program or [sys.executable, str(HERE / "fake_speech.py")], str(self.dir / folder / "model-Q8_0.gguf"), self.dir / "s.log", "the ear")
+
+    def log(self):
+        return (self.dir / "s.log").read_text(encoding="utf-8")
 
     def test_hear(self):
-        w = self.started(self.server(), 1)
-        out = w.hear(sound(1.0, 500), "fr")
-        self.assertEqual((out["text"], out["lang"]), ("Il ajoutait un bailleur de monnaie, et voilà.", "fr"))   # cut words joined,
-        self.assertEqual(w.hear(sound(1.0), "auto")["lang"], "en")                                              # no « Sous-titres »
-        self.assertIsNone(w.hear(sound(1.0), "japanese")["lang"])
-        self.assertGreater(len(w.path), 30)
+        s = self.started(self.speech(), None, 3)
+        self.assertEqual((s.about["task"], s.about["device"], s.about["threads"]), ("recognition", "CPU", 3))
+        out = s.hear(sound(2.0, 1000), "fr")
+        self.assertEqual(out["text"], "2.0 s fr.")
+        self.assertIsInstance(out["ms"], int)
+        self.assertEqual(s.hear(sound(1.0), "fr")["text"], "")                              # a silence: no words
+        self.assertEqual(s.hear(sound(1.0, 1000), "auto")["text"], "1.0 s auto.")
+        for bad, lang, why in ((sound(0.01), "fr", "needs at least 320"), (sound(1.0), "xx", "recognizes ar, de")):
+            with self.assertRaisesRegex(K.CompanionError, "the ear: .*" + why):
+                s.hear(bad, lang)
+        self.assertEqual(s.hear(sound(1.0, 1000), "en")["text"], "1.0 s en.")               # it is still there
+        self.assertEqual(s.waiting, {})
 
-    def test_the_environment(self):
-        w = self.server()                                    # first: it changes the environment too, and gives it back last
-        with mock.patch.dict(os.environ, {"GGML_CUDA_P2P": "1", "PYTHONHOME": "/nowhere", "HF_HOME": "/x"}), \
-                mock.patch.object(K.Process, "_spawn") as spawn, mock.patch.object(K.HttpProcess, "_wait_ready"):
-            w.start(1)
-        env = spawn.call_args[0][1]
-        self.assertEqual((env["CUDA_VISIBLE_DEVICES"], env["CUDA_DEVICE_ORDER"]), ("1", "PCI_BUS_ID"))
-        for name in ("GGML_CUDA_P2P", "PYTHONHOME", "HF_HOME"):
-            self.assertNotIn(name, env)
+    def test_two_at_once(self):
+        import threading
+        s, got = self.started(self.speech()), {}
+        ts = [threading.Thread(target=lambda n=n: got.update({n: s.hear(sound(n, 1000), "fr")["text"]})) for n in (1, 2, 3, 4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(got, {n: f"{n}.0 s fr." for n in (1, 2, 3, 4)})                    # each its own answer
 
-    def test_it_dies_at_start(self):
-        with self.assertRaisesRegex(K.CompanionError, "whisper-server stopped"):
-            self.server(FAKE_WHISPER_DIES="1").start(0)
-        self.assertIn("failed to initialize", (self.dir / "w.log").read_text())
+    def test_say(self):
+        s = self.started(self.speech("qwen3"), None)
+        pieces = list(s.say("un deux trois « quatre »", "ryan", "fr"))
+        pcm = np.frombuffer(b"".join(pieces), "<i2")
+        self.assertEqual([int(x) for x in pcm[::1920]], [0] * 3 + [3000, 3010, 3020, 3030, 3040, 3050] + [0] * 8)
+        self.assertGreater(len(pieces), 1)                                                  # as they come
+        list(s.say("un", "ryan", "en", "softly"))
+        self.assertIn("said ryan fr None", self.log())
+        self.assertIn("said ryan en softly", self.log())
+        with self.assertRaisesRegex(K.CompanionError, "give one of aiden"):
+            list(s.say("un", "estelle", "fr"))
+
+    def test_a_listener_who_leaves_stops_it(self):
+        s = self.started(self.speech("qwen3"), None)
+        g = s.say("slowly " * 40, "ryan", "fr")
+        next(g)
+        g.close()
+        t = time.monotonic()
+        self.assertEqual(len(b"".join(s.say("un deux", "ryan", "fr"))), (3 + 2 + 8) * 3840)
+        self.assertLess(time.monotonic() - t, 2.0)                                          # it did not finish the forty words first
+        self.assertIn("cancelled", self.log())
+
+    def test_where_it_runs(self):
+        s = self.started(self.speech(), 1)
+        self.assertEqual(s.about["device"], "CUDA0")                                        # the only card it sees
+        with mock.patch.dict(os.environ, {"GGML_CUDA_P2P": "1", "PYTHONHOME": "/nowhere", "HF_HOME": "/x", "CUDA_VISIBLE_DEVICES": "0,1"}):
+            for card, device, seen in ((1, "gpu", "1"), (None, "cpu", "-1")):
+                s = self.speech()
+                with mock.patch.object(K.Process, "_spawn", side_effect=K.CompanionError("seen")) as spawn, self.assertRaises(K.CompanionError):
+                    s.start(card, 5)
+                args, env = spawn.call_args[0][:2]
+                self.assertEqual(args[-6:], ["worker", s.model, "--device", device, "--threads", "5"])
+                self.assertEqual((env["CUDA_VISIBLE_DEVICES"], env["CUDA_DEVICE_ORDER"]), (seen, "PCI_BUS_ID"))
+                for name in ("GGML_CUDA_P2P", "PYTHONHOME", "HF_HOME"):
+                    self.assertNotIn(name, env)
+
+    def test_it_dies_while_someone_waits(self):
+        s = self.started(self.speech())
+        s.proc.kill()
+        with self.assertRaisesRegex(K.CompanionError, "the ear stopped"):
+            for _ in range(50):
+                s.hear(sound(1.0), "fr", timeout=5)
+
+    def test_it_cannot_start(self):
+        with self.assertRaisesRegex(K.CompanionError, r"the ear stopped \(exit code 1\)"):
+            self.speech(FAKE_SPEECH_DIES="1").start(0)
+        self.assertIn("failed to initialize", self.log())
+        s = self.speech()
+        os.unlink(s.model)
+        with self.assertRaisesRegex(K.CompanionError, "the ear: cannot open .*model-Q8_0.gguf"):      # its own words
+            s.start()
+        with self.assertRaisesRegex(K.CompanionError, "could not start"):
+            self.speech(program=str(self.dir / "no-such-program")).start()
+
+    def test_another_protocol_is_refused(self):
+        s = self.speech(FAKE_SPEECH_PROTOCOL="5")
+        with self.assertRaisesRegex(K.CompanionError, "protocol 5, not 4"):
+            s.start()
+        self.assertFalse(s.alive())
 
 
 CONFIG = """weights_path: hf://kyutai/pocket-tts/languages/french/model.safetensors@3e82

@@ -6,7 +6,8 @@ spoken conversation is a conversation like the others, read and heard at once; a
 
 From the client, text messages are JSON, binary ones are the microphone's sound (16 kHz, 16-bit, mono, pieces of any size):
     {"type": "start", "key": K, "lang": "fr", "hold": false}   first, once; the key when the server has one; lang: the setting's
-                                                               by default; hold: push to talk
+                                                               by default; hold: push to talk; "tongue": with "auto", the
+                                                               language it probably starts in (the page's)
     {"type": "playing", "on": true}                            the voice is heard now, or no longer: it takes more to interrupt it
     {"type": "played", "id": 3, "s": 4.2}                      seconds of answer 3 heard so far
     {"type": "commit"}                                         push to talk: the button is released
@@ -33,11 +34,12 @@ import json
 import queue
 import struct
 import threading
+import traceback
 
 from serve.voice import VoiceError
 from serve.voice_companions import RATE_IN, RATE_OUT, CompanionError
 from serve.voice_sound import pause_after
-from serve.voice_text import Sentences, spoken, unfinished
+from serve.voice_text import Sentences, guess_language, spoken
 from serve.voice_turn import Timing
 
 SILENT_S = 45.0                              # a client that says nothing for this long, pings included, has left
@@ -48,15 +50,16 @@ TEXT_MAX = 1 << 16                           # characters of one "say"
 PAUSE_S = Timing.pause                       # the silence a pause is said after
 SOUNDS_OVER = 0.5                            # Smart Turn's probability from which a voice sounds finished
 WRITTEN_S = 8.0                              # a turn longer than this is written down a part at a time, at its pauses
+FEW_S = 2.0                                  # sound shorter than this holds a few words: too few to tell their language
 FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
 
 
-def silence_to_wait(p: float, text: str, patience: float) -> float:
+def silence_to_wait(p: float, left: bool, patience: float) -> float:
     """The seconds of silence that end a turn, from how its voice sounds at the pause and from its words. Both finished: none.
-    Only the words: half the patience. Words left in the air: all of it. Measured on 539 requests spoken in French (MInDS-14):
-    the voice alone (Smart Turn) makes one true end in ten wait, half as long this way, and takes 23 sentences cut in
-    their middle for whole ones, which the words hold."""
-    if unfinished(text):
+    Only the words: half the patience. Words left in the air: all of it. Measured on requests spoken in French (MInDS-14): the voice
+    alone (Smart Turn) makes one true end in ten wait, half as long this way, and takes for whole some sentences cut in their middle,
+    which the words hold."""
+    if left:
         return patience
     return 0.0 if p >= SOUNDS_OVER else patience / 2
 
@@ -73,7 +76,8 @@ class Session:
         self._sound_lock = threading.Lock()
         self.cv = threading.Condition()                      # guards what follows: the answers being said
         self.answers: dict[int, list] = {}                   # id -> [its sentences being cut, how many were queued]
-        self.waiting: collections.deque = collections.deque()    # (id, k, what the page shows, what is said); k None: its end
+        # (id, k, what the page shows, what is said, in which language); k None: its end
+        self.waiting: collections.deque = collections.deque()
         self.last = 0                                        # the last answer begun
         self.hushed = 0                                      # no answer up to this one is said any more
         self.sent: dict[int, float] = {}                     # seconds of sound sent, and heard, by answer
@@ -95,7 +99,7 @@ class Session:
         try:
             self._begin(start)
             for f in (self._listen, self._speak, self._beat):
-                workers.append(threading.Thread(target=f, daemon=True, name="voice-" + f.__name__.strip("_")))
+                workers.append(threading.Thread(target=self._work, args=(f,), daemon=True, name="voice-" + f.__name__.strip("_")))
                 workers[-1].start()
             ear = self.voice.ear_now
             self.tell("ready", rate=RATE_OUT, lang=self.lang, tongue=self.tongue, hold=self.hold,
@@ -119,16 +123,29 @@ class Session:
             for w in workers:
                 w.join(timeout=5)
 
+    def _work(self, f) -> None:
+        """One of the conversation's threads. What none of them expects ends it, and is said: never a page that listens to nobody."""
+        try:
+            f()
+        except Exception as e:
+            traceback.print_exc()
+            self.fail(f.__name__.strip("_"), e)
+            self.end("broken")
+
     def _begin(self, start: dict) -> None:
         from serve import voice_catalog as C
         s = self.voice.settings
         lang = start.get("lang") or s["language"]
         if lang != "auto" and lang not in C.LANGUAGES:
             raise VoiceError(f"lang: auto, {', '.join(C.LANGUAGES)}")
-        self.lang, self.tongue = lang, lang if lang != "auto" else next(iter(C.LANGUAGES))
+        self.lang = self.tongue = lang
+        if lang == "auto":                                   # the one it probably starts in, if a voice here speaks it
+            first = [start["tongue"]] if start.get("tongue") in C.LANGUAGES else []
+            langs = [*first, *C.LANGUAGES]
+            self.tongue = next((x for x in langs if self.voice.speaks(x)), langs[0])
         self.hold = bool(start.get("hold", not s["hands_free"]))
         self.voice.enter(self)
-        self.voice.warm(lang)
+        self.voice.warm(self.tongue)
         self._open_mic()
 
     def _open_mic(self) -> None:
@@ -222,7 +239,7 @@ class Session:
                 if ahead is not None:
                     if not ahead["text"]:                    # « hum »: the voice goes on; they may still say something
                         self.tell("silence")
-                    wait = silence_to_wait(e["p"], ahead["text"], self.voice.settings["patience"])
+                    wait = silence_to_wait(e["p"], ahead.pop("open"), self.voice.settings["patience"])
                 try:
                     self.mic.settle(e["to"], wait)
                 except CompanionError:                       # "lost" follows
@@ -230,11 +247,12 @@ class Session:
             elif kind == "end":
                 if ahead is None and e["why"] in ("commit", "longest"):      # no pause was asked, or they had gone on
                     self.tell("turn", why=e["why"])
-                    ahead = self._written(e, parts)
+                    if (ahead := self._written(e, parts)) is not None:
+                        ahead.pop("open")
                 elif ahead is not None and ahead["text"]:
                     self.tell("turn", why=e["why"])
                 if ahead is not None:
-                    if ahead["lang"]:
+                    if ahead["lang"] and self.voice.speaks(ahead["lang"]):
                         self.tongue = ahead["lang"]
                     to = said if said is not None else e["to"]
                     quiet = (self._base + len(self._sound) // 2 - to) / RATE_IN + (PAUSE_S if said is not None else 0.0)
@@ -248,13 +266,21 @@ class Session:
         """What was said from the start of the turn to here; None when the ear failed, which is told. A long turn is written a
         part at a time: the whole sentences of its past pauses are kept, only what follows them is heard again."""
         start = parts[-1][0] if parts else e["from"]
+        pcm, lang = self.cut(start, e["to"]), self.lang
+        if lang == "auto" and len(pcm) < FEW_S * RATE_IN * 2:
+            # in a conversation in French, « Non. » alone is not « No. »: heard in the language of the conversation, which takes
+            # nothing from someone who changes it: an ear told one language still writes the other when it hears it (measured)
+            lang = self.tongue
         try:
-            heard = self.voice.hear(self.cut(start, e["to"]), self.lang)
+            heard = self.voice.hear(pcm, lang, live=True)
         except (VoiceError, CompanionError, OSError) as err:
             self.fail("ear", err)
             return None
-        text = " ".join([t for _, t in parts] + [heard["text"]]).strip()
-        if e["e"] == "pause" and e["to"] - start > WRITTEN_S * RATE_IN and heard["text"] and not unfinished(heard["text"]):
+        if self.lang == "auto":
+            heard["lang"] = guess_language(heard["text"])
+        text, long = " ".join([t for _, t in parts] + [heard["text"]]).strip(), (e["to"] - start) / RATE_IN
+        if (e["e"] == "pause" and long > WRITTEN_S and heard["text"] and not heard["open"]
+                and (e["p"] >= SOUNDS_OVER or long > 2 * WRITTEN_S)):            # a whole sentence, for the voice too unless it lasts
             parts.append((e["to"] - int(0.1 * RATE_IN), heard["text"]))
         return {**heard, "text": text}
 
@@ -282,13 +308,19 @@ class Session:
                 self.answers[ident] = [Sentences(self.tongue), 0]
                 self.sent[ident] = self.played.setdefault(ident, 0.0)
             answer = self.answers[ident]
-            for piece in (answer[0].flush() if text is None else answer[0].feed(text)):
-                said = spoken(piece, self.tongue)
+            cut = answer[0]
+            for piece in (cut.flush() if text is None else cut.feed(text)):
+                if self.lang == "auto":
+                    # read in its own language, whatever the question's was: a word tells it for the first sentence, two to change
+                    own = guess_language(piece, 2 if answer[1] else 1)
+                    if own and own != cut.lang and self.voice.speaks(own):
+                        cut.lang = own
+                said = spoken(piece, cut.lang)
                 if any(c.isalnum() for c in said):           # a code block, an emoji alone: nothing to say
-                    self.waiting.append((ident, answer[1], piece, said))
+                    self.waiting.append((ident, answer[1], piece, said, cut.lang))
                     answer[1] += 1
             if text is None:
-                self.waiting.append((ident, None, "", ""))
+                self.waiting.append((ident, None, "", "", ""))
                 del self.answers[ident]
             self.cv.notify_all()
 
@@ -313,8 +345,7 @@ class Session:
                 self.cv.wait_for(lambda: self.over.is_set() or self.waiting)
                 if self.over.is_set():
                     return
-                ident, k, shown, said = self.waiting.popleft()
-                tongue = self.tongue
+                ident, k, shown, said, tongue = self.waiting.popleft()
             if k is None:
                 self.tell("spoken", id=ident, s=round(self.sent.pop(ident, 0.0), 2))
                 self.played.pop(ident, None)

@@ -689,12 +689,12 @@ def voice_of(a, router):
         key, _, why = str(e).partition(":")
         flag = {"voice": "name", "ear_place": "ear-place"}.get(key, key)
         raise SystemExit(f"[server] error: --voice-{flag}:{why}") from None
-    whisper = a.voice_whisper
-    if whisper == "off":
-        whisper = ""
-    elif not whisper:                                # the whisper-server shipped next to basalt, as sd-server
-        whisper = next((str(c) for c in (ROOT / "bin" / "whisper-server.exe", ROOT / "bin" / "whisper-server") if c.is_file()), "")
-    return Voice(VoiceConfig(folder=a.voice_dir or str(ROOT / "models" / "voice"), whisper=whisper, fixed=fixed), router,
+    speech = a.voice_speech
+    if speech == "off":
+        speech = ""
+    elif not speech:                                 # the speech.cpp shipped next to basalt, as sd-server
+        speech = next((str(c) for c in (ROOT / "bin" / "speech.exe", ROOT / "bin" / "speech") if c.is_file()), "")
+    return Voice(VoiceConfig(folder=a.voice_dir or str(ROOT / "models" / "voice"), speech=speech, fixed=fixed), router,
                  cache_root() / "lapilli-page" / "voice.json")
 
 

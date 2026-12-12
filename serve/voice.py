@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -23,23 +24,26 @@ from pathlib import Path
 from serve import voice_catalog as C
 from serve.page_conversations import _write
 from serve.util import vram
-from serve.voice_companions import CompanionError, CpuEar, Detectors, PocketServer, WhisperServer
+from serve.voice_companions import RATE_IN, CompanionError, Detectors, PocketServer, Speech
 from serve.voice_install import VoiceInstaller
 from serve.voice_place import ENGINES, Card, Place, place, place_ear
+from serve.voice_text import guess_language, unfinished, without_fillers
 
 IDLE_S = 600.0                               # the companions stop after this long without a conversation
 SESSIONS_MAX = 4                             # conversations at once: each microphone, the ear and the voice are shared
-MOUTHS_MAX = 2                               # voices kept started: the one in use, and the one before (or another language's)
+MOUTHS_MAX = 2                               # voices kept started: the one in use, and the one before (or another language's); Qwen3-TTS's
+                                             # speakers share one process
 STYLE_MAX = 2000
 SAMPLES = {"fr": "Bonjour ! Je suis la voix de ton assistant. De quoi veux-tu parler ?",
            "en": "Hello! I am your assistant's voice. What would you like to talk about?"}
 DEFAULTS = {
     "on": False,
-    "language": "auto",                      # or one of C.LANGUAGES: an ear that is told the language hears it better
+    "language": "auto",                      # or one of C.LANGUAGES: an ear that is told it hears a word alone better (« Non. »)
     "voice": {lang: C.default_voice(lang) for lang in C.LANGUAGES},
     "ear": "auto",                           # or one of C.EARS
     "ear_place": "auto",                     # "auto", "cpu", "card:N"
     "voice_place": "auto",
+    "voice_style": None,                     # how to speak, in words, for the voices that take it (Qwen3-TTS 1.7B)
     "hands_free": True,                      # the end of a sentence is heard; False: a button held down
     "patience": 2.0,                         # seconds of silence that end a sentence left in the air
     "thinking": False,                       # whether the model thinks before a spoken answer
@@ -48,10 +52,23 @@ DEFAULTS = {
 }
 
 
-# the sounds people make while they listen or look for a word (hum, mmh, mm-hmm, uh-huh, euh, heu, ah, oh, um): no message, and no
-# reason to stop the voice
-_HUM, _GAP = r"(?:h+u*m+|m+h*m*|h*e+u+h*|h*u+h+|u+m+|[aeo]+h+)", r"[\s.,;:!?…-]"
+# the sounds people make while they listen or look for a word (hum, mmh, mm-hmm, uh-huh, euh, heu, ah, oh, um), and a laugh (ha ha ha):
+# no message, and no reason to stop the voice
+_HUM, _GAP = r"(?:h+u*m+|m+h*m*|h*e+u+h*|h*u+h+|u+m+|[aeo]+h+|[aeo]?(?:h+[aeéo]+){2,}h*|h+[aeéo]+(?:[\s,!-]+h+[aeéo]+)+)", r"[\s.,;:!?…-]"
 HUMS = re.compile(rf"{_HUM}(?:{_GAP}+{_HUM})*{_GAP}*", re.IGNORECASE)
+# An ear writes words for a noise that the detectors took for a voice: « Voilà. » for a sneeze. Heard again a quarter of a second
+# later in its sound, a word is the same word, an invention is another. Measured on 2,000 everyday noises (ESC-50), with the detectors'
+# own part (Timing.sure): those that end in a message go from 55 to 18; the 80 short sentences of people all stay, and 280 of 285 one-word
+# answers. It costs a few words one more hearing, 0.07 s.
+FEW_WORDS, FEW_LETTERS = 4, 40               # what is heard twice: more words than this were never a noise alone
+ALIKE = 0.7                                  # the part of the letters the two have in common, at least
+SHIFT = bytes(2 * RATE_IN // 4)              # a quarter of a second of silence
+
+
+def alike(a: str, b: str) -> bool:
+    """Whether two texts are the same words, give or take a letter or an ending."""
+    a, b = (" ".join("".join(c if c.isalnum() else " " for c in t.casefold()).split()) for t in (a, b))
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= ALIKE
 
 
 class VoiceError(ValueError):
@@ -65,7 +82,7 @@ class VoiceError(ValueError):
 @dataclass
 class VoiceConfig:
     folder: str                                              # where Download puts its files: models/voice
-    whisper: str | list = ""                                 # whisper-server's program; "": no ear on a card
+    speech: str | list = ""                                  # speech.cpp built for the cards; "": its release, processor only
     fixed: dict = field(default_factory=dict)                # the settings the command line or --config gives
 
 
@@ -102,9 +119,9 @@ def check(key: str, value, cards=None):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.5 <= value <= 5.0:
             raise VoiceError("patience: from 0.5 to 5 seconds")
         return round(float(value), 1)
-    if key == "style":
+    if key in ("style", "voice_style"):
         if value is not None and (not isinstance(value, str) or len(value) > STYLE_MAX):
-            raise VoiceError(f"style: at most {STYLE_MAX} characters")
+            raise VoiceError(f"{key}: at most {STYLE_MAX} characters")
         return value
     raise VoiceError(f"{key}: not a setting of the voice")
 
@@ -113,7 +130,7 @@ class Voice:
     def __init__(self, cfg: VoiceConfig, router, keep: Path, installer: VoiceInstaller | None = None):
         self.cfg, self.router, self.keep = cfg, router, Path(keep)
         self.folder = Path(os.path.abspath(cfg.folder))      # the companions run from another folder
-        self.installer = installer or VoiceInstaller(str(self.folder))
+        self.installer = installer or VoiceInstaller(str(self.folder), speech=not cfg.speech)
         self.installer.folder = self.installer.models = self.folder
         self.rev = int(time.time() * 1000)                   # moves with every change: the open pages read the state again
         self.kept = self._load()
@@ -121,7 +138,8 @@ class Voice:
         self._locks = {"listen": threading.Lock(), "ear": threading.Lock(), "mouth": threading.Lock()}
         self.detectors: Detectors | None = None
         self.ear_now: tuple | None = None                    # (what it was chosen from, its Place, its process)
-        self.mouths: collections.OrderedDict = collections.OrderedDict()      # (language, voice) -> its process
+        # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
+        self.mouths: collections.OrderedDict = collections.OrderedDict()
         self.sessions: set = set()
         self._sessions_lock = threading.Lock()
         self.used = time.monotonic()
@@ -193,7 +211,7 @@ class Voice:
 
     # ------------------------------------------------------------------------------------------- what is here, what is free
     def ears_here(self) -> set[str]:
-        return {k for k in C.EARS if self.installer.installed(f"ear:{k}") and (k != "whisper" or self.cfg.whisper)}
+        return {k for k in C.EARS if self.installer.installed(f"ear:{k}")}
 
     def _held(self) -> set[int]:
         """The cards this server's engines hold or will want back: the chat model shown (loaded or not: it loads at the next
@@ -217,14 +235,15 @@ class Voice:
         return self._caps[index] == "7.0"
 
     def cards(self) -> list[Card]:
+        """The cards a companion may use; none without speech.cpp built for them."""
         held, out = self._held(), []
-        mine = self.ear_now[1] if self.ear_now and self.ear_now[2].alive() else None
-        for i in range(vram.gpu_count()):
+        mine = [x[1] for x in (self.ear_now, *self.mouths.values()) if x and x[2].alive()]
+        for i in range(vram.gpu_count() if self.cfg.speech else 0):
             free = vram.free_mib(i)
             if free is None or not self._v100(i):
                 continue
-            if mine is not None and mine.card == i:          # what our own ear holds there is not lost to it
-                free += ENGINES[mine.engine].card_mib or 0
+            # what our own companions hold there is not lost to them
+            free += sum(ENGINES[p.engine].card_mib or 0 for p in mine if p.card == i)
             out.append(Card(i, free, i in held))
         return out
 
@@ -236,30 +255,51 @@ class Voice:
         except Exception:                                    # unknown: the placement does without
             return None
 
-    def ear_place(self, lang: str, cards: list[Card] | None = None) -> Place:
+    def ear_place(self, cards: list[Card] | None = None) -> Place:
         s = self.settings
         ram = self.ram_free_mib()
         if ram is not None and self.ear_now and self.ear_now[2].alive():
             ram += ENGINES[self.ear_now[1].engine].ram_mib   # the one that runs now would make way
-        return place_ear(self.cards() if cards is None else cards, s["ear_place"], s["ear"], lang, self.ears_here(), ram)
+        return place_ear(self.cards() if cards is None else cards, s["ear_place"], s["ear"], self.ears_here(), ram)
 
-    def voice_place(self, lang: str, cards: list[Card] | None = None) -> Place:
-        voice = self.settings["voice"][lang]
-        p = place(voice.partition(":")[0], self.cards() if cards is None else cards, self.settings["voice_place"],
-                  None if (lang, voice) in self.mouths else self.ram_free_mib())
+    @staticmethod
+    def _mouth_key(lang: str, voice: str) -> tuple:
+        engine = voice.partition(":")[0]
+        return (lang, voice) if engine in C.ENGINES else ("*", engine)
+
+    def voice_place(self, lang: str, cards: list[Card] | None = None, voice: str | None = None) -> Place:
+        voice = voice or self.settings["voice"][lang]
         if not self.installer.installed(C.voice_item(voice, lang)):
-            return Place(p.engine, None, "missing")
-        return p
+            return Place(voice.partition(":")[0], None, "missing")
+        return place(voice.partition(":")[0], self.cards() if cards is None else cards, self.settings["voice_place"],
+                     None if self._mouth_key(lang, voice) in self.mouths else self.ram_free_mib())
+
+    def voice_now(self, lang: str, cards: list[Card] | None = None) -> tuple[str, Place]:
+        """The voice that speaks a language now, and where: the one set or, while no card has room for it, the processor's own when it
+        is here: a conversation does not go silent because the chat model took the card."""
+        voice = self.settings["voice"][lang]
+        p = self.voice_place(lang, cards)
+        if p.where is None and p.reason != "missing" and voice.partition(":")[0] not in C.ENGINES:
+            other = C.default_voice(lang)
+            q = self.voice_place(lang, cards, other)
+            if q.where is not None:
+                why = {k: x for k, x in p.as_dict().items() if k in ("card", "need_mib", "free_mib")}
+                q.extra = {"voice": other, "instead_of": voice, "refused": p.reason, **why}
+                return other, q
+        return voice, p
+
+    def speaks(self, lang: str) -> bool:
+        """Whether the voice set for this language is here."""
+        return self.installer.installed(C.voice_item(self.settings["voice"][lang], lang))
 
     def needs(self) -> list[str]:
         """What the settings ask for and is not here yet: the items one click of the page downloads."""
         s = self.settings
-        langs = [s["language"]] if s["language"] != "auto" else list(C.LANGUAGES)
-        ear = self.ear_place(s["language"])
+        ear = self.ear_place()
         want = ["listen"] + ([f"ear:{ear.engine}"] if ear.reason == "missing" else [])
-        # every language the ear may hear has a voice to answer it; in "auto", the first one at least
-        want += [C.voice_item(s["voice"][lang], lang) for lang in (langs if s["language"] != "auto" else langs[:1])]
-        return [k for k in want if not self.installer.installed(k)]
+        # a voice for each language the conversation may be in
+        want += [C.voice_item(s["voice"][lang], lang) for lang in ([s["language"]] if s["language"] != "auto" else C.LANGUAGES)]
+        return [k for k in dict.fromkeys(want) if not self.installer.installed(k)]
 
     # --------------------------------------------------------------------------------------------------- the companions
     def _log(self, name: str) -> Path:
@@ -285,6 +325,19 @@ class Voice:
                 return str(f)
         raise VoiceError("pocket-tts is not in its folder: remove the voice's files and download them again", "missing", {"item": item})
 
+    def _speech(self) -> str | list:
+        """speech.cpp: the build this server was given, else its release, where its archive was opened."""
+        if self.cfg.speech:
+            return self.cfg.speech
+        f = self.folder / C.SPEECH_FOLDER / ("speech.exe" if os.name == "nt" else "speech")
+        if os.name != "nt" and f.is_file() and not os.access(f, os.X_OK):      # a zip does not keep it
+            f.chmod(0o755)
+        return str(f)
+
+    def _model(self, folder: Path) -> str:
+        """The one model file of an item's folder."""
+        return next((str(f) for f in sorted(folder.glob("*.gguf"))), str(folder / "model.gguf"))
+
     def listening(self) -> Detectors:
         """The detectors, started if they are not."""
         with self._locks["listen"]:
@@ -298,15 +351,15 @@ class Voice:
                 self.detectors = d
             return self.detectors
 
-    def ear(self, lang: str):
-        """The ear for this language setting, started where it belongs; the one that runs stays as long as nothing it was
-        chosen from has changed (the settings, the chat model's cards, what is installed)."""
+    def ear(self) -> Speech:
+        """The ear, started where it belongs; the one that runs stays as long as nothing it was chosen from has changed (the
+        settings, the chat model's cards, what is installed)."""
         with self._locks["ear"]:
             s = self.settings
-            basis = (s["ear"], s["ear_place"], lang, frozenset(self._held()), frozenset(self.ears_here()))
+            basis = (s["ear"], s["ear_place"], frozenset(self._held()), frozenset(self.ears_here()))
             if self.ear_now and self.ear_now[0] == basis and self.ear_now[2].alive():
                 return self.ear_now[2]
-            p = self.ear_place(lang)
+            p = self.ear_place()
             if p.where is None:
                 raise VoiceError(_why(p, "the ear"), p.reason, {"place": p.as_dict()})
             if self.ear_now:
@@ -316,63 +369,74 @@ class Voice:
                     return proc
                 proc.stop()
                 self.ear_now = None
-            folder = self.folder / "ears" / p.engine
-            if p.engine == "whisper":
-                proc = WhisperServer(self.cfg.whisper, str(folder / "ggml-large-v3-turbo.bin"), self._log("ear"))
-                proc.start(p.card)
-            else:
-                self._need("listen")
-                proc = CpuEar(*self._python(), p.engine, str(folder), self._log("ear"), self.threads())
-                proc.start()
+            proc = Speech(self._speech(), self._model(self.folder / "ears" / p.engine), self._log("ear"), "the ear")
+            proc.start(p.card, self.threads())
             self.ear_now = (basis, p, proc)
             self.touch()
             print(f"[server] voice: {C.EARS[p.engine].label} listens on {_where(p)}", flush=True)
             return proc
 
-    def mouth(self, lang: str, voice: str | None = None) -> PocketServer:
-        """The voice of a language, started if it is not."""
-        voice = voice or self.settings["voice"][lang]
+    def mouth(self, lang: str, voice: str | None = None):
+        """The process that speaks a voice in a language, started if it is not: a PocketServer, or the Speech of Qwen3-TTS."""
+        voice = voice or self.voice_now(lang)[0]
+        engine, _, name = voice.partition(":")
+        key, pocket = self._mouth_key(lang, voice), engine in C.ENGINES
         with self._locks["mouth"]:
-            key = (lang, voice)
+            basis = None if pocket else (self.settings["voice_place"], frozenset(self._held()))
             m = self.mouths.get(key)
-            if m is not None:
-                if m.alive():
-                    self.mouths.move_to_end(key)
-                    return m
-                self.mouths.pop(key).stop()
+            if m is not None and m[2].alive() and m[0] == basis:
+                self.mouths.move_to_end(key)
+                return m[2]
             item = C.voice_item(voice, lang)
             self._need(item)
-            engine, _, name = voice.partition(":")
-            p = place(engine, [], "cpu", self.ram_free_mib())
+            p = self.voice_place(lang, voice=voice)
             if p.where is None:
                 raise VoiceError(_why(p, "the voice"), p.reason, {"place": p.as_dict()})
+            if m is not None:
+                if m[2].alive() and m[1].where == p.where:   # the cards changed, not its place
+                    self.mouths[key] = (basis, p, m[2])
+                    return m[2]
+                self.mouths.pop(key)[2].stop()
             while len(self.mouths) >= MOUTHS_MAX:
-                self.mouths.popitem(last=False)[1].stop()
-            m = PocketServer(self._pocket(item), self.folder / "pocket" / item.partition(":")[2], self._log("voice"))
-            m.start(name)
-            self.mouths[key] = m
+                self.mouths.popitem(last=False)[1][2].stop()
+            if pocket:
+                proc = PocketServer(self._pocket(item), self.folder / "pocket" / item.partition(":")[2], self._log("voice"))
+                proc.start(name)
+            else:
+                proc = Speech(self._speech(), self._model(self.folder / engine), self._log("voice"), "the voice")
+                proc.start(p.card, self.threads())
+                print(f"[server] voice: {C.QWEN3_MODELS[engine]} speaks on {_where(p)}", flush=True)
+            self.mouths[key] = (basis, p, proc)
             self.touch()
-            return m
+            return proc
 
-    def hear(self, pcm: bytes, lang: str) -> dict:
-        """What was said in this sound (16 kHz, 16-bit, mono): {"text", "lang", "ms"}; no words: an empty text."""
-        ear = self.ear(lang)
+    def hear(self, pcm: bytes, lang: str, live: bool = False) -> dict:
+        """What was said in this sound (16 kHz, 16-bit, mono): {"text", "lang", "ms"}; no words: an empty text. lang: None when
+        nothing tells it (a name, a number). live: said to an open microphone, not recorded to be written down. Then neither a hum nor
+        a noise is a message, the « euh » are left out, and "open" says that the sentence stops in its middle, which they tell too."""
+        ear, t0 = self.ear(), time.perf_counter()
         self.used = time.monotonic()
-        out = ear.hear(pcm, lang)
-        text = out["text"].strip()
-        if not any(c.isalnum() for c in text) or HUMS.fullmatch(text):         # « ... » on a noise, « Hum. » from a listener
+        text = ear.hear(pcm, lang)["text"].strip()
+        if not any(c.isalnum() for c in text) or live and HUMS.fullmatch(text):     # « ... », « Hum. »
             text = ""
-        heard = out.get("lang") or (lang if lang != "auto" else None)
-        return {"text": text, "lang": heard if heard in C.LANGUAGES else None, "ms": out["ms"]}
+        elif live and len(text.split()) <= FEW_WORDS and len(text) <= FEW_LETTERS and not alike(text, ear.hear(SHIFT + pcm, lang)["text"]):
+            text = ""
+        out = {"text": text, "lang": lang if lang != "auto" else guess_language(text)}
+        if live:
+            out.update(text=without_fillers(text), open=unfinished(text))
+        return {**out, "ms": round((time.perf_counter() - t0) * 1000)}
 
     def say(self, text: str, lang: str, voice: str | None = None, lead: float = 0.0):
         """A sentence spoken: 24 kHz, 16-bit, mono, in pieces as they are made, without the silences the voice puts around it and
         at the level of the others; lead: the seconds of silence before it."""
         from serve.voice_sound import Trim                   # numpy: not loaded by a server whose voice is off
         self.used = time.monotonic()
-        voice = voice or self.settings["voice"][lang]
-        trim = Trim(lead, C.gain(voice))
-        with contextlib.closing(self.mouth(lang, voice).say(text)) as pieces:      # left halfway: the companion stops too
+        voice = voice or self.voice_now(lang)[0]
+        engine, _, name = voice.partition(":")
+        proc, trim = self.mouth(lang, voice), Trim(lead, C.gain(voice))
+        style = self.settings["voice_style"] if engine == "qwen3-1.7b" else None
+        said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "")
+        with contextlib.closing(said) as pieces:             # left halfway: the companion stops too
             for pcm in pieces:
                 if out := trim.feed(pcm):
                     yield out
@@ -385,8 +449,8 @@ class Voice:
         C.voice_item(voice, lang)                            # a ValueError for a voice that does not exist
         return wav(b"".join(self.say(SAMPLES[lang], lang, voice)), RATE_OUT)
 
-    def warm(self, lang: str) -> None:
-        """Start what a conversation in this language needs, the three at once; the first failure is raised."""
+    def warm(self, tongue: str) -> None:
+        """Start what a conversation answered in this language needs, the three at once; the first failure is raised."""
         errors: list = []
 
         def run(f, *a):
@@ -394,9 +458,7 @@ class Voice:
                 f(*a)
             except (VoiceError, CompanionError, OSError) as e:
                 errors.append(e)
-        spoken = lang if lang != "auto" else next(iter(C.LANGUAGES))
-        jobs = [threading.Thread(target=run, args=a, daemon=True)
-                for a in ((self.listening,), (self.ear, lang), (self.mouth, spoken))]
+        jobs = [threading.Thread(target=run, args=a, daemon=True) for a in ((self.listening,), (self.ear,), (self.mouth, tongue))]
         for t in jobs:
             t.start()
         for t in jobs:
@@ -406,13 +468,19 @@ class Voice:
 
     # ------------------------------------------------------------------------------------------------------ the end
     def leave(self, cards) -> None:
-        """The chat model is about to load on these cards: the ear that sits on one leaves it first. The next sentence finds it
-        another place."""
+        """The chat model is about to load on these cards: the ear or the voice that sits on one leaves it first. The next sentence
+        finds it another place."""
+        cards = set(cards or ())
         with self._locks["ear"]:
-            if self.ear_now and self.ear_now[1].card is not None and self.ear_now[1].card in set(cards or ()):
+            if self.ear_now and self.ear_now[1].card in cards:
                 print(f"[server] voice: the ear leaves card {self.ear_now[1].card} to the chat model", flush=True)
                 self.ear_now[2].stop()
                 self.ear_now = None
+                self.touch()
+        with self._locks["mouth"]:
+            for key in [k for k, m in self.mouths.items() if m[1].card in cards]:
+                print(f"[server] voice: the voice leaves card {self.mouths[key][1].card} to the chat model", flush=True)
+                self.mouths.pop(key)[2].stop()
                 self.touch()
 
     def stop(self) -> None:
@@ -422,7 +490,7 @@ class Voice:
         with self._locks["ear"]:
             e, self.ear_now = self.ear_now, None
         with self._locks["mouth"]:
-            ms = list(self.mouths.values())
+            ms = [m[2] for m in self.mouths.values()]
             self.mouths.clear()
         for p in [d, e[2] if e else None, *ms]:
             if p is not None:
@@ -432,7 +500,7 @@ class Voice:
         ear = self.ear_now
         return {"listen": bool(self.detectors and self.detectors.alive()),
                 "ear": ear[1].as_dict() if ear and ear[2].alive() else None,
-                "voices": [{"lang": k[0], "voice": k[1]} for k, m in list(self.mouths.items()) if m.alive()]}
+                "voices": [{"lang": k[0], "voice": k[1], "where": m[1].where} for k, m in list(self.mouths.items()) if m[2].alive()]}
 
     def _watch(self) -> None:
         while not self._closing.wait(5.0):
@@ -472,22 +540,21 @@ class Voice:
 
     def state(self) -> dict:
         job = self.installer.view()                          # first: a finished download has put all its files when it says so
-        s, cards, door = self.settings, self.cards(), getattr(self.router, "door", None)
+        s, cards, door, needs = self.settings, self.cards(), getattr(self.router, "door", None), self.needs()
         langs = [s["language"]] if s["language"] != "auto" else list(C.LANGUAGES)
         items = {}
         for k, i in self.installer.items.items():
             here = self.installer.installed(k)
             items[k] = {"kind": i.kind, "label": i.label, "installed": here, "bytes": sum(f.size for f in i.files),
-                        "plan": None if here else self.installer.plan(k),
-                        "usable": k != "ear:whisper" or bool(self.cfg.whisper)}
+                        "plan": None if here else self.installer.plan(k)}
         return {"configured": True, "rev": self.rev, "settings": s, "fixed": sorted(self.cfg.fixed), "kept": sorted(self.kept),
                 "languages": [{"id": k, "name": v[0]} for k, v in C.LANGUAGES.items()], "voices": C.voices(),
-                "ears": [{"id": k, "label": e.label, "by": e.by, "told": e.told, "guesses": e.guesses,
-                          "languages": None if e.languages is None else len(e.languages)} for k, e in C.EARS.items()],
-                "items": items, "needs": self.needs(), "job": job,
+                "first_voices": {e: {lang: v for lang in C.LANGUAGES if (v := C.default_voice(lang, e))} for e in (*C.ENGINES, *C.QWEN3_MODELS)},
+                "ears": [{"id": k, "label": e.label, "by": e.by, "languages": list(e.languages)} for k, e in C.EARS.items()],
+                "items": items, "needs": needs, "need": self.installer.plan(needs), "job": job,
                 "cards": [{"index": c.index, "free_mib": c.free_mib, "chat": c.chat} for c in cards],
-                "places": {"ear": self.ear_place(s["language"], cards).as_dict(),
-                           "voice": {lang: self.voice_place(lang, cards).as_dict() for lang in langs}},
+                "places": {"ear": self.ear_place(cards).as_dict(),
+                           "voice": {lang: self.voice_now(lang, cards)[1].as_dict() for lang in langs}},
                 "running": self.running(), "sessions": len(self.sessions), "sessions_max": SESSIONS_MAX,
                 "door": door and {"on": bool(door.context), "own": door.own, "hosts": door.hosts, "port": door.port}}
 
@@ -519,5 +586,4 @@ def _why(p: Place, what: str) -> str:
             "no_card": f"{what}: this machine has no card {p.card}",
             "no_free_card": f"{what}: no card is free of the chat model, and this one needs a card",
             "no_cpu": f"{what}: this one needs a card, it does not run well on the processor",
-            "no_ram": f"{what}: not enough free memory in this machine{size}",
-            "language": f"{what}: this one does not know the language set, or must be told one"}.get(p.reason, f"{what}: {p.reason}")
+            "no_ram": f"{what}: not enough free memory in this machine{size}"}.get(p.reason, f"{what}: {p.reason}")

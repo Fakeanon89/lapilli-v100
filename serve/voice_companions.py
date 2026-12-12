@@ -3,15 +3,15 @@ voice conversation needs it and stopped with the server however it ends (serve/e
 
   Detectors      this fork's listening companion (serve/voice_listen.py): speech, pauses, ends of sentences, for every open
                  microphone; its own Python, its own pipes, no port;
-  CpuEar         the same program with the ear that runs on the processor;
-  WhisperServer  whisper.cpp's whisper-server on one card: the ear that runs on a card;
-  PocketServer   Kyutai's pocket-tts serve: the voice, on the processor, one voice at a time (a second to change).
+  Speech         speech.cpp, one model a process: the ear, or Qwen3-TTS's voices, on the processor or on a card; its own pipes, no port;
+  PocketServer   Kyutai's pocket-tts serve: the voices of the processor, one at a time (a second to change); it listens on 127.0.0.1
+                 only, on a port picked free at each start.
 
-whisper-server and pocket-tts are used as published. They listen on 127.0.0.1 only, on a port picked free at each start; whisper-server's
-addresses hide behind a path drawn at random, since it answers any web page of this machine (its CORS allows all) and one of its
-routes loads a file. Nothing here waits for the chat model nor makes it wait."""
+Both programs are used as their authors publish their source. Nothing here waits for the chat model nor makes it wait."""
 from __future__ import annotations
 
+import base64
+import contextlib
 import http.client
 import itertools
 import json
@@ -27,8 +27,7 @@ from pathlib import Path
 
 from serve import ROOT
 from serve.engine import lifeline
-from serve.voice_listen import (CLOSE, COMMIT, EVENT, HEAR, HEARD, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND, read_message,
-                                write_message)
+from serve.voice_listen import CLOSE, COMMIT, EVENT, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND, read_message, write_message
 
 RATE_IN, RATE_OUT = 16000, 24000             # what the microphones send and what the voices give: 16-bit mono
 
@@ -124,15 +123,15 @@ class Microphone:
             pass
 
 
-class _Listening(Process):
-    """serve/voice_listen.py as a process: its messages sent, its answers given to whoever waits for them."""
+class Detectors(Process):
+    """serve/voice_listen.py as a process: each open microphone's sound sent, its events given back."""
+    name = "the listening companion"
 
-    def __init__(self, python: str, packages: str, args: list[str], log: Path, threads: int):
+    def __init__(self, python: str, packages: str, vad: str, turn: str, log: Path, threads: int = 4):
         super().__init__(log)
         # -E -s: neither this machine's Python variables nor a user's own packages reach it
-        self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--threads", str(threads), *args]
+        self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--threads", str(threads), "--vad", vad, "--turn", turn]
         self.mics: dict[int, Microphone] = {}
-        self.waiting: dict[int, queue.Queue] = {}
         self.ids = itertools.count(1)
         self.lock = threading.Lock()                         # one message at a time into its pipe
         self.about: dict = {}
@@ -157,21 +156,12 @@ class _Listening(Process):
                 obj = json.loads(data)
                 if kind == READY:
                     ready.put(obj)
-                elif kind == EVENT:
-                    mic = self.mics.get(ident)
-                    if mic is not None:
-                        mic.on_event(obj)
-                elif kind == HEARD:
-                    q = self.waiting.pop(ident, None)
-                    if q is not None:
-                        q.put(obj)
+                elif kind == EVENT and (mic := self.mics.get(ident)) is not None:
+                    mic.on_event(obj)
         except (OSError, ValueError):
             pass
         ready.put({})
-        # it is over: whoever waits is told
-        for q in list(self.waiting.values()):
-            q.put({"error": f"{self.name} stopped"})
-        for mic in list(self.mics.values()):
+        for mic in list(self.mics.values()):                 # it is over: whoever listens is told
             mic.on_event({"e": "lost"})
 
     def send(self, kind: int, ident: int, payload: bytes = b"") -> None:
@@ -183,13 +173,6 @@ class _Listening(Process):
             except (OSError, ValueError):
                 raise self._died() from None
 
-
-class Detectors(_Listening):
-    name = "the listening companion"
-
-    def __init__(self, python: str, packages: str, vad: str, turn: str, log: Path, threads: int = 4):
-        super().__init__(python, packages, ["--vad", vad, "--turn", turn], log, threads)
-
     def microphone(self, on_event, **timing) -> Microphone:
         mic = Microphone(self, next(self.ids), on_event)
         self.mics[mic.ident] = mic
@@ -197,25 +180,103 @@ class Detectors(_Listening):
         return mic
 
 
-class CpuEar(_Listening):
-    name = "the ear"
+# ------------------------------------------------------------------------------------------- speech.cpp: an ear, or voices
+class Speech(Process):
+    """One model of speech.cpp (MIT) kept loaded, an ear or Qwen3-TTS's voices, on the processor or on a card: its own program, as it
+    is built, spoken to through its own pipes, an object of JSON a line (its docs/worker.md). Nothing is opened on the network. It
+    answers one request at a time, in the order they came; a request given up stops at its next step."""
+    PROTOCOL = 4
 
-    def __init__(self, python: str, packages: str, kind: str, folder: str, log: Path, threads: int = 4):
-        super().__init__(python, packages, ["--ear-kind", kind, "--ear", folder], log, threads)
+    def __init__(self, program: str | list, model: str, log: Path, name: str = "speech.cpp"):
+        super().__init__(log)
+        self.program = [program] if isinstance(program, str) else list(program)
+        self.model, self.name = str(model), name
+        self.waiting: dict[str, queue.Queue] = {}
+        self.ids = itertools.count(1)
+        self.lock = threading.Lock()                         # one request at a time into its pipe
+        self.about: dict = {}                                # what it says of its model once it is ready
 
-    def hear(self, pcm: bytes, lang: str, timeout: float = 60.0) -> dict:
-        """What was said in this sound: {"text", "ms"} and, when it was told one, {"lang"}."""
-        ident, q = next(self.ids), queue.Queue()
-        self.waiting[ident] = q
-        self.send(HEAR, ident, json.dumps({"lang": lang}).encode() + b"\n" + pcm)
+    def start(self, card: int | None = None, threads: int = 4, timeout: float = 120.0) -> None:
+        """card: the only one it sees; None: the processor, and no card is even looked at."""
+        env = clean_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES="-1" if card is None else str(card))
+        env.pop("GGML_CUDA_P2P", None)                       # no peer access between the cards
+        self._spawn([*self.program, "worker", self.model, "--device", "cpu" if card is None else "gpu", "--threads", str(threads)], env,
+                    pipes=True)
+        ready: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, args=(self.proc, ready), daemon=True, name="voice-speech").start()
         try:
-            out = q.get(timeout=timeout)
+            m = ready.get(timeout=timeout)
         except queue.Empty:
+            m = {"error": {"message": f"not ready after {timeout:.0f} s; its log: {self.log}"}}
+        if m.get("type") != "ready" or m.get("protocol") != self.PROTOCOL:
+            died = self._died() if not m else None
+            self.stop()
+            raise died or CompanionError(f"{self.name}: " + (m.get("error") or {}).get("message", f"protocol {m.get('protocol')}, not {self.PROTOCOL}"))
+        self.about = m.get("model") or {}
+
+    def _read(self, proc, ready: queue.Queue) -> None:
+        try:
+            for line in proc.stdout:
+                m = json.loads(line)
+                if m.get("type") in ("ready", "fatal"):
+                    ready.put(m)
+                elif (q := self.waiting.get(m.get("id"))) is not None:
+                    q.put(m)
+        except (OSError, ValueError):
+            pass
+        ready.put({})
+        for q in list(self.waiting.values()):                # it is over: whoever waits is told
+            q.put({})
+
+    def _send(self, *messages: dict) -> None:
+        data = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages).encode()
+        with self.lock:
+            if not self.alive():
+                raise self._died()
+            try:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                raise self._died() from None
+
+    def _ask(self, timeout: float, *messages: dict):
+        """Send a request; its answers as they come, the last one included. Left halfway, it is cancelled."""
+        ident, q = str(next(self.ids)), queue.Queue()
+        self.waiting[ident] = q
+        last = False
+        try:
+            self._send(*({**m, "id": ident} for m in messages))
+            while not last:
+                try:
+                    m = q.get(timeout=timeout)
+                except queue.Empty:
+                    raise CompanionError(f"{self.name}: no answer after {timeout:.0f} s") from None
+                if not m:
+                    raise self._died()
+                last = m["type"] in ("end", "error", "cancelled")
+                if m["type"] == "error":
+                    raise CompanionError(f"{self.name}: {m['error'].get('message')}")
+                yield m
+        finally:
             self.waiting.pop(ident, None)
-            raise CompanionError(f"{self.name} did not answer in {timeout:.0f} s") from None
-        if "error" in out:
-            raise CompanionError(out["error"])
-        return out
+            if not last and self.alive():
+                with contextlib.suppress(CompanionError):
+                    self._send({"type": "cancel", "id": ident})
+
+    def hear(self, pcm: bytes, lang: str, timeout: float = 120.0) -> dict:
+        """What was said in this sound (16 kHz, 16-bit, mono), word for word, told the language or not ("auto"): {"text", "ms"}."""
+        t0, text = time.perf_counter(), ""
+        for m in self._ask(timeout, {"type": "chunk", "seq": 0, "pcm": base64.b64encode(pcm).decode()},
+                           {"type": "transcribe", "sample_rate": RATE_IN, "language": lang}):
+            text = m.get("text") or text
+        return {"text": " ".join(text.split()), "ms": round((time.perf_counter() - t0) * 1000)}
+
+    def say(self, text: str, voice: str, lang: str, instructions: str = "", timeout: float = 60.0):
+        """The text spoken: 16-bit mono samples at RATE_OUT, in pieces as they are made. Closing the generator stops it."""
+        for m in self._ask(timeout, {"type": "synthesize", "text": text, "voice": voice, "language": lang,
+                                     **({"instructions": instructions} if instructions else {})}):
+            if m["type"] == "chunk":
+                yield base64.b64decode(m["pcm"])
 
 
 # ------------------------------------------------------------------------------------------------- programs with a port
@@ -239,8 +300,6 @@ def form(fields: dict) -> tuple[bytes, str]:
 
 
 class HttpProcess(Process):
-    path = ""                                                # what its addresses start with
-
     def __init__(self, log: Path):
         super().__init__(log)
         self.port = 0
@@ -248,7 +307,7 @@ class HttpProcess(Process):
     def _request(self, method: str, path: str, body: bytes | None = None, kind: str = "", timeout: float = 60.0):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         try:
-            c.request(method, self.path + path, body, {"Content-Type": kind} if kind else {})
+            c.request(method, path, body, {"Content-Type": kind} if kind else {})
             return c, c.getresponse()
         except BaseException:
             c.close()
@@ -270,56 +329,6 @@ class HttpProcess(Process):
             time.sleep(0.05)
         self.stop()
         raise CompanionError(f"{self.name} was not ready after {timeout:.0f} s; its log: {self.log}")
-
-
-class WhisperServer(HttpProcess):
-    name = "whisper-server"
-
-    def __init__(self, program: str | list, model: str, log: Path):
-        super().__init__(log)
-        self.program = [program] if isinstance(program, str) else list(program)
-        self.model = model
-
-    def start(self, card: int, timeout: float = 120.0) -> None:
-        self.port, self.path = free_port(), "/" + secrets.token_hex(16)
-        env = clean_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(card))
-        env.pop("GGML_CUDA_P2P", None)                       # no peer access between the cards
-        self._spawn(self.program + ["-m", self.model, "--host", "127.0.0.1", "--port", str(self.port),
-                                    "--request-path", self.path, "-t", "4"], env)
-        self._wait_ready(timeout)
-
-    def hear(self, pcm: bytes, lang: str, timeout: float = 60.0) -> dict:
-        t0 = time.perf_counter()
-        body, kind = form({"file": ("sound.wav", wav(pcm, RATE_IN)), "language": lang, "temperature": "0",
-                           "response_format": "verbose_json", "no_language_probabilities": "true"})
-        try:
-            c, r = self._request("POST", "/inference", body, kind, timeout)
-            raw = r.read()
-            c.close()
-            out = json.loads(raw)
-        except (OSError, http.client.HTTPException, ValueError) as e:
-            raise self._died() if not self.alive() else CompanionError(f"{self.name}: {e}") from None
-        if r.status != 200 or not isinstance(out, dict) or "text" not in out:
-            raise CompanionError(f"{self.name} answered {r.status}: {str(out)[:200]}")
-        return {"text": whisper_text(out), "lang": WHISPER_LANGUAGES.get(str(out.get("language")).lower()),
-                "ms": round((time.perf_counter() - t0) * 1000)}
-
-
-# whisper-server names the language it heard in full; those a voice may follow
-WHISPER_LANGUAGES = {"french": "fr", "english": "en", "german": "de", "spanish": "es", "italian": "it", "portuguese": "pt",
-                     "dutch": "nl"}
-
-
-def whisper_text(out: dict) -> str:
-    """The text of a verbose_json answer. Its segments, put end to end as they are: whisper-server cuts them by length, in the
-    middle of a word (« monna », « ie »), and its own "text" has a line break at each cut. Without those Whisper itself takes
-    for silence: on a noise it can write a sentence of its training (« Sous-titres réalisés par… »)."""
-    segments = out.get("segments")
-    if not isinstance(segments, list) or not segments:
-        return " ".join(str(out.get("text") or "").split())
-    kept = [s.get("text") or "" for s in segments
-            if not ((s.get("no_speech_prob") or 0) > 0.6 and (s.get("avg_logprob") or 0) < -0.5)]
-    return " ".join("".join(kept).split())
 
 
 class PocketServer(HttpProcess):

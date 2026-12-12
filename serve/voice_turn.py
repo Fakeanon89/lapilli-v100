@@ -5,7 +5,7 @@ Two small models hear it, both on the processor, both fed by serve/voice_listen.
   - Smart Turn v3.2 (BSD 2-clause, 23 languages): from the last 8 seconds, is the sentence OVER, or is the person thinking?
 Turns puts them together. A silence of 200 ms after speech is a pause: Smart Turn says whether the voice sounds finished, and
 whoever writes down the words says how long a silence ends the turn (settle(): at once for a whole sentence, longer for « je
-voudrais… »); without a word from them, `patience` does. A cough or a click is not a turn. While the voice is speaking, it takes
+voudrais… »); without a word from them, `patience` does. A click is not a turn. While the voice is speaking, it takes
 a longer speech to count as an interruption: what is left of the echo must not cut the answer.
 
 Nothing here loads a model: Turns gets the probabilities and a function; smart_turn_features() is the input Smart Turn expects
@@ -27,6 +27,8 @@ class Timing:
     on_playing: float = 0.6                  # the same, while the voice speaks
     off: float = 0.35                        # under it, a frame is silence
     start: int = 3                           # frames of speech, of the last five, that start a turn (96 ms)
+    sure: float = 0.8                        # and the least the surest of them is: a voice reaches it 9 ms later on average, and one in
+                                             # four of the noises that would start a turn never does (measured)
     start_playing: int = 7                   # the same of the last ten, while the voice speaks (224 ms): a consonant between two
                                              # vowels is often silent, frames in a row would be a word or two late
     pre_roll: float = 0.4                    # seconds kept before the start: the first consonant is often under the threshold
@@ -60,6 +62,7 @@ class Turns:
         self.floor = floor                   # a turn never starts inside the one before
         self.run = 0                         # frames of speech in a row
         self.recent = 0                      # the last ten frames, one bit each, the newest lowest: was it speech?
+        self.certain = 0                     # the same: was it surely speech?
         self.voiced = 0                      # frames of speech in the turn
         self.begin = self.last = self.pos    # the turn's first sample; the end of its last frame of speech
         self.p = None
@@ -75,7 +78,8 @@ class Turns:
         out: list[dict] = []
         if self.state == "idle":
             self.recent = (self.recent << 1 | speech) & ((1 << among) - 1)
-            if speech and (count := self.recent.bit_count()) >= need:
+            self.certain = (self.certain << 1 | (prob >= t.sure)) & ((1 << among) - 1)
+            if speech and self.certain and (count := self.recent.bit_count()) >= need:
                 self.state, self.voiced = "speech", count
                 first = self.recent.bit_length()     # how many frames ago the first of them was
                 self.begin = max(self.floor, self.pos - first * FRAME - int(t.pre_roll * RATE))
