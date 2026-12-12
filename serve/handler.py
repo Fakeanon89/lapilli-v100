@@ -23,6 +23,7 @@ from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.anthropic import anthropic_collect, anthropic_events
 from serve.api.documents import sources as document_sources
+from serve.engine.settings import CHOICES
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, ServerStarting)
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
@@ -829,6 +830,14 @@ def make_handler(target: Service | Router):
                     else:
                         self._json(200, {"kept": mf.clear(str(req.get("model") or ""))})
                     return
+                if path == "/api/update-check":         # (Lapilli, v0.14) the page's switch of the daily look for a newer version
+                    if not self._own_page("the look for new versions can be changed"):
+                        return
+                    uc = getattr(router, "update_check", None)
+                    if uc is None:
+                        raise ValueError("this server does not look for new versions")
+                    self._json(200, uc.choose(req.get("on")))
+                    return
                 if path in ("/api/voice", "/api/voice/sample", "/api/voice/install", "/api/voice/install/cancel",
                             "/api/voice/remove"):
                     # (Lapilli, v0.14) About > Voice: the settings, a voice's sample (▶), its files downloaded from the catalog
@@ -941,12 +950,11 @@ def make_handler(target: Service | Router):
                     # (v0.13) the answers' defaults: applied at once, no restart (200); with a context or image input too,
                     # those are queued as before (202)
                     out = shown.set_answer_defaults(req.get("defaults")) if req.get("defaults") is not None else {}
-                    if out and req.get("context") is None and req.get("vision") is None and req.get("drafts") is None:
+                    asked = {k: req.get(k) for k in ("context", "vision", "drafts", *CHOICES)}
+                    if out and all(v is None for v in asked.values()):
                         self._json(200, out)
                         return
-                    self._json(202, {**out, **shown.request_engine_settings(context=req.get("context"),
-                                                                            vision=req.get("vision"),
-                                                                            drafts=req.get("drafts"))})
+                    self._json(202, {**out, **shown.request_engine_settings(**asked)})
                     return
                 if path == "/api/totals-reset":
                     shown = router.shown()

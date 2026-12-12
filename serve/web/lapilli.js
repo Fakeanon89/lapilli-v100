@@ -268,14 +268,40 @@ async function lireReglagesMoteur() {
   // every half second while a change is on (a small answer): "Waiting…" gives way to the restart as the pastille goes Idle
   if (enCoursM) minuterieMoteur = setTimeout(lireReglagesMoteur, 500);
 }
-function resumeMoteur(o) {
+function resumeMoteur(o, capitale = true) {          // what a change was; without its capital letter inside a sentence (« RAM » keeps its own)
   const morceaux = [];
   if (o.context) morceaux.push(tr(`context ${nf(o.context)}\u00a0tokens`, `contexte de ${nf(o.context)}\u00a0jetons`));
   if (o.vision) morceaux.push(tr(`image input ${o.vision}`, `lecture des images ${o.vision === "on" ? "activée" : o.vision === "off" ? "désactivée" : o.vision}`));
   if (o.drafts) morceaux.push(tr(`drafts ${o.drafts}`, `brouillons ${o.drafts === "on" ? "activés" : o.drafts === "off" ? "désactivés" : o.drafts}`));
+  if (o.cache) morceaux.push(tr(`context memory in ${bitsCache(o.cache)}`, `mémoire du contexte en ${bitsCache(o.cache)}`));
+  if (o.steady) morceaux.push(tr(`same text every time ${o.steady}`, `même texte à chaque fois ${o.steady === "on" ? "activé" : "désactivé"}`));
+  if (o.table) morceaux.push(o.table === "ram" ? tr("the model's table in RAM", "table du modèle en RAM") : tr("the model's table read from the drive", "table du modèle lue sur le disque"));
   const t = morceaux.join(", ");
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  return capitale ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 }
+// a cache format in the words of About's "Context memory" line
+function bitsCache(f) {
+  return {int8: tr("8-bit", "8\u00a0bits"), q4_0: tr("4-bit", "4\u00a0bits"), fp16: tr("16-bit", "16\u00a0bits"), f16: tr("16-bit", "16\u00a0bits"), bf16: tr("16-bit", "16\u00a0bits")}[f] || f;
+}
+// (v0.14) the settings only some models have (serve/engine/settings.py CHOICES): the flag, the line that shows it, its note once free to change
+const CHOIX_MOTEUR = {
+  cache: {drapeau: "--kv", ligne: "m-cache-champ", note: "m-cache-note",
+    dire: () => tr("In 8-bit it takes a little over half the room on the card, so a longer context fits. Prompts are read as fast, and the answers are almost as exact (measured on a V100).",
+      "En 8\u00a0bits, elle prend un peu plus de la moitié de la place sur la carte\u00a0: un contexte plus long tient. La lecture est aussi rapide, et les réponses presque aussi exactes (mesuré sur une V100).")},
+  steady: {drapeau: "--adapt-fixed", ligne: "m-fixe-ligne", note: "m-fixe-note",
+    dire: () => tr("For the same request, at temperature 0 or with a seed. The experts then change places at fixed moments: writing is 2 to 3% slower. Off, they change as soon as they can, and the same request may end in other words.",
+      "Pour une même demande, à température 0 ou avec une graine. Les experts changent alors de place à des moments fixes\u00a0: l'écriture est 2 à 3\u00a0% plus lente. Éteint, ils en changent dès qu'ils le peuvent, et la même demande peut finir autrement.")},
+  table: {drapeau: "--ple-io", ligne: "m-table-ligne", note: "m-table-note",
+    peut: (c) => { const l = ramLibre(); return l == null || l >= (c.gib || 0) + 4; },        // as the server counts it (service.TABLE_ROOM_GIB)
+    dire: (c) => {
+      const l = ramLibre(), n = nf(Math.round(c.gib || 0)), assez = CHOIX_MOTEUR.table.peut(c) || c.value === "ram";
+      return tr("The model looks tokens up in a table of its file. In RAM, long prompts are read faster when the drive is slow. ", "Le modèle cherche chaque jeton dans une table de son fichier. En RAM, les longs messages se lisent plus vite quand le disque est lent. ") +
+        (l == null ? tr(`It takes up to ${n}\u00a0GB.`, `Elle y prend jusqu'à ${n}\u00a0Go.`)
+          : assez ? tr(`It takes up to ${n}\u00a0GB (${nf(Math.round(l))}\u00a0GB free).`, `Elle y prend jusqu'à ${n}\u00a0Go (${nf(Math.round(l))}\u00a0Go libres).`)
+          : tr(`It takes up to ${n}\u00a0GB, and ${nf(Math.round(l))}\u00a0GB are free: not enough.`, `Elle y prend jusqu'à ${n}\u00a0Go, et il en reste ${nf(Math.round(l))}\u00a0: pas assez.`));
+    }},
+};
+const ramLibre = () => { const h = (mesures && mesures.hardware) || {}; return h.ram_total && h.ram_used != null ? (h.ram_total - h.ram_used) / 1073741824 : null; };
 // (v0.13) where an engine flag comes from, as /api/engine-settings "running" says it
 const ORIGINES = {config: ["config file", "fichier de config"], "command line": ["command line", "ligne de commande"],
                   page: ["set here", "réglé ici"], default: ["default", "par défaut"], engine: ["engine's choice", "choix du moteur"],
@@ -305,6 +331,7 @@ function dessinerReglagesMoteur() {
   const occupeM = st.status === "pending" || st.status === "applying";
   const voulu = {context: (choixMoteur && choixMoteur.context) || c.value, vision: (choixMoteur && choixMoteur.vision) || v.value,
                  drafts: (choixMoteur && choixMoteur.drafts) || b.value};
+  for (const k of Object.keys(CHOIX_MOTEUR)) if (m[k]) voulu[k] = (choixMoteur && choixMoteur[k]) || m[k].value;
   // the lengths: the model's own steps, the default one named; a length kept from before stays in its place
   const choix = [...(c.choices || [])];
   if (c.value && !choix.includes(c.value)) choix.push(c.value);
@@ -349,7 +376,33 @@ function dessinerReglagesMoteur() {
     ? tr(`The model drafts several tokens at a time${b.window ? ` (up to ${nf(b.window)})` : ""} and keeps the ones it would have written: the answers are the same as without, only faster.`,
          `Le modèle prépare plusieurs jetons à la fois${b.window ? ` (jusqu'à ${nf(b.window)})` : ""} et garde ceux qu'il aurait écrits\u00a0: les réponses sont les mêmes que sans, seulement plus rapides.`)
     : tr("The model writes one token at a time: the same answers, written more slowly.", "Le modèle écrit un jeton à la fois\u00a0: les mêmes réponses, écrites plus lentement.");
-  const change = (voulu.context !== c.value && !parLigne) || (voulu.vision !== v.value && v.available && v.source !== "command line") ||
+  let autre = false;                                   // (v0.14) a choice among those only some models have
+  for (const [k, q] of Object.entries(CHOIX_MOTEUR)) {
+    const o = m[k];
+    $(q.ligne).hidden = !o;
+    if (!o) continue;
+    const fixe = o.source === "command line";
+    if (k === "cache") {
+      const g = $("m-cache"), cleG = o.choices.join() + document.documentElement.lang;
+      if (g.dataset.cle !== cleG) {
+        g.innerHTML = o.choices.map((v) => `<button type="button" role="radio" data-v="${esc(v)}">${esc(bitsCache(v))}</button>`).join("");
+        g.dataset.cle = cleG;
+      }
+      for (const bt of g.children) {
+        bt.setAttribute("aria-checked", String(bt.dataset.v === voulu.cache));
+        bt.tabIndex = bt.dataset.v === voulu.cache ? 0 : -1;
+        bt.disabled = fixe || occupeM;
+      }
+    } else {
+      const bt = $(q.ligne).querySelector(".bascule");
+      bt.setAttribute("aria-checked", String(voulu[k] !== o.choices[0]));
+      bt.disabled = fixe || occupeM || (voulu[k] === o.choices[0] && !!q.peut && !q.peut(o));
+    }
+    if (fixe) phraseDrapeaux($(q.note), tr("Set on the server's command line or in its config file (", "Ce réglage vient de la ligne de commande ou du fichier de config du serveur ("), q.drapeau, tr("): change it there.", ")\u00a0: change-le là-bas."));
+    else $(q.note).textContent = q.dire(o);
+    autre = autre || (!fixe && voulu[k] !== o.value);
+  }
+  const change = autre || (voulu.context !== c.value && !parLigne) || (voulu.vision !== v.value && v.available && v.source !== "command line") ||
     (voulu.drafts !== b.value && brouillonLibre);
   $("m-appliquer").disabled = !change || occupeM;
   // the state line: a reading problem, the change in progress, its result (closable), a refusal, or a choice not applied yet
@@ -365,7 +418,7 @@ function dessinerReglagesMoteur() {
     texte = refusMoteur; fermable = true;
   } else if (marque === resultatMoteur && marque !== resultatFerme) {
     fermable = true;
-    if (st.status === "ok") texte = tr(`Applied: ${resumeMoteur(st).toLowerCase()}${st.note ? `, but ${sansPoint(st.note)}` : ""}.`, `Appliqué\u00a0: ${resumeMoteur(st).toLowerCase()}${st.note ? `, mais ${sansPoint(st.note)}` : ""}.`);
+    if (st.status === "ok") texte = tr(`Applied: ${resumeMoteur(st, false)}${st.note ? `, but ${sansPoint(st.note)}` : ""}.`, `Appliqué\u00a0: ${resumeMoteur(st, false)}${st.note ? `, mais ${sansPoint(st.note)}` : ""}.`);
     else texte = tr(`Not applied: ${sansPoint(st.error) || "the engine did not start"}. `, `Non appliqué\u00a0: ${sansPoint(st.error) || "le moteur n'a pas démarré"}. `) + (st.restored === false
       ? tr(`The previous settings did not start either: ${sansPoint(st.restore_error) || "no reason given"}.`, `Les réglages d'avant n'ont pas démarré non plus\u00a0: ${sansPoint(st.restore_error) || "aucune raison donnée"}.`)
       : tr("The engine is back on its previous settings.", "Le moteur est revenu à ses réglages d'avant."));
@@ -413,11 +466,24 @@ $("m-brouillon").onclick = () => {
   const actuel = (choixMoteur && choixMoteur.drafts) || b.value;
   nouveauChoix({drafts: actuel === "on" ? "off" : "on"});
 };
+$("m-cache").onclick = (e) => { const bt = e.target.closest("button"); if (bt) nouveauChoix({cache: bt.dataset.v}); };
+$("m-cache").onkeydown = (e) => {                       // a radio group: the arrows choose
+  if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+  e.preventDefault();
+  const l = [...$("m-cache").children], ici = l.findIndex((x) => x.getAttribute("aria-checked") === "true");
+  const bt = l[(ici + (/Left|Up/.test(e.key) ? l.length - 1 : 1)) % l.length];
+  if (!bt.disabled) { nouveauChoix({cache: bt.dataset.v}); bt.focus(); }
+};
+for (const k of ["steady", "table"]) $(CHOIX_MOTEUR[k].ligne).querySelector(".bascule").onclick = () => {
+  const o = (reglagesMoteur && reglagesMoteur[k]) || {choices: []}, actuel = (choixMoteur && choixMoteur[k]) || o.value;
+  nouveauChoix({[k]: o.choices.find((v) => v !== actuel)});
+};
 $("m-appliquer").onclick = async () => {
   const m = reglagesMoteur || {}, c = m.context || {}, v = m.vision || {}, b = m.drafts || {}, corps = {};
   if (choixMoteur && choixMoteur.context && choixMoteur.context !== c.value) corps.context = choixMoteur.context;
   if (choixMoteur && choixMoteur.vision && choixMoteur.vision !== v.value) corps.vision = choixMoteur.vision;
   if (choixMoteur && choixMoteur.drafts && choixMoteur.drafts !== b.value) corps.drafts = choixMoteur.drafts;
+  for (const k of Object.keys(CHOIX_MOTEUR)) if (choixMoteur && choixMoteur[k] && m[k] && choixMoteur[k] !== m[k].value) corps[k] = choixMoteur[k];
   if (!Object.keys(corps).length) return;
   $("m-appliquer").disabled = true;
   try {
@@ -1039,7 +1105,7 @@ function dessinerApropos(m) {
   const surCartes = ti ? (ti.main.experts || 0) + (ti.peer.experts || 0) : eng.expert_slots;
   const octetsCartes = ti ? (ti.main.bytes || 0) + (ti.peer.bytes || 0) : (eng.expert_cache_mib || 0) * 1048576;
   const tousExperts = m.experts && m.experts.layers ? m.experts.layers * m.experts.per_layer : eng.expert_total;
-  const kv = {int8: tr("8-bit", "8\u00a0bits"), q4_0: tr("4-bit", "4\u00a0bits"), fp16: tr("16-bit", "16\u00a0bits"), f16: tr("16-bit", "16\u00a0bits"), bf16: tr("16-bit", "16\u00a0bits")}[eng.kv] || eng.kv;
+  const kv = bitsCache(eng.kv);
   // while the engine loads (a restart from Engine settings), /metrics no longer has its facts: the last known stay
   // until it is back, so the cards below do not jump up 63 px and back down (measured at 1280 px)
   const chargeA = m.live && m.live.state === "loading" && $("faits-moteur").childElementCount > 0;
@@ -1057,6 +1123,7 @@ function dessinerApropos(m) {
     [tr("Experts on the GPUs", "Experts sur les cartes"), surCartes ? tr(`${nf(surCartes)}${tousExperts ? ` of ${nf(tousExperts)}` : ""} (${go(octetsCartes)} GB)`, `${nf(surCartes)}${tousExperts ? ` sur ${nf(tousExperts)}` : ""} (${go(octetsCartes)}\u00a0Go)`) : null],
     [tr("Drafts", "Brouillons"), eng.spec ? tr(`on, drafts of up to ${nf(eng.spec)} tokens`, `activés, brouillons de ${nf(eng.spec)}\u00a0jetons au plus`) : null],
   ]);
+  Version.dessiner(m.update);
   const cartes = (st.gpus || []).map((g) => g.name).filter(Boolean);
   const memes = cartes.length > 1 && cartes.every((n) => n === cartes[0]);
   faits($("faits-machine"), [
@@ -1101,7 +1168,7 @@ const Version = (() => {
   // About: what the check knows, never "up to date" without an answer from GitHub
   function ligne(u) {
     if (!u) return null;
-    if (!u.enabled) return tr("not checked (--no-update-check)", "pas vérifiées (--no-update-check)");
+    if (!u.enabled) return u.fixed ? tr("not checked (--no-update-check)", "pas vérifiées (--no-update-check)") : tr("not checked", "pas vérifiées");
     if (u.newer === true) {
       const j = u.published ? jourDe(Date.parse(u.published)) : "";       // "Today", "Yesterday", or a date
       const date = /^\d/.test(j) ? tr(j, `le ${j}`) : j.toLowerCase();
@@ -1113,8 +1180,38 @@ const Version = (() => {
     }
     return u.failed ? tr("not checked yet (GitHub out of reach)", "pas encore vérifiées (GitHub injoignable)") : tr("not checked yet", "pas encore vérifiées");
   }
-  return {mesure, ligne};
+  // (v0.14) its switch, kept by the server for everyone (POST api/update-check)
+  let enVol = false;
+  function dessiner(u) {
+    $("ligne-versions").hidden = !u;
+    if (!u) return;
+    const b = $("bascule-versions");
+    b.setAttribute("aria-checked", String(!!u.enabled));
+    b.disabled = enVol || !!u.fixed;
+    if (u.fixed) phraseDrapeaux($("versions-note"), tr("Turned off on the server's command line or in its config file (", "Éteint par la ligne de commande ou le fichier de config du serveur ("), "--no-update-check", tr("): change it there.", ")\u00a0: change-le là-bas."));
+    else $("versions-note").textContent = tr("Once a day, this server asks GitHub whether a newer Lapilli is out, and this page says so. Nothing is downloaded.",
+      "Une fois par jour, ce serveur demande à GitHub si un Lapilli plus récent est sorti, et cette page le dit. Rien n'est téléchargé.");
+  }
+  async function basculer() {
+    const u = mesures && mesures.update;
+    if (!u || u.fixed || enVol) return;
+    enVol = true;
+    dessiner(u);
+    try {
+      const r = await fetch("api/update-check", {method: "POST", headers: entetes(true), body: JSON.stringify({on: !u.enabled})});
+      if (!r.ok) throw await refus(r);
+      mesures.update = await r.json();
+    } catch (e) {
+      annonce("erreur", tr("The setting could not be changed", "Impossible de changer le réglage"), e.detail || e.message, 8000);
+    } finally {
+      enVol = false;
+      dessiner(mesures.update);
+      if (vue === "apropos") dessinerApropos(mesures);
+    }
+  }
+  return {mesure, ligne, dessiner, basculer};
 })();
+$("bascule-versions").onclick = Version.basculer;
 
 function dessinerMesures(m) {
   dessinerPastille(m);

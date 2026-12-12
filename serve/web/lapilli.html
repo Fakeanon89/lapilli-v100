@@ -509,6 +509,8 @@
       <div class="carte">
         <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-eclair"/></svg></span><span class="carte__titre" data-fr="Modèle et moteur">Model and engine</span></div>
         <dl class="faits" id="faits-moteur"></dl>
+        <div class="bascule-ligne" id="ligne-versions" hidden><span data-fr-texte="Chercher les nouvelles versions">Look for new versions<br><span class="doux petit" id="versions-note"></span></span>
+          <button class="bascule" id="bascule-versions" type="button" role="switch" aria-checked="true" aria-label="Look for new versions" data-fr-aria-label="Chercher les nouvelles versions"></button></div>
       </div>
       <div class="carte" id="carte-reglages-moteur" hidden>
         <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-reglages"/></svg></span><span class="carte__titre" data-fr="Réglages du moteur">Engine settings</span></div>
@@ -523,6 +525,16 @@
           <button class="bascule" id="m-vision" type="button" role="switch" aria-checked="false" aria-label="Image input" data-fr-aria-label="Lecture des images"></button></div>
         <div class="bascule-ligne"><span data-fr-texte="Brouillons">Drafts<br><span class="doux petit" id="m-brouillon-note"></span></span>
           <button class="bascule" id="m-brouillon" type="button" role="switch" aria-checked="false" aria-label="Drafts" data-fr-aria-label="Brouillons"></button></div>
+        <!-- (v0.14) what only some models take: shown for those -->
+        <div class="champ" id="m-cache-champ" hidden>
+          <span class="champ__libelle" id="lib-m-cache" data-fr="Mémoire du contexte">Context memory</span>
+          <div class="segments segments--deux" id="m-cache" role="radiogroup" aria-labelledby="lib-m-cache"></div>
+          <span class="doux petit" id="m-cache-note"></span>
+        </div>
+        <div class="bascule-ligne" id="m-fixe-ligne" hidden><span data-fr-texte="Même texte à chaque fois">Same text every time<br><span class="doux petit" id="m-fixe-note"></span></span>
+          <button class="bascule" id="m-fixe" type="button" role="switch" aria-checked="false" aria-label="Same text every time" data-fr-aria-label="Même texte à chaque fois"></button></div>
+        <div class="bascule-ligne" id="m-table-ligne" hidden><span data-fr-texte="Table du modèle en RAM">The model's table in RAM<br><span class="doux petit" id="m-table-note"></span></span>
+          <button class="bascule" id="m-table" type="button" role="switch" aria-checked="false" aria-label="The model's table in RAM" data-fr-aria-label="Table du modèle en RAM"></button></div>
         <details class="avance" id="m-roule" hidden>
           <summary><span data-fr="Ce avec quoi le moteur tourne">What the engine runs with</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
           <div class="avance__corps">

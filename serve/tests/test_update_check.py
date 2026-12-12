@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import tempfile
+import time
 import unittest
 import urllib.error
+from pathlib import Path
+from unittest import mock
 
+from serve import update_check
 from serve.update_check import RELEASES_PAGE, UpdateCheck, version_tuple
 
 RELEASE = {"tag_name": "v0.13.0-v100.1", "name": "Lapilli v0.13.0",
@@ -95,8 +100,38 @@ class UpdateCheckTests(unittest.TestCase):
         u = UpdateCheck(False, "0.12.0", opener=ouvreur(RELEASE, vu=vu))
         u.start()
         self.assertIsNone(u.thread)
-        self.assertEqual(u.view(), {"enabled": False, "current": "0.12.0"})
+        self.assertEqual(u.view(), {"enabled": False, "fixed": True, "current": "0.12.0"})
         self.assertEqual(vu, [])
+        with self.assertRaisesRegex(ValueError, "--no-update-check"):     # the command line's: the page cannot change it
+            u.choose(True)
+
+    def test_the_page_s_switch(self):
+        vu = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(update_check, "TURNED_ON_DELAY_S", 0.01):
+            kept = Path(d) / "page" / "updates.json"
+            u = UpdateCheck(True, "0.12.0", opener=ouvreur(RELEASE, vu=vu), kept=kept)
+            u.start()
+            first = u.thread
+            self.assertEqual(u.choose(False), {"enabled": False, "fixed": False, "current": "0.12.0"})
+            first.join(2)
+            self.assertFalse(first.is_alive())                             # it does not wait there for a minute, then ask
+            self.assertEqual(vu, [])
+            again = UpdateCheck(True, "0.12.0", opener=ouvreur(RELEASE, vu=vu), kept=kept)      # the next start
+            again.start()
+            self.assertEqual((again.enabled, again.thread), (False, None))
+            self.assertTrue(again.choose(True)["enabled"])
+            for _ in range(300):
+                if again.view()["latest"]:
+                    break
+                time.sleep(0.01)
+            self.assertIs(again.view()["newer"], True)                     # at once: whoever turns it on looks at the answer
+            again.stop.set()
+            self.assertTrue(UpdateCheck(True, "0.12.0", kept=kept).enabled)
+            kept.write_text("{broken", encoding="utf-8")
+            self.assertTrue(UpdateCheck(True, "0.12.0", kept=kept).enabled)
+            for bad in (None, "off", 0):
+                with self.assertRaises(ValueError):
+                    again.choose(bad)
 
     def test_the_thread_waits_then_checks(self):
         vu = []

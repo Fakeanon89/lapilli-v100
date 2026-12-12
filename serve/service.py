@@ -18,6 +18,7 @@ from serve import LAPILLI_VERSION
 from serve.engine.console import engine_facts, expert_tiers, hardware_view
 from serve.engine.mock import Engine
 from serve.engine.process import request_priority
+from serve.engine.settings import CHOICES
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.frontend import (ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call, images_of,
@@ -72,6 +73,7 @@ ANSWER_RESERVE_MIN = 512
 WRAP_SOFT_MAX = 32          # tokens a budget wrap that stops the engine softly may keep past the budget
 QUOTE_CONTINUE_MAX = 8      # markers the answer may end on inside a quote that the reply goes on past
 QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep-alive this often
+TABLE_ROOM_GIB = 4          # left free in RAM beside a model's table, when the page asks for it there
 KEEPALIVE_S = 10.0          # a stream quiet this long (a held-back tool argument) gets a keep-alive
 # live tok/s is a windowed rate: a mean since the first token spikes at the start of an answer
 RATE_WINDOW_S = 2.0
@@ -86,6 +88,15 @@ BEST_MAX_READ_TOK_S = 200000  # a prompt read faster than this pairs the wrong t
 RATE_MIN_SPAN_S = 0.25      # below this span there is no rate yet: use the mean with the span floored
 # diagnostics, off unless the server flag sets them
 DEBUG = False            # --debug: one line per request plus the raw model text
+
+
+def _ram_free_gib() -> float | None:
+    """The RAM free for a new use; None when nothing here can tell."""
+    try:
+        import psutil
+        return psutil.virtual_memory().available / (1 << 30)
+    except (ImportError, OSError, RuntimeError):
+        return None
 
 
 class Service:
@@ -733,7 +744,8 @@ class Service:
             return None
         ps, given = self.page_settings or {}, self.engine_from or {}
         page_sources = {"--max-context": ps.get("context_source"), "--vision": ps.get("vision_source"),
-                        "--spec": ps.get("drafts_source")}
+                        "--spec": ps.get("drafts_source"),
+                        **{CHOICES[k].flag: v.get("source") for k, v in (ps.get("choices") or {}).items()}}
         out = []
         for g in engine_groups(list(spawn[1])):
             flag = g[0].split("=", 1)[0]
@@ -778,6 +790,9 @@ class Service:
                 "drafts": {"value": "off" if page.spec_of(list(spawn[1]) if spawn else []) == 0 else "on",
                            "window": self._draft_window(), "available": self._drafts_available(),
                            "source": ps.get("drafts_source")},
+                # (v0.14) what only some models take: the cache's format, the same text run after run, the table in RAM
+                **{k: {"value": page.choice_of(list(spawn[1]) if spawn else [], page.CHOICES[k], ps.get("arch")),
+                       "choices": list(page.CHOICES[k].values[ps.get("arch")]), **v} for k, v in (ps.get("choices") or {}).items()},
                 "loaded": self.loaded(), "queued": queued, "state": state,
                 # (v0.13) the answers' defaults, changed without a restart (set_answer_defaults); what the engine runs with
                 "defaults": self.answer_defaults() if ps.get("path") else None, "running": self.engine_running()}
@@ -797,7 +812,7 @@ class Service:
         w = ps.get("drafts_window")
         return (isinstance(w, int) and w > 0) or ps.get("drafts_kept") == "off" or (self._draft_window() or 0) > 0
 
-    def request_engine_settings(self, context=None, vision=None, drafts=None) -> dict:
+    def request_engine_settings(self, context=None, vision=None, drafts=None, **choices) -> dict:
         """POST /api/engine-settings: queue a new context and/or image input. Applied by restarting the engine once
         the running requests have finished (new ones wait meanwhile, as for a resize), kept for the next start; a
         context the cards cannot hold goes back to the previous settings and says why. ValueError: refused."""
@@ -828,6 +843,21 @@ class Service:
             if not self._drafts_available():
                 raise ValueError("this model has no drafter")
             job["drafts"] = drafts
+        for k, value in choices.items():                 # (v0.14) the cache's format, the same text run after run, the table in RAM
+            if value is None:
+                continue
+            c, known = page.CHOICES[k], (ps.get("choices") or {}).get(k)
+            if known is None:
+                raise ValueError(f"{k}: this model has no such setting")
+            if known["source"] == "command line":
+                raise ValueError(f"{k}: set on the server's command line or in its config file ({c.flag}): change it there")
+            values = c.values[ps["arch"]]
+            if value not in values:
+                raise ValueError(f"{k}: {' or '.join(values)}")
+            free = _ram_free_gib() if value == "ram" else None
+            if free is not None and free < known["gib"] + TABLE_ROOM_GIB:
+                raise ValueError(f"the table takes up to {known['gib']:.0f} GB of RAM, and {free:.0f} GB are free")
+            job[k] = value
         if not job:
             raise ValueError("nothing to change: give context, vision and/or drafts")
         with self.vram_cv:
@@ -897,6 +927,9 @@ class Service:
                 args = page.with_vision(args, job["vision"] == "on")
             if "drafts" in job:
                 args = page.with_drafts(args, job["drafts"] == "on")
+            for k in page.CHOICES:
+                if k in job:
+                    args = page.with_choice(args, page.CHOICES[k], job[k])
             was_loaded = self.loaded()
             what = ", ".join(f"{k} {v}" for k, v in job.items())
             print(f"[server] engine settings: {what}" + (" (restarting the engine)" if was_loaded else
@@ -953,6 +986,10 @@ class Service:
             if "drafts" in job:
                 kept["drafts"] = ps["drafts_kept"] = job["drafts"]
                 ps["drafts_source"] = "page"
+            for k in page.CHOICES:
+                if k in job:
+                    kept[k] = job[k]
+                    ps["choices"][k]["source"] = "page"
             note = None
             try:
                 page.save(ps["path"], kept)

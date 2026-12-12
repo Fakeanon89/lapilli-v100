@@ -320,6 +320,7 @@ def catalog_settings(ap: argparse.ArgumentParser, cli: list[str], entry: dict, c
             kept += group
     settings = parse_settings(ap, server_words(ap, cli), cfg.server_argv, model.argv, kept + model.own_words)
     settings[0].skipped = skipped
+    settings[0].advised = {g[0].split("=", 1)[0] for g in engine_groups(model.own_words)}      # (v0.14) the catalog's, not the user's
     return settings
 
 

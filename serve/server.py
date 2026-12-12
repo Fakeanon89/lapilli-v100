@@ -272,7 +272,26 @@ def page_settings_for(a, file_engine: list[str], cli_engine: list[str]) -> tuple
         drafts_source = "page" if drafts_kept else "default"
         if drafts_kept == "off":
             cli_engine += [page.SPEC_FLAG, "0"]
+    # (v0.14) the choices that only some models have (page.CHOICES): a flag the user gave wins; one that the models catalog advises for a
+    # pack of the folder gives way to the page's
+    arch, choices = (meta.get("gguf_kv") or {}).get("general.architecture"), {}
+    for key, c in page.CHOICES.items():
+        if arch not in c.values:
+            continue
+        given, want = page.flag_given(file_engine + cli_engine, c.flag), saved.get(key)
+        if given and c.flag not in getattr(a, "advised", ()):
+            choices[key] = {"source": "command line"}
+            continue
+        choices[key] = {"source": "page" if want in c.values[arch] else "default"}
+        if want in c.values[arch]:
+            if given:
+                file_engine[:] = page.with_choice(file_engine, c, want)
+            else:
+                cli_engine += page.with_choice([], c, want)
+    if "table" in choices:                              # what it takes in RAM: the section that holds it, at most
+        choices["table"]["gib"] = round(next((mf.sections[s][1] for s in ("engram", "gguf") if s in mf.sections), 0) / (1 << 30), 1)
     return mode, {"path": str(store), "native_context": native, "context_source": context_source,
+                  "arch": arch, "choices": choices,
                   "vision_source": vision_source, "vision_available": has_projector,
                   "drafts_source": drafts_source, "drafts_kept": drafts_kept,
                   "defaults": saved.get("defaults") or {}}          # (v0.13) the page's kept answer defaults
@@ -808,8 +827,9 @@ def main() -> int:
     # (Lapilli) a newer Lapilli published? Asked once a day (serve/update_check.py); never with the scripted engine (tests)
     from serve import LAPILLI_VERSION
     from serve.update_check import UpdateCheck
+    from serve.engine.modelfile import cache_root
     router.update_check = UpdateCheck(bool(getattr(a, "update_check", True)) and not getattr(a, "mock_engine", False),
-                                      LAPILLI_VERSION)
+                                      LAPILLI_VERSION, kept=cache_root() / "lapilli-page" / "updates.json")
     # (Lapilli) the packs of the models catalog the model folder holds (serve/models_install.py), served after the models the
     # user lists, with their measured settings, once those are registered (register()); About > Models downloads the others.
     # Neither an install nor a Remove until then (ModelsFolder.starting): the registration reads the folder.

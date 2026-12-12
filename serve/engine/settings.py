@@ -12,10 +12,15 @@ those). DEFAULT_KEYS, check_default.
 
 (v0.13) And the drafts: a model with a drafter writes several tokens at a time; the page can turn that off (`--spec 0`), applied
 by a restart like the context. Rule "C": the drafts never change an answer, only its speed; off frees the drafter's memory
-for nothing else and writes slower, so on stays the default."""
+for nothing else and writes slower, so on stays the default.
+
+(v0.14) And CHOICES: flags of v0.11 to v0.13 that only some models take, each with the values measured for them on a V100."""
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 FILE = "lapilli-settings.json"
 # (v0.13) the answers' defaults the page may set: the sampling keys a request may also give (config.SAMPLING_KEYS's rules)
@@ -35,6 +40,48 @@ VISION_FLAG = "--vision"       # the engine's flag for the in-engine encoder (`-
 SPEC_FLAG = "--spec"           # (v0.13) the engine's draft window; 0 runs without the drafter
 
 
+class Choice(NamedTuple):
+    """An engine flag the page may set: for each architecture that takes it, the values offered, what the engine does without it first."""
+    flag: str
+    values: dict[str, tuple[str, ...]]
+    bare: bool = False             # a flag without a value: "on" gives it, "off" leaves it out
+
+
+CHOICES = {
+    # the conversation's cache. INT8 takes a little over half the memory of fp16. Measured on a V100 in both: Inkling 2 (v0.13: as fast, a mean
+    # KLD of 0.0034 against 0.0029)
+    "cache": Choice("--kv", {"inkling2": ("fp16", "int8")}),
+    # the experts that come and go while it writes, at fixed points: the same text run after run, 2 to 3.4% slower on two V100s
+    "steady": Choice("--adapt-fixed", {"qwen4exp": ("off", "on")}, bare=True),
+    # the table read from the model file at each token, locked in RAM instead. Under Linux only: there the engine reads it from the drive
+    # itself, where Windows keeps in its file cache what was read
+    "table": Choice("--ple-io", {} if os.name == "nt" else dict.fromkeys(("qwen4exp", "deepseek41", "hy4flash"), ("direct", "ram"))),
+}
+
+
+def choice_of(args, c: Choice, arch: str | None) -> str | None:
+    """The value of a choice that these engine arguments give (the last one), else what the engine does without it; None for a model
+    that has none to make."""
+    value = (c.values.get(arch) or (None,))[0]
+    for i, w in enumerate(args):
+        if w == c.flag:
+            value = "on" if c.bare else args[i + 1] if i + 1 < len(args) else value
+        elif w.startswith(c.flag + "="):
+            value = w.split("=", 1)[1]
+    return value
+
+
+def with_choice(args, c: Choice, value: str) -> list[str]:
+    """The engine arguments with this value of a choice, in the place of any they gave."""
+    out, i = [], 0
+    while i < len(args):
+        w = args[i]
+        i += 2 if w == c.flag and not c.bare else 1
+        if w != c.flag and not w.startswith(c.flag + "="):
+            out.append(w)
+    return out + ([c.flag] if value == "on" else []) if c.bare else [*out, c.flag, value]
+
+
 def load(path) -> dict:
     """The kept settings, {} when there are none or the file cannot be read (a broken file is ignored, not fatal)."""
     try:
@@ -51,6 +98,9 @@ def load(path) -> dict:
         out["vision"] = data["vision"]
     if data.get("drafts") in ("on", "off"):
         out["drafts"] = data["drafts"]
+    for k in CHOICES:                          # (v0.14) whether this model takes the value is the reader's to see: the list may change
+        if isinstance(data.get(k), str):
+            out[k] = data[k]
     d = data.get("defaults")
     if isinstance(d, dict):                    # (v0.13) each by its rule; one it does not know or cannot accept is dropped
         kept = {}
@@ -91,7 +141,7 @@ def save(path, data: dict) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps({k: data[k] for k in ("max_context", "vision", "drafts", "defaults") if data.get(k) not in (None, {})},
+    tmp.write_text(json.dumps({k: data[k] for k in ("max_context", "vision", "drafts", *CHOICES, "defaults") if data.get(k) not in (None, {})},
                               indent=1) + "\n", encoding="utf-8")
     os.replace(tmp, p)
 
