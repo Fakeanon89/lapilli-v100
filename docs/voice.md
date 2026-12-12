@@ -128,9 +128,12 @@ reduction of a browser, which comes before. Neither are « mm-hmm » nor a laugh
 
 While the voice mode is on, the server answers OpenAI's audio routes, for any client that speaks that API:
 
-- `POST /v1/audio/transcriptions`: a recording, as `json`, `text`, `verbose_json`, `srt` or `vtt`;
+- `POST /v1/audio/transcriptions`: a recording of two hours at most (WAV, and with ffmpeg MP3, OGG, FLAC, M4A, MP4, WebM and others), as
+  `json`, `text`, `verbose_json`, `srt` or `vtt`;
 - `POST /v1/audio/speech`: a text, as `wav` or `pcm`, and with ffmpeg (the Images tab's, or the system's) as `mp3`, `opus`, `aac` or `flac`.
   `voice` is a voice of the card (`estelle`, `ryan`, `qwen3-1.7b:serena`); OpenAI's own names give the one that is set.
+
+Two voices at most are kept started: a third one waits for the end of a sentence, and takes the place of the one used longest ago.
 
 ```bash
 curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
