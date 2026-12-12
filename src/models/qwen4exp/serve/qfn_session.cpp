@@ -329,7 +329,13 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     reading_ = true;
     const int64_t stopped = e_.slot_read(b_, r, err, this);
     if (stopped == 0) return {};
-    if (r.stop && r.stop()) return {};   // the engine ends a cancelled read
+    if (r.stop && r.stop()) {   // the engine ends a cancelled read
+        // never drop the read's own message: it may be the first witness of a device error
+        if (err != "cancelled")   // (Lapilli) the stop alone has nothing to add
+            basalt::log::warn("basalt serve", "a prompt read stopped (code %lld, pos %lld): %s", (long long) stopped,
+                              (long long) r.pos, err.empty() ? "no message" : err.c_str());
+        return {};
+    }
     return {Status::Error, err};
 }
 
