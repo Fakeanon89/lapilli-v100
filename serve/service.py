@@ -29,7 +29,7 @@ from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.util.turn import Turn
 from serve.models import Dialect, dialect_for
-from serve.prompt import CTX_SLACK, REPLY_KEY, PromptIds, PromptText, overflow_error, reply_head, room_error
+from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptIds, PromptText, overflow_error, reply_head, room_error
 from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
@@ -2410,9 +2410,12 @@ class Service:
                             cap = max(1, budget - thought)
                         if pin_session:
                             more = {**more, "pin_session": True}
-                        gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+                        pass_sampling = sampling
+                        if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
+                            pass_sampling = {**(sampling or {}), CLIP_KEY: True}
+                        gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
                                                    session=session, **more) if emb \
-                            else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
+                            else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)
                         n_pass0 = n
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
                         over = False                    # the budget was reached in a pass it does not cap: stopping soon
