@@ -1527,6 +1527,7 @@ class ProcessEngine:
         left = int(max_new)
         extra: list[int] = []         # the tokens an earlier run of this request generated: the held prompt, then these
         meet, epoch = [], []          # per slot: the tokens of the prompt it covers, and the slot's epoch when it said so
+        mine: tuple | None = None     # (Lapilli) the slot this request last ran in, and its epoch then: it holds the run
         handle = held["handle"]
 
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
@@ -1539,6 +1540,10 @@ class ProcessEngine:
                 snap = list(self.slot_epoch)
                 meet = self._meet(handle, self.gen)
                 epoch = snap
+                # (Lapilli) PMATCH compares the held prompt alone, not what this request wrote after it: without this, as soon as a neighbour
+                # ended, the slot that holds both looked like a longer conversation, and all of it was read again in another
+                if mine is not None and extra and snap[mine[0]] == mine[1] and 0 < self.slot_held[mine[0]] < size():
+                    meet[mine[0]] = self.slot_held[mine[0]]
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
             return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
@@ -1556,7 +1561,9 @@ class ProcessEngine:
             return [m if e == self.slot_epoch[b] else 0 for b, (m, e) in enumerate(zip(meet, epoch))]
 
         def note(slot: int) -> None:     # the slot now holds a start of the prompt: its own run's tokens
+            nonlocal mine
             meet[slot], epoch[slot] = self.slot_held[slot], self.slot_epoch[slot]
+            mine = (slot, self.slot_epoch[slot])
         ok = yield from self._take_control(cancel, size(), priority=prio)
         if not ok:
             return

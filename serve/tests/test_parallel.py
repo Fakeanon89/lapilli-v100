@@ -755,6 +755,36 @@ class ParallelService(unittest.TestCase):
         with self.svc.status_lock:
             self.assertEqual(len(self.svc.history), 2)
 
+    def test_left_alone_it_goes_on_in_the_slot_that_holds_it(self):
+        """(Lapilli, v0.14) A request left alone as its neighbours end goes on from its own slot's state: the prompt and the answer so far are not
+        read again elsewhere (other roundings than the windows that wrote them, hence another answer, and the time of a whole read)."""
+        self.start(4, slot_cache=True, slot0_solo=True, solo_any=True)
+        sent, send = [], self.engine._send
+
+        def spy(line, *a, **k):
+            sent.append(line.split())
+            return send(line, *a, **k)
+        again = 0
+        with mock.patch.object(self.engine, "_send", spy):
+            for _ in range(4):
+                res, start = {}, len(sent)
+                threads = [threading.Thread(target=lambda q=q: res.setdefault(q, self.chat(q, max_tokens=200))) for q in ("LONGREPLY please", "short", "brief", "quick")]
+                for t in threads:
+                    t.start()
+                    time.sleep(0.03)
+                for t in threads:
+                    t.join(30)
+                self.assertEqual(res["LONGREPLY please"]["choices"][0]["message"]["content"], "ok, " + "la " * 15 + "done.")
+                where = {}                                                 # held prompt -> the slot its last run was in
+                for line in sent[start:]:
+                    if line[0] in ("BGEN", "SGEN"):
+                        prompt, _, written = line[-1].partition("+")
+                        if line[0] == "SGEN" and written and prompt in where:
+                            again += 1
+                            self.assertEqual(line[1], where[prompt], sent[start:])
+                        where[prompt] = line[1]
+        self.assertGreater(again, 0)                                        # it did go back to the solo path
+
     def test_left_alone_on_a_continuous_engine_it_stays_in_its_slot(self):
         """A continuous engine runs a lone slot's solo window where it is: a request left alone is not stopped and
         admitted again (one BGEN a request)."""
