@@ -10,6 +10,7 @@ import time
 import tracemalloc
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -111,7 +112,8 @@ class Reading(unittest.TestCase):
                 y = np.concatenate([w.samples(0, 3000), w.samples(3000, 99999)])
                 self.assertEqual((w.rate, w.frames, len(y)), (16000, len(x), len(x)), (code, bits, channels))
                 self.assertLess(float(np.abs(y - x).max()), 0.02 if bits == 8 else 1e-3, (code, bits, channels))
-        for wrong in (b"", b"RIFF\x00\x00\x00\x00WAVE", a_wav(x, 16000)[:50], b"ID3" + bytes(100), a_wav(x, 16000, 1, 16)[:20] + b"\x55" + a_wav(x, 16000)[21:]):
+        cut = a_wav(x, 16000, 1, 16, 1, True)                                                  # in the middle of its header: 44 bytes, then every length
+        for wrong in (*(cut[:n] for n in range(70)), b"", b"RIFF\x00\x00\x00\x00WAVE", a_wav(x, 16000)[:50], b"ID3" + bytes(100), a_wav(x, 16000, 1, 16)[:20] + b"\x55" + a_wav(x, 16000)[21:]):
             with self.assertRaises(ValueError):
                 A.Wav(wrong)
         self.assertEqual(len(A.recording(a_wav(x, 48000), None)), round(len(x) / 3) * 2)       # at 16 kHz, 16-bit
@@ -216,6 +218,15 @@ class Routes(Case):
                 self.assertEqual((code, json.loads(raw)["error"]["code"]), (400, field))
         for setting in ("ear", "language", "ear_place"):
             self.assertEqual(self.post("/api/voice", {setting: ["auto"]})[0], 400)
+
+    def test_come_back_in_a_moment(self):
+        """What passes is a 503, which a client tries again; not a 400."""
+        with mock.patch.object(self.voice, "say", side_effect=VoiceError("2 other voices are speaking: ask again in a moment", "voices")):
+            code, _, raw = self.post("/v1/audio/speech", {"input": "Oui.", "response_format": "wav"})
+        self.assertEqual((code, json.loads(raw)["error"]["code"]), (503, "voices"))
+        self.voice.installer.installed = lambda key: False                                      # no ear at all
+        code, _, raw = self.write(sound(0.5) + sound(1.0, SPEECH), language="fr")
+        self.assertEqual((code, json.loads(raw)["error"]["code"]), (503, "missing"))
 
     def test_for_a_page_of_another_site(self):
         self.httpd.router.shared.cors_origins = ("https://app.example",)

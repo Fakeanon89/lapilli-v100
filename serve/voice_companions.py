@@ -61,7 +61,7 @@ class Process:
     def __init__(self, log: Path):
         self.log = Path(log)
         self.proc: subprocess.Popen | None = None
-        self.speaking = 0                                    # a voice: the sentences it is saying (Voice.say)
+        self.speaking, self.leaving = 0, False               # a voice: the sentences it is saying; whether it begins others (Voice)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None

@@ -261,10 +261,35 @@ class Running(Case):
             next(x)
         with mock.patch.object(V, "BUSY_S", 0.2), self.assertRaises(VoiceError) as e:
             b"".join(v.say("un", "fr", "pocket:lola"))
-        self.assertEqual(e.exception.code, "busy")
+        self.assertEqual(e.exception.code, "voices")
         two[1].close()                                                       # left halfway: its place is free at once
         self.assertGreater(len(b"".join(v.say("un", "fr", "pocket:lola"))), 4000)
         self.assertGreater(len(b"".join(two[0])), 4000)                      # the one that went on speaking lost nothing
+
+    def test_a_third_voice_has_its_turn(self):
+        """Two long texts are being read: a third voice waits for the end of one sentence, not of the texts."""
+        v, ended, go = self.voice(0), [], [True]
+
+        def read(name):
+            while go:
+                b"".join(v.say("slowly un deux", "fr", name))                # 1.3 s
+                ended.append(time.monotonic())
+        ts = [threading.Thread(target=read, args=(f"pocket:{n}",)) for n in ("estelle", "alba")]
+        for t in ts:
+            t.start()
+        while len(ended) < 2:
+            time.sleep(0.01)
+        waits = []
+        for _ in range(3):
+            t0 = time.monotonic()
+            b"".join(v.say("un", "fr", "pocket:lola"))
+            waits.append(time.monotonic() - t0)
+        go.clear()
+        for t in ts:
+            t.join(30)
+        self.assertLess(max(waits), 6.0, waits)                              # the sentence under way, and the programs' own start
+        self.assertGreater(len(ended), 3)                                    # the others went on, each in its turn
+        self.assertEqual({(m[2].speaking, m[2].leaving) for m in v.mouths.values()}, {(0, False)})
 
     def test_a_conversation_keeps_its_voice(self):
         v = self.voice(0)

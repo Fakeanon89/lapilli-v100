@@ -75,7 +75,9 @@ class Wav:
             kind, size = data[at:at + 4], struct.unpack("<I", data[at + 4:at + 8])[0]
             if kind == b"fmt " and size >= 16 and at + 24 <= len(data):
                 code, channels, rate, _, _, bits = struct.unpack("<HHIIHH", data[at + 8:at + 24])
-                fmt = (struct.unpack("<H", data[at + 32:at + 34])[0] if code == 0xFFFE and size >= 26 else code), bits
+                if code == 0xFFFE and size >= 26 and at + 34 <= len(data):
+                    code = struct.unpack("<H", data[at + 32:at + 34])[0]
+                fmt = code, bits
                 self.kind, self.channels, self.rate, self.width = fmt, channels, rate, bits // 8 * channels
             elif kind == b"data" and fmt:
                 if not 1 <= self.channels <= 8 or not 4000 <= self.rate <= 384000 or fmt not in (
@@ -192,7 +194,7 @@ def transcribe(voice, form: dict, ffmpeg: str | None, gone=None) -> tuple[str, o
         raise VoiceError("response_format: json, text, verbose_json, srt or vtt", "response_format")
     lang = re.split(r"[-_]", lang)[0].lower() if isinstance(lang, str) else None             # « fr-FR » is « fr »
     known = sorted({x for k in voice.ears_here() for x in C.EARS[k].languages})
-    if lang != "auto" and lang not in known:
+    if known and lang != "auto" and lang not in known:       # no ear here: it is said below
         raise VoiceError(f"language: auto, {', '.join(known)}", "language")
     pcm = recording(form["file"][1], ffmpeg)
     segments, heard = [], None

@@ -486,24 +486,40 @@ class Voice:
             return proc
 
     def _make_room(self) -> None:
-        """Stop the voice used longest ago, one that is silent, a conversation's last: never in the middle of a sentence. All speak:
-        wait for the first to end, the lock given back meanwhile."""
-        end = time.monotonic() + BUSY_S
-        while len(self.mouths) >= MOUTHS_MAX:
-            talking = {self._mouth_key(s.tongue, self._speaker(s.tongue)) for s in list(self.sessions) if s.tongue in C.LANGUAGES}
-            silent = sorted((k for k, m in self.mouths.items() if not m[2].speaking), key=lambda k: k in talking)
-            if silent:
-                self.mouths.pop(silent[0])[2].stop()
-            elif not self._silent.wait(timeout=max(0.0, end - time.monotonic())):
-                raise VoiceError(f"{MOUTHS_MAX} other voices are speaking already: ask again in a moment", "busy")
+        """Take the place of the voice used longest ago, a conversation's last: at once when one is silent; else it ends the sentence it says,
+        never cut in its middle, and begins no other (its `leaving`). The caller holds the lock, given back while this waits."""
+        end, asked = time.monotonic() + BUSY_S, None
+        try:
+            while len(self.mouths) >= MOUTHS_MAX:
+                talking = {self._mouth_key(s.tongue, self._speaker(s.tongue)) for s in list(self.sessions) if s.tongue in C.LANGUAGES}
+                order = sorted(self.mouths, key=lambda k: k in talking)
+                silent = next((k for k in order if not self.mouths[k][2].speaking), None)
+                if silent is not None:
+                    self.mouths.pop(silent)[2].stop()
+                    return
+                if asked is None or all(m[2] is not asked for m in self.mouths.values()):
+                    asked = next((self.mouths[k][2] for k in order if not self.mouths[k][2].leaving), None)
+                    if asked is not None:
+                        asked.leaving = True
+                if not self._silent.wait(timeout=max(0.0, end - time.monotonic())):
+                    raise VoiceError(f"{MOUTHS_MAX} other voices are speaking: ask again in a moment", "voices")
+        finally:
+            if asked is not None:
+                asked.leaving = False                        # it left, or another made room first
+            self._silent.notify_all()
 
     def _started(self, lang: str, voice: str):
         """_mouth's process; the caller holds the lock."""
         engine, _, name = voice.partition(":")
         key, pocket = self._mouth_key(lang, voice), engine in C.ENGINES
+        end = time.monotonic() + BUSY_S
         while True:
             basis = None if pocket else (self.settings["voice_place"], frozenset(self._held()))
             m = self.mouths.get(key)
+            if m is not None and m[2].leaving:               # its place is another voice's: its next sentence waits for one, like any other
+                if not self._silent.wait(timeout=max(0.0, end - time.monotonic())):
+                    raise VoiceError(f"{MOUTHS_MAX} other voices are speaking: ask again in a moment", "voices")
+                continue
             if m is not None and m[2].alive() and m[0] == basis:
                 self.mouths.move_to_end(key)
                 return m[2]

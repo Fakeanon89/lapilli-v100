@@ -1212,20 +1212,24 @@ def make_handler(target: Service | Router):
                 with v.at_work():
                     if path == "/v1/audio/transcriptions":
                         kind, out = transcribe(v, read_form(body, self.headers.get("Content-Type") or ""), ffmpeg_of(router), gone)
-                        return self._json(200, out) if kind == "json" else self._bytes(out.encode(), "text/plain; charset=utf-8")
-                    req = json.loads(body or b"{}")
-                    if not isinstance(req, dict):
-                        raise ValueError("send a JSON object")
-                    kind, out = speech(v, req, ffmpeg_of(router), gone)
+                        if kind == "text":
+                            kind, out = "text/plain; charset=utf-8", out.encode()
+                    else:
+                        req = json.loads(body or b"{}")
+                        if not isinstance(req, dict):
+                            raise ValueError("send a JSON object")
+                        kind, out = speech(v, req, ffmpeg_of(router), gone)
             except (CompanionError, OSError) as e:
                 v.log_failure(e)
                 return self._json(503, {"error": {"type": "server_error", "message": str(e)}})
             except ValueError as e:
                 code = getattr(e, "code", "") or None
-                return self._json(503 if code in REASONS or code == "listen" else 400, {"error": {
+                return self._json(503 if code in REASONS or code in ("listen", "voices") else 400, {"error": {
                     "type": "invalid_request_error", "param": code, "code": code, "message": str(e)}})
             if gone.is_set():
                 raise ClientGone
+            if kind == "json":
+                return self._json(200, out)
             if isinstance(out, bytes):
                 return self._bytes(out, kind)
             self.send_response(200)                          # raw samples, sent as they are made: the connection's end is theirs

@@ -230,6 +230,7 @@ const Voix = (() => {
   const CODES = {
     off: () => tr("The voice mode is off: turn it on in About > Voice.", "Le mode vocal est éteint\u00a0: allume-le dans À propos › Voix."),
     busy: () => tr("Too many voice conversations are open on this server already.", "Trop de conversations à voix haute sont déjà ouvertes sur ce serveur."),
+    voices: () => tr("Other voices are speaking already: try again in a moment.", "D'autres voix parlent déjà\u00a0: réessaie dans un instant."),
     missing: () => tr("Some of the voice's files are not here yet: download them in About > Voice.", "Il manque des fichiers pour la voix\u00a0: télécharge-les dans À propos › Voix."),
     no_ram: () => tr("This machine is short of memory for the voice.", "Cette machine manque de mémoire pour la voix."),
     no_room: () => tr("The card set for the ear has no room left.", "La carte choisie pour l'oreille n'a plus assez de place."),

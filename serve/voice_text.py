@@ -397,7 +397,7 @@ _END = re.compile(r"[.!?…]+[\"'»”)\]]*(?=\s)|\n{2,}|\n(?=[ \t]*(?:[-*+•]|
 
 _OPENS = re.compile(r"(?:^|\n)[ \t]*(?=```|~~~)")           # a code block, at the start of a line
 _MARKS = re.compile(r"`{3,}|~{3,}")
-_MAY_CLOSE = re.compile(r"\n[ \t]*[`~]*[ \t]*$")
+_MAY_CLOSE = re.compile(r"\n[ \t]*[`~]*[ \t]*\Z")
 LONG, NEAR = 300, 400                        # characters: past the first, a sentence is cut; its end is looked for up to the second
 
 
@@ -414,16 +414,17 @@ class Sentences:
         self.first = True
         self.fence: str | None = None                        # the marks of the code block that is open; "": its first line is not whole yet
 
-    def _in_code(self) -> bool:
-        """Drop what has come of the open code block. True: it goes on."""
+    def _in_code(self, last: bool = False) -> bool:
+        """Drop what has come of the open code block; last: nothing more comes. True: it goes on."""
         if not self.fence:
-            first, line, rest = self.buf.partition("\n")
+            marks = _MARKS.match(self.buf)[0]
+            first, line, rest = self.buf[len(marks):].partition("\n")
+            end = re.search(marks + "`*", first) if marks[0] == "`" else None
+            if end and (line or last or end.end() < len(first)):       # « ```npm install``` puis… »: opened and closed on its line
+                self.buf, self.fence = first[end.end():] + line + rest, None
+                return False
             if not line:
                 return True
-            marks = _MARKS.match(first)[0]
-            if marks[0] == "`" and "`" in first[len(marks):]:          # « ```npm install``` »: opened and closed on its line
-                self.buf, self.fence = line + rest, None
-                return False
             self.buf, self.fence = line + rest, marks
         m = re.search(rf"\n[ \t]*{self.fence}{self.fence[0]}*[ \t]*(?=\n)", self.buf)        # as many marks, or more
         if m is None:
@@ -447,7 +448,7 @@ class Sentences:
         return cuts
 
     def feed(self, delta: str) -> list[str]:
-        self.buf += delta
+        self.buf += delta.replace("\r", "")                  # Windows' line ends
         out: list[str] = []
         while self.fence is None or not self._in_code():
             m = _OPENS.search(self.buf)
@@ -469,7 +470,7 @@ class Sentences:
             cuts = [c for c in self._cuts() if c > 0]
             if not cuts:
                 if self.first and len(self.buf) > 60:
-                    i = self.buf.rfind(", ")
+                    i = self.buf.rfind(", ", 0, LONG)
                     if i > 20:
                         out.append(self.buf[: i + 1].strip())
                         self.buf = self.buf[i + 1:]
@@ -477,7 +478,13 @@ class Sentences:
                         continue
                 if len(self.buf) > LONG:
                     i = max(self.buf.rfind(", ", 0, LONG), self.buf.rfind(" ", 0, LONG))
-                    i = i if i > 0 else LONG - 1             # as many letters in a row: a key, an address
+                    if i <= 0:                               # as many letters in a row
+                        address = _URL.search(self.buf)
+                        if address and address.start() < LONG:         # it is not said, nor what still comes of it
+                            out += [self.buf[: address.start()].strip()]
+                            self.buf = self.buf[address.end():] or "www.x"
+                            continue
+                        i = LONG - 1                         # a key: a part at a time
                     out.append(self.buf[: i + 1].strip())
                     self.buf = self.buf[i + 1:]
                     continue
@@ -498,9 +505,12 @@ class Sentences:
         return [p for p in out if p]
 
     def flush(self) -> list[str]:
+        out: list[str] = []
+        while self.fence is not None and not self._in_code(last=True):
+            out += self.feed("")
         rest, self.buf = "" if self.fence is not None else self.buf.strip(), ""
         self.fence = None
-        return [rest] if rest else []
+        return [*out, rest] if rest else out
 
 
 def spoken(piece: str, lang: str) -> str:

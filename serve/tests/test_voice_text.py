@@ -141,10 +141,33 @@ class TheStream(unittest.TestCase):
         for step in (1, 7, 1000):                                                                     # one that never closes takes the rest
             self.assertEqual(" ".join(self.pieces("Voilà :\n```python\nprint(1). Oui. \n# fin", step)), "Voilà :")
         self.assertEqual(self.pieces("Tape `ls`, puis ```cat```. Voilà.", 1)[-1], "Voilà.")             # in a sentence: no block
+        for text, want in (("Lance-le.\n```npm start``` démarre le serveur. Voilà.", "Lance-le. démarre le serveur. Voilà."),       # the rest of its line
+                           ("Le titre.\n```\nTitre\n~~~~~\n```\nLa suite. Oui.", "Le titre. La suite. Oui."),                        # marks that close nothing
+                           ("Voici.\r\n```\r\nx = 1. y.\r\n```\r\nIl le règle. C'est tout.\r\n", "Voici. Il le règle. C'est tout."),      # Windows' line ends
+                           ("Un.\n```a. b``` deux.\n```c. d``` trois", "Un. deux. trois")):
+            for step in (1, 2, 3, 4, 6, 9, 1000):
+                self.assertEqual(" ".join(" ".join(self.pieces(text, step)).split()), want, (text, step))
+            lines = vt.Sentences("fr")
+            got = [p for line in text.splitlines(keepends=True) for p in lines.feed(line)] + lines.flush()
+            self.assertEqual(" ".join(" ".join(got).split()), want, text)
+
+    def test_an_address_is_not_said(self):
+        key = "a1b2c3d4" * 60
+        for text in (f"Voir https://x.example/{key}/{key} et voilà. Oui.", f"Voir (www.x.example/{key}). Ensuite, oui."):
+            for step in (1, 3, 8, 50, 5000):
+                said = " ".join(vt.spoken(p, "fr") for p in self.pieces(text, step))
+                self.assertNotIn("b deux", said, (text[:40], step))                                     # none of its letters
+                self.assertRegex(said, r"(voilà\. Oui|Ensuite, oui)\.$", (text[:40], step))
+
+    def test_a_long_first_sentence(self):
+        for text in ("Il était une fois, dans un pays lointain, un roi " + "qui marchait, et marchait encore " * 130 + "jusqu'au soir. Fin.", "x" * 65000 + ", oui."):
+            pieces = self.pieces(text, len(text))
+            self.assertLessEqual(max(map(len, pieces)), vt.NEAR)
+            self.assertEqual("".join("".join(pieces).split()), "".join(text.split()))
 
     def test_a_long_text_costs_its_length(self):
         texts = ["Il pleut, et le vent souffle encore sur la plage. " * 1300, "x" * 65536, "a1" * 32768, "Voilà une phrase sans aucune fin " * 1900, "```\n" + "z = 1. " * 9000,
-                 "mmm " * 16000 + "oui", "9" * 65536, "1 234 567 890 123 456 789 " * 2500, "- un\n" * 13000, "**a " * 16000, "[a](" * 16000, "<b" * 30000, "a-" * 32000]
+                 "x" * 65000 + ", oui.", "https://x.fr/" + "a1" * 30000, "mmm " * 16000 + "oui", "9" * 65536, "1 234 567 890 123 456 789 " * 2500, "- un\n" * 13000, "**a " * 16000, "[a](" * 16000, "<b" * 30000, "a-" * 32000]
         for text in texts:
             t0 = time.perf_counter()
             pieces = self.pieces(text, len(text))
