@@ -73,6 +73,7 @@ REASONS = {
     "no_card": "that card does not exist",
     "no_free_card": "every card holds the chat model, or has no room; this engine needs a free card",
     "missing": "its files are not here yet",
+    "failed": "its program stopped on a card (said by the caller, which saw it)",
     "no_ram": "not enough free memory in this machine",
 }
 

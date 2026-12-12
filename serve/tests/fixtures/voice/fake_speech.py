@@ -39,9 +39,16 @@ if not os.path.isfile(model):
 seen = os.environ.get("CUDA_VISIBLE_DEVICES")
 if option["--device"] == "gpu" and seen in (None, "", "-1"):
     fatal("device", "device", 'no GPU was found; the devices are CPU. Give "cpu" or "auto" to run on the CPU')
-if os.environ.get("FAKE_SPEECH_DIES"):
-    print("ggml_cuda_init: failed to initialize CUDA", file=sys.stderr)
-    sys.exit(1)
+falls = os.environ.get("FAKE_SPEECH_DIES") or option["--device"] == "gpu" and os.environ.get("FAKE_SPEECH_DIES_ON_A_CARD")
+
+
+def fall():                                                  # as 0.17.0 does on a V100
+    print("mmq.cu:126: GGML_ASSERT(prec == GGML_PREC_UNDEFINED) failed", file=sys.stderr, flush=True)
+    os._exit(1)
+
+
+if falls and falls != "at work":
+    fall()
 EAR = "ears" in model.replace("\\", "/").split("/")
 LANGS = (["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"] if EAR
          else ["de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh"])
@@ -65,6 +72,8 @@ def write(m):
     if len(x) < 320:
         return refuse(m["id"], "out_of_range", "audio", f"the audio has {len(x)} samples at 16000 Hz; the model needs at least 320")
     out({"type": "progress", "id": m["id"], "done": 0.33})
+    if falls:
+        fall()
     loud = max(map(abs, x))
     text = f"{len(x) / m['sample_rate']:.1f} s {m['language']}" + ("..." if 7000 in x[-16000:] else ".")
     if loud == 0:
@@ -87,6 +96,8 @@ def speak(m):
     most = int(m.get("max_seconds", 655.36) / 0.08)
     stop, levels = "complete" if len(levels) <= most else "max_seconds", levels[:most]
     for n, level in enumerate(levels):
+        if falls and n == 4:
+            fall()
         if m["id"] in gone:
             print("cancelled", m["id"], file=sys.stderr, flush=True)
             return out({"type": "cancelled", "id": m["id"]})

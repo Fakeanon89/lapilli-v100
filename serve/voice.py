@@ -141,6 +141,7 @@ class Voice:
         # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
         self.mouths: collections.OrderedDict = collections.OrderedDict()
         self._said_by: dict[str, tuple] = {}                 # language -> (what its voice was chosen from, when, the voice): _speaker()
+        self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, why}: it stopped there, and no card is tried again
         self.sessions: set = set()
         self._sessions_lock = threading.Lock()
         self.used = time.monotonic()
@@ -184,6 +185,10 @@ class Voice:
             new[k] = {**self.kept.get("voice", {}), **v} if k == "voice" else v
         if "https" in want:
             self._https(want["https"])
+        if want.keys() & {"on", "ear", "ear_place"}:         # set again: a card is tried again
+            self._failed.pop("ear", None)
+        if want.keys() & {"on", "voice", "voice_place"}:
+            self._failed.pop("voice", None)
         self.keep.parent.mkdir(parents=True, exist_ok=True)
         _write(self.keep, (json.dumps(new, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
         self.kept = new
@@ -261,6 +266,10 @@ class Voice:
         ram = self.ram_free_mib()
         if ram is not None and self.ear_now and self.ear_now[2].alive():
             ram += ENGINES[self.ear_now[1].engine].ram_mib   # the one that runs now would make way
+        if failed := self._failed.get("ear"):                # the processor, whatever is set
+            p = place_ear([], "auto", s["ear"], self.ears_here(), ram)
+            p.extra = {"failed": failed}
+            return p
         return place_ear(self.cards() if cards is None else cards, s["ear_place"], s["ear"], self.ears_here(), ram)
 
     @staticmethod
@@ -272,6 +281,8 @@ class Voice:
         voice = voice or self.settings["voice"][lang]
         if not self.installer.installed(C.voice_item(voice, lang)):
             return Place(voice.partition(":")[0], None, "missing")
+        if "voice" in self._failed and voice.partition(":")[0] not in C.ENGINES:
+            return Place(voice.partition(":")[0], None, "failed", extra={"failed": self._failed["voice"]})
         return place(voice.partition(":")[0], self.cards() if cards is None else cards, self.settings["voice_place"],
                      None if self._mouth_key(lang, voice) in self.mouths else self.ram_free_mib())
 
@@ -281,7 +292,7 @@ class Voice:
         voice = self.settings["voice"][lang]
         if voice.partition(":")[0] in C.ENGINES:
             return voice                                     # the processor's: nothing to choose
-        basis, now = (voice, self.settings["voice_place"], frozenset(self._held())), time.monotonic()
+        basis, now = (voice, self.settings["voice_place"], frozenset(self._held()), self._failed.get("voice")), time.monotonic()
         kept, m = self._said_by.get(lang), self.mouths.get(self._mouth_key(lang, voice))
         if kept is None or kept[0] != basis or (now - kept[1] > 20 if kept[2] != voice else m is None or not m[2].alive()):
             kept = self._said_by[lang] = (basis, now, self.voice_now(lang)[0])
@@ -297,7 +308,7 @@ class Voice:
             q = self.voice_place(lang, cards, other)
             if q.where is not None:
                 why = {k: x for k, x in p.as_dict().items() if k in ("card", "need_mib", "free_mib")}
-                q.extra = {"voice": other, "instead_of": voice, "refused": p.reason, **why}
+                q.extra = {"voice": other, "instead_of": voice, "refused": p.reason, **why, **p.extra}
                 return other, q
         return voice, p
 
@@ -369,29 +380,69 @@ class Voice:
         settings, the chat model's cards, what is installed)."""
         with self._locks["ear"]:
             s = self.settings
-            basis = (s["ear"], s["ear_place"], frozenset(self._held()), frozenset(self.ears_here()))
-            if self.ear_now and self.ear_now[0] == basis and self.ear_now[2].alive():
-                return self.ear_now[2]
-            p = self.ear_place()
-            if p.where is None:
-                raise VoiceError(_why(p, "the ear"), p.reason, {"place": p.as_dict()})
-            if self.ear_now:
-                old, proc = self.ear_now[1], self.ear_now[2]
-                if proc.alive() and (old.engine, old.where) == (p.engine, p.where):
-                    self.ear_now = (basis, p, proc)
-                    return proc
-                proc.stop()
-                self.ear_now = None
-            proc = Speech(self._speech(), self._model(self.folder / "ears" / p.engine), self._log("ear"), "the ear")
-            proc.start(p.card, self.threads())
-            self.ear_now = (basis, p, proc)
-            self.touch()
-            print(f"[server] voice: {C.EARS[p.engine].label} listens on {_where(p)}", flush=True)
-            return proc
+            while True:
+                basis = (s["ear"], s["ear_place"], frozenset(self._held()), frozenset(self.ears_here()), self._failed.get("ear"))
+                if self.ear_now and self.ear_now[0] == basis and self.ear_now[2].alive():
+                    return self.ear_now[2]
+                p = self.ear_place()
+                if p.where is None:
+                    raise VoiceError(_why(p, "the ear"), p.reason, {"place": p.as_dict()})
+                if self.ear_now:
+                    old, proc = self.ear_now[1], self.ear_now[2]
+                    if proc.alive() and (old.engine, old.where) == (p.engine, p.where):
+                        self.ear_now = (basis, p, proc)
+                        return proc
+                    proc.stop()
+                    self.ear_now = None
+                proc = Speech(self._speech(), self._model(self.folder / "ears" / p.engine), self._log("ear"), "the ear")
+                try:
+                    proc.start(p.card, self.threads())
+                except CompanionError as e:
+                    if p.card is None:
+                        raise
+                    self._refused("ear", p, e)               # and again, on the processor
+                    continue
+                self.ear_now = (basis, p, proc)
+                self.touch()
+                print(f"[server] voice: {C.EARS[p.engine].label} listens on {_where(p)}", flush=True)
+                return proc
 
-    def mouth(self, lang: str, voice: str | None = None):
+    def _refused(self, what: str, p: Place, e: Exception) -> None:
+        """An ear or a voice whose program stops on a card does not end the conversation: the processor goes on, the log and the page
+        say so, and no card is tried again until someone asks for it (its place set again, even to the same)."""
+        self._failed[what] = {"card": p.card, "why": str(e)}
+        self.touch()
+        print(f"[server] error: voice: {p.engine} on card {p.card}: {e}; the processor goes on", flush=True)
+
+    def _gone(self, lock: str, proc, e: Exception) -> bool:
+        """Whether a program that failed on the way is to be replaced: its card was given back to the chat model, or it stopped by
+        itself. One that still runs answered with a refusal: it would again."""
+        with self._locks[lock]:
+            if proc.alive() or self._closing.is_set() or not self.settings["on"]:
+                return False
+            proc.stop()                                      # its pipes
+            at = None                                        # where it was; None: it was stopped, and is no longer counted
+            if lock == "ear" and self.ear_now and self.ear_now[2] is proc:
+                at, self.ear_now = self.ear_now[1], None
+            for key in [k for k, m in self.mouths.items() if lock == "mouth" and m[2] is proc]:
+                at = self.mouths.pop(key)[1]
+            if at is not None and at.card is not None:
+                self._refused("ear" if lock == "ear" else "voice", at, e)
+            return True
+
+    def mouth(self, lang: str):
+        """The process of the voice that speaks this language now, started if it is not; the processor's when a card refuses it."""
+        voice = self._speaker(lang)
+        try:
+            return self._mouth(lang, voice)
+        except CompanionError:
+            other = self._speaker(lang)
+            if other == voice:
+                raise
+            return self._mouth(lang, other)
+
+    def _mouth(self, lang: str, voice: str):
         """The process that speaks a voice in a language, started if it is not: a PocketServer, or the Speech of Qwen3-TTS."""
-        voice = voice or self._speaker(lang)
         engine, _, name = voice.partition(":")
         key, pocket = self._mouth_key(lang, voice), engine in C.ENGINES
         with self._locks["mouth"]:
@@ -417,7 +468,11 @@ class Voice:
                 proc.start(name)
             else:
                 proc = Speech(self._speech(), self._model(self.folder / engine), self._log("voice"), "the voice")
-                proc.start(p.card, self.threads())
+                try:
+                    proc.start(p.card, self.threads())
+                except CompanionError as e:
+                    self._refused("voice", p, e)
+                    raise
                 print(f"[server] voice: {C.QWEN3_MODELS[engine]} speaks on {_where(p)}", flush=True)
             self.mouths[key] = (basis, p, proc)
             self.touch()
@@ -427,32 +482,53 @@ class Voice:
         """What was said in this sound (16 kHz, 16-bit, mono): {"text", "lang", "ms"}; no words: an empty text. lang: None when
         nothing tells it (a name, a number). live: said to an open microphone, not recorded to be written down. Then neither a hum nor
         a noise is a message, the « euh » are left out, and "open" says that the sentence stops in its middle, which they tell too."""
-        ear, t0 = self.ear(), time.perf_counter()
+        self.ear()                                           # started: the time of the rest is the ear's own
+        t0 = time.perf_counter()
         self.used = time.monotonic()
-        text = ear.hear(pcm, lang)["text"].strip()
+        text = self._written(pcm, lang)
         if not any(c.isalnum() for c in text) or live and HUMS.fullmatch(text):     # « ... », « Hum. »
             text = ""
-        elif live and len(text.split()) <= FEW_WORDS and len(text) <= FEW_LETTERS and not alike(text, ear.hear(SHIFT + pcm, lang)["text"]):
+        elif live and len(text.split()) <= FEW_WORDS and len(text) <= FEW_LETTERS and not alike(text, self._written(SHIFT + pcm, lang)):
             text = ""
         out = {"text": text, "lang": lang if lang != "auto" else guess_language(text)}
         if live:
             out.update(text=without_fillers(text), open=unfinished(text))
         return {**out, "ms": round((time.perf_counter() - t0) * 1000)}
 
+    def _written(self, pcm: bytes, lang: str) -> str:
+        """What the ear writes of a sound. An ear that stops on the way is replaced, and the other hears the same sound: no sentence
+        is lost."""
+        ear = self.ear()
+        try:
+            return ear.hear(pcm, lang)["text"].strip()
+        except CompanionError as e:
+            if not self._gone("ear", ear, e):
+                raise
+        return self.ear().hear(pcm, lang)["text"].strip()
+
     def say(self, text: str, lang: str, voice: str | None = None, lead: float = 0.0):
         """A sentence spoken: 24 kHz, 16-bit, mono, in pieces as they are made, without the silences the voice puts around it and
-        at the level of the others; lead: the seconds of silence before it."""
+        at the level of the others; lead: the seconds of silence before it. When its voice stops on the way, the one that replaces
+        it says the sentence from its start, unless this voice was asked for by its name."""
         from serve.voice_sound import Trim                   # numpy: not loaded by a server whose voice is off
         self.used = time.monotonic()
-        voice = voice or self._speaker(lang)
-        engine, _, name = voice.partition(":")
-        proc, trim = self.mouth(lang, voice), Trim(lead, C.gain(voice))
-        style = self.settings["voice_style"] if engine == "qwen3-1.7b" else None
-        said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "")
-        with contextlib.closing(said) as pieces:             # left halfway: the companion stops too
-            for pcm in pieces:
-                if out := trim.feed(pcm):
-                    yield out
+        for again in (False, True):
+            if voice is None:
+                self.mouth(lang)                             # started: from here on, it is known which one speaks
+            who = voice or self._speaker(lang)
+            engine, _, name = who.partition(":")
+            proc, trim = self._mouth(lang, who), Trim(lead, C.gain(who))
+            style = self.settings["voice_style"] if engine == "qwen3-1.7b" else None
+            said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "")
+            try:
+                with contextlib.closing(said) as pieces:     # left halfway: the companion stops too
+                    for pcm in pieces:
+                        if out := trim.feed(pcm):
+                            yield out
+                break
+            except CompanionError as e:
+                if not self._gone("mouth", proc, e) or again or voice is not None:
+                    raise
         if out := trim.end():
             yield out
 
@@ -595,6 +671,7 @@ def _why(p: Place, what: str) -> str:
     """A placement that gives nothing, in a sentence (the page has its own, from the code)."""
     size = f" ({(p.need_mib or 0) / 1024:.1f} GB needed, {(p.free_mib or 0) / 1024:.1f} free)" if p.free_mib is not None else ""
     return {"missing": f"{what}: its files are not here yet, download them in About > Voice",
+            "failed": "{0} stopped on card {card}: {why}".format(what, **p.extra.get("failed", {"card": p.card, "why": ""})),
             "no_room": f"{what}: not enough free memory on card {p.card}{size}",
             "no_card": f"{what}: this machine has no card {p.card}",
             "no_free_card": f"{what}: no card is free of the chat model, and this one needs a card",

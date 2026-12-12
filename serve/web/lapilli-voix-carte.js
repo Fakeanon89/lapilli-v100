@@ -293,6 +293,7 @@ const VoixCarte = (() => {
       no_card: () => tr("this card is not in the machine", "cette carte n'est pas dans la machine"),
       no_free_card: () => tr("no card is free of the model", "aucune carte n'est libre du modèle"),
       missing: () => tr("to download", "à télécharger"),
+      failed: () => tr("it stopped on its card", "elle s'est arrêtée sur sa carte"),
       no_ram: () => tr(`not enough memory in this machine${place}`, `pas assez de mémoire dans cette machine${place}`),
     }[p.reason]?.() ?? p.reason;
   }
@@ -302,17 +303,21 @@ const VoixCarte = (() => {
   function dessinerDetail() {
     const r = etat.settings, p = etat.places.ear, v = etat.places.voice[langues()[0]];
     const tourne = etat.running, vive = tourne.ear || tourne.listen || tourne.voices.length, n = etat.sessions;
-    const refusee = p.extra ? tr(`Card ${p.extra.card} has no room for it.`, `La carte ${p.extra.card} n'a pas la place pour elle.`) : "";
+    // its program stopped on a card: none is tried again before someone asks for it, with this button (its place set again, to the same)
+    const panne = (x) => (x ? tr(`It stopped on card ${x.card}: Monitor > Logs says why`, `Elle s'est arrêtée sur la carte ${x.card}\u00a0: Moniteur › Journal dit pourquoi`) : "");
+    const reessayer = (x, cle) => (x && !fixe(cle) ? `<button type="button" class="btn btn--doux btn--petit" data-reessayer="${cle}">${tr("Try the card again", "Réessayer la carte")}</button>` : "");
+    const refusee = !p.extra ? "" : p.extra.failed ? panne(p.extra.failed) : tr(`Card ${p.extra.card} has no room for it.`, `La carte ${p.extra.card} n'a pas la place pour elle.`);
     const nomVoix = (id) => (etat.voices.find((x) => x.id === id) || {name: id}).name, e = v.extra || {};
     const relais = e.instead_of ? tr(`${nomVoix(e.voice)} speaks for ${nomVoix(e.instead_of)}: ${raison({...e, reason: e.refused})}`,
       `${nomVoix(e.voice)} remplace ${nomVoix(e.instead_of)}\u00a0: ${raison({...e, reason: e.refused})}`) : "";
-    $v("ou").innerHTML = [
-      [tr("Ear in use", "Oreille en service"), [oreille(p.engine), ou(p)], [raison(p), refusee]],
-      [tr("Voice in use", "Voix en service"), [MODELES[v.engine][0](), ou(v)], [v.where && !surCarte(v.engine) ? "" : raison(v, true), relais]],
+    const lignes = [
+      [tr("Ear in use", "Oreille en service"), [oreille(p.engine), ou(p)], [p.extra && p.extra.failed ? "" : raison(p), refusee], reessayer(p.extra && p.extra.failed, "ear_place")],
+      [tr("Voice in use", "Voix en service"), [MODELES[v.engine][0](), ou(v)], [v.where && !surCarte(v.engine) ? "" : raison(v, true), relais, panne(e.failed)], reessayer(e.failed, "voice_place")],
       [tr("In memory", "En mémoire"), vive ? [tr("yes", "oui"), n ? trN(n, "1 conversation open", `${n} conversations open`, "1 conversation ouverte", `${n} conversations ouvertes`) : ""]
-        : [tr("no, a conversation loads them", "non, une conversation les charge")], []],
-    ].map(([k, x, notes]) => `<dt>${esc(k)}</dt><dd><span class="morceaux--propres">${morceaux(x)}</span>` +
-      `${notes.filter((y) => y).map((y) => `<span class="doux petit">${esc(phrase(y))}</span>`).join("")}</dd>`).join("");
+        : [tr("no, a conversation loads them", "non, une conversation les charge")], [], ""],
+    ].map(([k, x, notes, bouton]) => `<dt>${esc(k)}</dt><dd><span class="morceaux--propres">${morceaux(x)}</span>` +
+      `${notes.filter((y) => y).map((y) => `<span class="doux petit">${esc(phrase(y))}</span>`).join("")}${bouton}</dd>`).join("");
+    if ($v("ou")._lignes !== lignes) $v("ou").innerHTML = $v("ou")._lignes = lignes;      // a button under a finger is not replaced
     const choixOreille = $v("oreille"), aRefaire = JSON.stringify([etat.ears, etat.items]);
     if (choixOreille._cle !== aRefaire) {
       choixOreille._cle = aRefaire;
@@ -425,6 +430,7 @@ const VoixCarte = (() => {
     $v("oreille").onchange = () => changer({ear: $v("oreille").value});
     $v("lieu").onchange = () => changer({ear_place: $v("lieu").value});
     $v("lieu-voix").onchange = () => changer({voice_place: $v("lieu-voix").value});
+    $v("ou").onclick = (e) => { const b = e.target.closest("[data-reessayer]"); if (b) { b.disabled = true; changer({[b.dataset.reessayer]: etat.settings[b.dataset.reessayer]}); } };
     $v("ton").onchange = () => changer({voice_style: $v("ton").value.trim() || null});
     $v("style").onchange = () => { const t = $v("style").value.trim(); changer({style: t || null}); };
     $v("style-defaut").onclick = () => { $v("style").value = ""; changer({style: null}); };

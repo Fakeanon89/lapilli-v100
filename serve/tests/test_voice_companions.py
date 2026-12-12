@@ -179,7 +179,7 @@ class Speech(Case):
                     s.start(card, 5)
                 args, env = spawn.call_args[0][:2]
                 self.assertEqual(args[-6:], ["worker", s.model, "--device", device, "--threads", "5"])
-                self.assertEqual((env["CUDA_VISIBLE_DEVICES"], env["CUDA_DEVICE_ORDER"]), (seen, "PCI_BUS_ID"))
+                self.assertEqual((env["CUDA_VISIBLE_DEVICES"], env["CUDA_DEVICE_ORDER"], env["GGML_CUDA_MMQ_PREC"]), (seen, "PCI_BUS_ID", "q8"))
                 for name in ("GGML_CUDA_P2P", "PYTHONHOME", "HF_HOME"):
                     self.assertNotIn(name, env)
 
@@ -193,7 +193,7 @@ class Speech(Case):
     def test_it_cannot_start(self):
         with self.assertRaisesRegex(K.CompanionError, r"the ear stopped \(exit code 1\)"):
             self.speech(FAKE_SPEECH_DIES="1").start(0)
-        self.assertIn("failed to initialize", self.log())
+        self.assertIn("GGML_ASSERT", self.log())
         s = self.speech()
         os.unlink(s.model)
         with self.assertRaisesRegex(K.CompanionError, "the ear: cannot open .*model-Q8_0.gguf"):      # its own words

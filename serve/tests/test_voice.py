@@ -1,6 +1,7 @@
 """(Lapilli, v0.14) The voice's manager: its settings (the page's, kept; the command line's, which win), what it starts, where and
 when it stops it. The companions are processes: the stand-ins of fixtures/voice."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,8 +16,10 @@ import numpy as np
 from serve import ROOT
 from serve import voice as V
 from serve import voice_catalog as C
+from serve import voice_companions as K
 from serve.tests.voice_fakes import AROUND, HERE, NOISE, SMALL_EAR, OneRouter, Svc, a_voice, sound
 from serve.voice import Voice, VoiceConfig, VoiceError
+from serve.voice_companions import CompanionError
 from serve.voice_place import Card
 
 
@@ -241,6 +244,57 @@ class Running(Case):
         v._said_by["fr"] = (basis, when - 21, voice)
         b"".join(v.say("un", "fr"))
         self.assertIn("card:1", [x["where"] for x in v.running()["voices"]])
+
+    def test_a_card_that_refuses_them(self):
+        for falls in ("at once", "at work"):                                 # as it loads, or at its first sentence
+            with self.subTest(falls=falls), mock.patch.dict(os.environ, {"FAKE_SPEECH_DIES_ON_A_CARD": falls}):
+                v = self.voice(0)
+                v.change({"on": True, "language": "fr", "voice": {"fr": "qwen3:ryan"}})
+                v.warm("fr")                                                 # the conversation starts all the same
+                self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")      # and the sentence is not lost
+                self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("cohere-nano", "cpu"))
+                self.assertGreater(len(b"".join(v.say("un", "fr"))), 4000)
+                self.assertEqual([(k, m[1].where) for k, m in v.mouths.items()], [(("fr", "pocket:estelle"), "cpu")])
+                p = v.state()["places"]
+                for what, x in (("the ear", p["ear"]["extra"]["failed"]), ("the voice", p["voice"]["fr"]["extra"]["failed"])):
+                    self.assertEqual(x["card"], 1)
+                    self.assertRegex(x["why"], f"^{what} stopped .exit code 1.: mmq.cu:126: GGML_ASSERT.* failed; its log: ")      # its last words
+                with mock.patch.object(K.Speech, "start", side_effect=AssertionError("tried again")):
+                    v.hear(sound(1.0, 900), "fr")                            # not at every sentence
+                    b"".join(v.say("un", "fr"))
+                with self.assertRaisesRegex(VoiceError, "^the voice stopped on card 1: the voice stopped"):
+                    b"".join(v.say("un", "fr", "qwen3:ryan"))                # the one a request names: it is told why not
+                os.environ.pop("FAKE_SPEECH_DIES_ON_A_CARD")
+                v.change({"ear_place": "auto", "voice_place": "auto"})       # set again, to the same: tried again
+                v.hear(sound(1.0, 900), "fr")
+                b"".join(v.say("un", "fr"))
+                self.assertEqual((v.ear_now[1].where, v.mouths["*", "qwen3"][1].where), ("card:1", "card:1"))
+                self.assertNotIn("extra", v.state()["places"]["ear"])
+
+    def test_a_card_set_by_hand_that_refuses_it(self):
+        v = self.voice(0)
+        v.change({"on": True, "language": "fr", "ear_place": "card:1"})
+        with mock.patch.dict(os.environ, {"FAKE_SPEECH_DIES_ON_A_CARD": "at once"}):
+            self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")
+        self.assertEqual((v.ear_now[1].where, v.settings["ear_place"]), ("cpu", "card:1"))
+
+    def test_a_program_that_stops_on_the_way(self):
+        v = self.voice(0)
+        v.change({"on": True, "language": "fr"})
+        v.warm("fr")
+        ear, mouth = v.ear_now[2], v.mouths["fr", "pocket:estelle"][2]
+        ear.proc.kill()                                                      # on the processor too: started again, once
+        mouth.proc.kill()
+        self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")
+        self.assertGreater(len(b"".join(v.say("un", "fr"))), 4000)
+        self.assertIsNot(v.ear_now[2], ear)
+        # switched off while a sentence is said or heard: nothing starts again behind it
+        said = v.say("slowly un deux trois", "fr")
+        next(said)
+        v.change({"on": False})
+        with self.assertRaises(CompanionError):
+            b"".join(said)
+        self.assertEqual(v.running(), {"listen": False, "ear": None, "voices": []})
 
     def test_a_voice_told_how_to_speak(self):
         v = self.voice(0)

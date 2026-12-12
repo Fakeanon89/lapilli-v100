@@ -73,7 +73,17 @@ class Process:
                 raise CompanionError(f"{self.name} could not start: {e.strerror or e} ({args[0]})") from None
 
     def _died(self) -> CompanionError:
-        return CompanionError(f"{self.name} stopped (exit code {self.proc.poll() if self.proc else None}); its log: {self.log}")
+        """It is gone: its exit code and its last words."""
+        code, words = None, ""
+        if self.proc:
+            with contextlib.suppress(subprocess.TimeoutExpired):     # its pipes close a moment before it ends
+                code = self.proc.wait(timeout=2)
+        with contextlib.suppress(OSError):
+            with open(self.log, "rb") as f:
+                f.seek(max(0, self.log.stat().st_size - 4096))
+                lines = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()]
+            words = "" if not lines or lines[-1].startswith("--- ") else f": {lines[-1][-300:]}"
+        return CompanionError(f"{self.name} stopped (exit code {code}){words}; its log: {self.log}")
 
     def stop(self) -> None:
         """End this exact process."""
@@ -198,7 +208,9 @@ class Speech(Process):
 
     def start(self, card: int | None = None, threads: int = 4, timeout: float = 120.0) -> None:
         """card: the only one it sees; None: the processor, and no card is even looked at."""
-        env = clean_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES="-1" if card is None else str(card))
+        # the ears ask for activations that are not made 8-bit, which ggml's CUDA products do not know: its own switch makes them 8-bit, a
+        # block at a time with its scale, as the processor's products do (without it, speech.cpp 0.17.0 stops on a V100: mmq.cu, GGML_ASSERT(prec))
+        env = clean_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES="-1" if card is None else str(card), GGML_CUDA_MMQ_PREC="q8")
         env.pop("GGML_CUDA_P2P", None)                       # no peer access between the cards
         self._spawn([*self.program, "worker", self.model, "--device", "cpu" if card is None else "gpu", "--threads", str(threads)], env,
                     pipes=True)
