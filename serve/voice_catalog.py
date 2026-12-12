@@ -51,6 +51,9 @@ VOICES = {
 # Qwen3-TTS's speakers: the language of each, as its card says
 QWEN3 = {"aiden": "en", "dylan": "zh", "eric": "zh", "ono_anna": "ja", "ryan": "en", "serena": "zh", "sohee": "ko", "uncle_fu": "zh", "vivian": "zh"}
 QWEN3_MODELS = {"qwen3": "Qwen3-TTS 0.6B", "qwen3-1.7b": "Qwen3-TTS 1.7B"}     # the second follows an instruction on how to speak
+# how each draws its sounds, when not as its authors set it (0.9). On a V100, 288 sentences in French by the nine voices: the 0.6B loses none of them
+# at 0.9 and three at 0.7; the 1.7B nine, up to sixteen seconds of gibberish, and five at 0.7
+QWEN3_DRAWS = {"qwen3-1.7b": {"temperature": 0.7, "code_predictor_temperature": 0.7}}
 QWEN3_FIRST = {"fr": "serena", "en": "aiden"}        # the first one heard: no word wrong in eight sentences, as the large ear writes them
 QWEN3_LANGUAGES = ("de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh")
 

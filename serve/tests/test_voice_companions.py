@@ -159,6 +159,16 @@ class Speech(Case):
             list(s.say("un", "estelle", "fr"))
         self.assertAlmostEqual(len(b"".join(s.say("for ever", "ryan", "fr"))) / 48000, 3 + 8 / 4, delta=0.09)      # it would not stop by itself
 
+    def test_each_time_anew(self):
+        s = self.started(self.speech("qwen3"), None)
+        with mock.patch.object(s, "_ask", return_value=iter(())) as ask:
+            for draws in (None, {"temperature": 0.7}):
+                list(s.say("un", "ryan", "fr", draws=draws))
+        (_, one), (_, other) = (c.args for c in ask.call_args_list)
+        self.assertNotEqual(one["seed"], other["seed"])                                     # the same again would be lost again
+        self.assertNotIn("temperature", one)
+        self.assertEqual(other["temperature"], 0.7)
+
     def test_a_listener_who_leaves_stops_it(self):
         s = self.started(self.speech("qwen3"), None)
         g = s.say("slowly " * 40, "ryan", "fr")

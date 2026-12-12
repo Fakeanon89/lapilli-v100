@@ -339,6 +339,26 @@ class Running(Case):
             b"".join(said)
         self.assertEqual(v.running(), {"listen": False, "ear": None, "voices": []})
 
+    def test_what_a_voice_has_said(self):
+        v = self.voice(0)
+        pcm = np.zeros(24000, "<i2").tobytes()
+        for heard, like in (("Il est 14h30.", 1.0), ("il est quatorze heures trente", 1.0), ("Il est cataracte.", 0.6), ("", 0.0)):
+            with mock.patch.object(v, "_written", return_value=heard) as written:
+                self.assertAlmostEqual(v.said_like(pcm, "Il est quatorze heures trente.", "fr"), like, delta=0.1)
+            self.assertEqual((len(written.call_args.args[0]), written.call_args.args[1]), (32000, "fr"))      # at the ear's own rate
+        with mock.patch.object(v, "_written", side_effect=CompanionError("gone")):
+            self.assertEqual(v.said_like(pcm, "Il est quatorze heures trente.", "fr"), 1.0)                   # nobody to tell: it is kept
+
+    def test_which_voices_may_lose_a_sentence(self):
+        v = self.voice(0)                                                    # card 1 is free
+        self.assertFalse(v.strays("fr"))
+        v.change({"voice": {"fr": "qwen3-1.7b:serena"}})
+        self.assertTrue(v.strays("fr"))
+        with mock.patch.object(K.Speech, "say", side_effect=lambda *a: (b"\1\0" * 4800 for _ in range(2))) as say:
+            b"".join(v.say("un", "fr"))
+            b"".join(v.say("un", "fr", "qwen3:serena"))
+        self.assertEqual([c.args[4] for c in say.call_args_list], [C.QWEN3_DRAWS["qwen3-1.7b"], None])
+
     def test_a_voice_told_how_to_speak(self):
         v = self.voice(0)
         v.change({"voice_style": "doucement", "voice": {"fr": "qwen3-1.7b:serena"}})

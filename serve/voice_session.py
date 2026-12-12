@@ -32,6 +32,7 @@ To the client:
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import queue
 import struct
@@ -49,6 +50,9 @@ SILENT_S = 45.0                              # a client that says nothing for th
 BEAT_S = 15.0                                # between two pings
 KEPT_S = 70                                  # seconds of sound kept: the longest turn and what precedes it
 AHEAD_S = 12.0                               # how far the voice goes ahead of what was heard: an interruption wastes no more
+SAID_RIGHT, SAID_WELL = 0.9, 0.6             # a sentence that the ear writes less alike than this is said again; the second time, this is enough: a
+SAID_TIMES = 3                               # name, the ear spells its own way. On 1,152 sentences of Qwen3-TTS the 17 lost ones are all caught,
+                                             # and 11 others, most of them with a word too many
 TEXT_MAX = 1 << 16                           # characters of one "say"
 PAUSE_S = Timing.pause                       # the silence a pause is said after
 SOUNDS_OVER = 0.5                            # Smart Turn's probability from which a voice sounds finished
@@ -407,6 +411,34 @@ class Session:
                              or self.sent.get(ident, 0.0) - self.played.get(ident, 0.0) < AHEAD_S)
             return not self.over.is_set() and ident > self.hushed
 
+    def _time_for(self, ident: int, said: str) -> bool:
+        """Whether what is sent of this answer and not heard yet lasts longer than making a sentence whole and hearing it: a V100 speaks four
+        or five times faster than one listens."""
+        with self.cv:
+            return self.sent.get(ident, 0.0) - self.played.get(ident, 0.0) > 0.5 + len(said) / 40
+
+    def _at_once(self, ident: int, said: str, tongue: str, lead: float):
+        return self.voice.say(said, tongue, lead=lead)
+
+    def _checked(self, ident: int, said: str, tongue: str, lead: float):
+        """A sentence of a voice that may lose it, whole, once the ear has written its words: said again when it has not, while there is time,
+        and the closest is kept. The sentences before it are still being heard: nobody waits."""
+        best, kept = -1.0, []
+        for k in range(SAID_TIMES):
+            pieces = []
+            with contextlib.closing(self.voice.say(said, tongue, lead=lead)) as sound:
+                for pcm in sound:
+                    if not self._room(ident):
+                        return
+                    pieces.append(pcm)
+            like = self.voice.said_like(b"".join(pieces), said, tongue)
+            if like > best:
+                best, kept = like, pieces
+            if best >= (SAID_WELL if k else SAID_RIGHT) or k == SAID_TIMES - 1 or not self._time_for(ident, said):
+                break
+            print(f"[server] voice: a sentence came out wrong ({like:.2f} like its words): said again", flush=True)
+        yield from kept
+
     def _speak(self) -> None:
         before: tuple = (0, "")                              # the answer and the words of the last sentence said
         while True:
@@ -426,7 +458,7 @@ class Session:
                 self.tell("saying", id=ident, k=k, text=shown)
                 lead = pause_after(before[1]) if before[0] == ident else 0.0
                 before = (ident, said)
-                sound = self.voice.say(said, tongue, lead=lead)
+                sound = (self._checked if self._time_for(ident, said) and self.voice.strays(tongue) else self._at_once)(ident, said, tongue, lead)
                 try:
                     for pcm in sound:
                         if not self._room(ident):

@@ -47,7 +47,8 @@ last one.
 
 ### On which card, or on the processor
 
-By default, never on a card the chat model uses: a voice working there would take up to a third of its speed. On a machine with two V100s
+By default, never on a card the chat model uses: an ear or a voice working there without a pause takes a third of its speed, the two half of
+it. On the other card, or on the processor, they take nothing (measured with Qwen3.6-35B-A3B). On a machine with two V100s
 and a model on one of them, the large ear goes to the other; with a model on both, or a single card, everything runs on the processor.
 When the chat model loads on a card an ear or a voice sits on, they leave it first, and go on elsewhere: one of Qwen3-TTS's voices, which
 needs a card, then gives its place to Pocket TTS's until a card is free again.
@@ -84,8 +85,9 @@ forbids a commercial use, and the card says so. Pocket TTS also has a larger mod
 **Qwen3 1.7B** follows an instruction on how to speak (*Calmly, with warmth*).
 
 On a V100, Qwen3-TTS speaks five times faster than one listens (four times for the 1.7B), its first sound comes in 0.05 to 0.2 s, and it takes
-1.6 GB of the card (2.6 GB). It draws its sounds at random, and a sentence in a hundred or so comes out garbled. Pocket TTS does not: on the
-processor it speaks seven times faster than one listens, its first sound in 0.05 s.
+1.6 GB of the card (2.6 GB). It draws its sounds at random, and may lose a sentence: none of 288 for the 0.6B, five for the 1.7B. So, from the
+second sentence of an answer on, the ear reads each one before you hear it, and one that came out wrong is said again, while the one before it
+plays. Pocket TTS draws nothing: on the processor it speaks seven times faster than one listens, its first sound in 0.05 s.
 
 Numbers, times, dates, units and amounts are said in words, in French and in English. Code, tables and links are shown and not read.
 

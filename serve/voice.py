@@ -24,10 +24,10 @@ from pathlib import Path
 from serve import voice_catalog as C
 from serve.page_conversations import _write
 from serve.util import vram
-from serve.voice_companions import RATE_IN, CompanionError, Detectors, PocketServer, Speech
+from serve.voice_companions import RATE_IN, RATE_OUT, CompanionError, Detectors, PocketServer, Speech
 from serve.voice_install import VoiceInstaller
 from serve.voice_place import ENGINES, Card, Place, place, place_ear
-from serve.voice_text import guess_language, unfinished, without_fillers
+from serve.voice_text import guess_language, spoken, unfinished, without_fillers
 
 IDLE_S = 600.0                               # the companions stop after this long without a conversation
 SESSIONS_MAX = 4                             # conversations at once: each microphone, the ear and the voice are shared
@@ -561,7 +561,7 @@ class Voice:
             engine, _, name = who.partition(":")
             proc, trim = self._mouth(lang, who), Trim(lead, C.gain(who))
             style = self.settings["voice_style"] if engine == "qwen3-1.7b" else None
-            said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "")
+            said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "", C.QWEN3_DRAWS.get(engine))
             try:
                 with contextlib.closing(said) as pieces:     # left halfway: the companion stops too
                     for pcm in pieces:
@@ -573,6 +573,24 @@ class Voice:
                     raise
         if out := trim.end():
             yield out
+
+    def strays(self, lang: str) -> bool:
+        """Whether the voice that speaks this language now may lose its sentence: Qwen3-TTS draws its sounds at random, and one in a hundred
+        or so comes out as other words, or as none."""
+        return self._speaker(lang).partition(":")[0] not in C.ENGINES
+
+    def said_like(self, pcm: bytes, text: str, lang: str) -> float:
+        """How alike what a voice has made of this text (24 kHz) is to it, by the words that the ear writes: 1.0 the same ones, and when no
+        ear can tell."""
+        import numpy as np
+
+        from serve.voice_api import resampled
+        x = resampled(np.frombuffer(pcm, dtype="<i2").astype(np.float32), RATE_OUT)
+        try:
+            heard = self._written(np.clip(x, -32767, 32767).astype("<i2").tobytes(), lang)
+        except (VoiceError, CompanionError, OSError):
+            return 1.0
+        return alike(spoken(heard, lang), text)              # « 14h30 » written is « quatorze heures trente » said
 
     def sample(self, voice: str, lang: str) -> bytes:
         """A voice presenting itself, as a WAV (the page's ▶)."""

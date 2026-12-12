@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
+
 from serve import voice_session
 from serve.frontend import ChatTemplate
 from serve.handler import serve
@@ -281,6 +283,80 @@ class Speaking(Case):
                     c.next()
                 c.tell("played", id=1, s=s)
             self.assertAlmostEqual(c.until("spoken")["s"], 40 * 0.08 + AROUND, places=2)
+
+    def straying(self, *likes, pieces=4, wait=0.0):
+        """A voice that may lose its sentence: each time it says one, a little louder; what the ear thinks of them, one after the other."""
+        calls, likes = [], list(likes)
+
+        def say(text, lang, voice=None, lead=0.0):
+            calls.append(text)
+            try:
+                for _ in range(pieces):
+                    time.sleep(wait)
+                    yield np.full(2400, 1000 * calls.count(text), dtype="<i2").tobytes()     # a tenth of a second
+            except GeneratorExit:
+                calls.append("stopped")
+                raise
+        for name, what in (("say", say), ("strays", lambda lang: True), ("said_like", lambda pcm, text, lang: likes.pop(0))):
+            p = mock.patch.object(self.voice, name, what)
+            p.start()
+            self.addCleanup(p.stop)
+        return calls, likes
+
+    def levels(self, c, ident):
+        """What was heard of an answer: the level of each tenth of a second."""
+        return [int(x) // 1000 for m in c.got if isinstance(m, tuple) and m[0] == ident for x in np.frombuffer(m[2], "<i2")[::2400]]
+
+    def test_a_lost_sentence_is_said_again(self):
+        calls, likes = self.straying(0.3, 0.97, pieces=20)
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+        c.tell("said", id=1)
+        self.assertEqual(c.until("spoken")["s"], 4.0)
+        # the first at once, as it was made; the second whole, once the ear had written it: its second time
+        self.assertEqual(calls, ["Une première phrase.", "Une deuxième.", "Une deuxième."])
+        self.assertEqual(self.levels(c, 1), [1] * 20 + [2] * 20)
+        self.assertEqual(likes, [])
+
+    def test_the_closest_is_kept(self):
+        calls, _ = self.straying(0.5, 0.2, 0.4, pieces=20)
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+        c.tell("said", id=1)
+        c.until("spoken")
+        self.assertEqual((calls.count("Une deuxième."), self.levels(c, 1)), (3, [1] * 40))
+
+    def test_a_name_is_not_said_three_times(self):
+        calls, _ = self.straying(0.7, 0.68, pieces=20)                       # the ear spells it its own way, both times
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+        c.tell("said", id=1)
+        c.until("spoken")
+        self.assertEqual((calls.count("Une deuxième."), self.levels(c, 1)), (2, [1] * 40))
+
+    def test_no_time_to_check(self):
+        calls, _ = self.straying(pieces=3)                                   # 0.3 s of it ahead: the second goes at once, the ear is not asked
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+        c.tell("said", id=1)
+        self.assertEqual(c.until("spoken")["s"], 0.6)
+        self.assertEqual(calls, ["Une première phrase.", "Une deuxième."])
+
+    def test_interrupted_while_it_is_checked(self):
+        calls, _ = self.straying(0.95, pieces=30, wait=0.02)
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+        c.tell("said", id=1)
+        for _ in range(400):
+            if "Une deuxième." in calls:
+                break
+            time.sleep(0.01)
+        c.tell("hush")
+        c.tell("say", id=2, text="Autre chose. ")
+        c.tell("said", id=2)
+        self.assertEqual(c.until("spoken")["id"], 2)
+        self.assertEqual(calls, ["Une première phrase.", "Une deuxième.", "stopped", "Autre chose."])
+        self.assertEqual(len(self.levels(c, 1)), 30)                         # nothing of the second was sent
 
     def test_an_answer_with_nothing_to_say(self):
         c = self.client()

@@ -2,7 +2,7 @@
 measured, every time.
 
 Measured on two V100s (2026-12-11/12, the Qwen3.6-35B-A3B on card 0 with its drafts, a voice working without a pause beside
-it): a voice on the chat model's own card costs the model a lot (Qwen3-TTS 0.6B -37%, an ear -14%), on the other card or on
+it): a voice on the chat model's own card costs the model a lot (Qwen3-TTS 0.6B -34%, an ear -37%, both at once half), on the other card or on
 the processor nothing measurable. Hence the one rule that matters: by default, NEVER on a card the chat model holds.
 
 place() and place_ear() take what was measured (each card's free memory, the cards this server's engines hold), what is
@@ -26,16 +26,16 @@ class Engine:
     card_mib: int | None                            # None: never on a card (its program is processor-only)
     ram_mib: int                                    # the machine's memory it holds
     cpu: bool                                       # runs well enough on the processor
-    chat_cost: float | None = None                  # on the chat model's card, the part of its speed it takes (0.14 = -14%)
+    chat_cost: float | None = None                  # on the chat model's card, the part of its speed it takes (0.37 = -37%)
 
 
 ENGINES = {e.name: e for e in (
-    Engine("cohere-nano", 1000, 750, True, 0.14),   # on the processor: 0.15 s for 3 s of speech, 0.4 s for 11
-    Engine("cohere", 2900, 2600, True, 0.14),       # on the processor: 0.5 s for 3 s; on a V100: 0.07 s
+    Engine("cohere-nano", 1000, 750, True, 0.37),   # on the processor: 0.15 s for 3 s of speech, 0.4 s for 11
+    Engine("cohere", 2900, 2600, True, 0.37),       # on the processor: 0.5 s for 3 s; on a V100: 0.07 s
     Engine("pocket", None, 650, True),              # 8x real time, its first sound in 0.05 s
     Engine("pocket-24l", None, 1300, True),         # 2.6x real time
-    Engine("qwen3", 1800, 1500, False, 0.37),       # a V100: 5x real time (the 1.7B: 4x); on the processor: 1.2x with ten threads, a chat beside it and it stops and starts
-    Engine("qwen3-1.7b", 2900, 2600, False, 0.37),
+    Engine("qwen3", 1800, 1500, False, 0.34),       # a V100: 5x real time (the 1.7B: 4x); on the processor: 1.2x with ten threads, a chat beside it and it stops and starts
+    Engine("qwen3-1.7b", 2900, 2600, False, 0.34),
 )}
 
 

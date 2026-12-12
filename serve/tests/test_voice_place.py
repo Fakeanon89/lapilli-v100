@@ -52,7 +52,7 @@ class Installed(unittest.TestCase):
 class Forced(unittest.TestCase):
     def test_the_chat_models_card_says_its_cost(self):
         p = vp.place_ear(ONE_CARD_MODEL, "card:0")
-        self.assertEqual((p.engine, p.where, p.reason, p.chat_cost), (LARGE, "card:0", "forced_chat_card", 0.14))
+        self.assertEqual((p.engine, p.where, p.reason, p.chat_cost), (LARGE, "card:0", "forced_chat_card", 0.37))
 
     def test_a_free_card_has_no_cost(self):
         p = vp.place(LARGE, ONE_CARD_MODEL, "card:1")
