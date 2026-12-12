@@ -52,6 +52,7 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
+    "/v1/audio/transcriptions", "/v1/audio/speech",
 })
 # OpenAI families this server has no route of at all: any path in one - the family or anything under it - is refused
 # as not implemented (501), the same way, rather than as an unknown URL. A family it partly serves is not here
@@ -319,7 +320,7 @@ def make_handler(target: Service | Router):
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type():
+            if not self._is_json_content_type() and request_path(self.path) != "/v1/audio/transcriptions":     # a form, with a file
                 self._json(415, {"error": {"message": "send application/json"}})
                 return True
             return False
@@ -704,6 +705,8 @@ def make_handler(target: Service | Router):
                 return
             try:
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
+                if path.startswith("/v1/audio/"):
+                    return self._audio(path)                 # (Lapilli, v0.14) the voice, by OpenAI's routes (serve/voice_api.py)
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
@@ -833,16 +836,22 @@ def make_handler(target: Service | Router):
                     v = getattr(router, "voice", None)
                     if v is None:
                         self._json(404, {"error": {"message": "this server has no voice (--voice-dir)"}})
-                    elif path == "/api/voice":
-                        self._json(200, v.change(req))
-                    elif path == "/api/voice/sample":
-                        self._bytes(v.sample(str(req.get("voice") or ""), str(req.get("lang") or "")), "audio/wav")
-                    elif path == "/api/voice/install":
-                        self._json(202, v.install(req.get("items"), req.get("accept")))
-                    elif path == "/api/voice/install/cancel":
-                        self._json(200, v.install_cancel() or {})
+                        return
+                    from serve.voice_companions import CompanionError
+                    try:
+                        if path == "/api/voice/sample":
+                            out = v.sample(str(req.get("voice") or ""), str(req.get("lang") or ""))
+                        else:
+                            out = (v.change(req) if path == "/api/voice" else v.install(req.get("items"), req.get("accept"))
+                                   if path == "/api/voice/install" else v.install_cancel() or {} if path == "/api/voice/install/cancel"
+                                   else v.remove(str(req.get("item") or "")))
+                    except (CompanionError, OSError) as e:   # a program that does not start, a disk that does not write
+                        self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                        return
+                    if isinstance(out, bytes):
+                        self._bytes(out, "audio/wav")
                     else:
-                        self._json(200, v.remove(str(req.get("item") or "")))
+                        self._json(202 if path == "/api/voice/install" else 200, out)
                     return
                 if path in ("/api/images/install", "/api/images/install/cancel"):
                     # (Lapilli, V100) the Images tab's "Install": a model's files from the catalog (serve/images_catalog.py),
@@ -1171,6 +1180,46 @@ def make_handler(target: Service | Router):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+
+        def _audio(self, path: str) -> None:
+            """(Lapilli, v0.14) POST /v1/audio/transcriptions and /v1/audio/speech, with the Voice card's ear and voices."""
+            v = getattr(router, "voice", None)
+            served = path in ("/v1/audio/transcriptions", "/v1/audio/speech")
+            if not served or v is None or not v.on:          # as a family this server does not serve (501), with what turns it on
+                self._body()
+                why = "answers while the voice mode is on (the page: About > Voice, or --voice on)" if served else "is not implemented"
+                return self._json(501, {"error": {"type": "unsupported", "param": None, "code": "unsupported_endpoint", "message": f"{path} {why}"}})
+            from serve.voice_api import ffmpeg_of, read_form, speech, transcribe
+            from serve.voice_companions import CompanionError
+            body = self._body()
+            try:
+                if path == "/v1/audio/transcriptions":
+                    kind, out = transcribe(v, read_form(body, self.headers.get("Content-Type") or ""), ffmpeg_of(router))
+                    return self._json(200, out) if kind == "json" else self._bytes(out.encode(), "text/plain; charset=utf-8")
+                req = json.loads(body or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("send a JSON object")
+                kind, out = speech(v, req, ffmpeg_of(router))
+            except (CompanionError, OSError) as e:
+                return self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+            except ValueError as e:
+                code = getattr(e, "code", "") or None
+                return self._json(503 if code in ("missing", "no_ram", "listen") else 400, {"error": {
+                    "type": "invalid_request_error", "param": code, "code": code, "message": str(e)}})
+            if isinstance(out, bytes):
+                return self._bytes(out, kind)
+            self.send_response(200)                          # raw samples, sent as they are made: the connection's end is theirs
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for piece in out:
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+            except (CompanionError, ValueError) as e:        # what was said is said: the rest is missing, and the log says why
+                print(f"[server] error: /v1/audio/speech: {e}", flush=True)
+            finally:
+                out.close()                                  # a client that left: the voice stops too
 
         def _voice_session(self) -> None:
             """(Lapilli, v0.14) GET /api/voice/ws. A WebSocket crosses origins without asking, so another site's page is refused

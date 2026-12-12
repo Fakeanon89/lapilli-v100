@@ -489,3 +489,16 @@ def unfinished(text: str) -> bool:
     nothing to that."""
     said = text.strip().rstrip("\"'»”) ")
     return bool(said) and (said.endswith(("...", "…")) or said[-1] not in ".?!。？！")
+
+
+# ---------------------------------------------------------------------------------------------------- what language a text is in
+_COMMON = {"fr": frozenset("le la les un une des du de et est en que qui ne pas pour dans sur au aux avec ce cette il elle je tu nous vous ils mais ou où plus".split()),
+           "en": frozenset("the a an of and is are in to that it for on with as this you he she we they but or not be was were have has i".split())}
+
+
+def guess_language(text: str) -> str:
+    """The language of a text whose reader must be chosen: the one whose most common words it holds most of, French when neither
+    does (a name, a number: both read it)."""
+    words = re.findall(r"[^\W\d_]+", text.lower().replace("’", "'"))
+    count = {lang: sum(w in common for w in words) for lang, common in _COMMON.items()}
+    return max(count, key=lambda lang: count[lang])

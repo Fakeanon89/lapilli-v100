@@ -43,7 +43,7 @@ class Turns:
                                                    settle() says what silence ends the turn here
       {"e": "resume"}                              they went on
       {"e": "end", "from", "to", "why", "p"}       the turn is over: "over" (as settled), "patience", "longest" or "commit"
-      {"e": "drop"}                                it was not speech after all
+      {"e": "drop"}                                it was not speech after all ("why": "commit" when a commit found no turn)
     Positions are in samples since the microphone opened, so that whoever keeps the sound can cut it."""
 
     def __init__(self, complete, timing: Timing | None = None):
@@ -123,7 +123,7 @@ class Turns:
     def commit(self) -> list[dict]:
         """The person says they are done (push to talk): end the turn now, or say that there was none."""
         if self.state == "idle":
-            return [{"e": "drop"}]
+            return [{"e": "drop", "why": "commit"}]
         return self._end("commit")
 
     def _end(self, why: str) -> list[dict]:

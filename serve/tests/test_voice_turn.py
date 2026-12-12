@@ -149,7 +149,7 @@ class PushToTalk(unittest.TestCase):
         m.play((1.0, 0.9))
         (end,) = m.turns.commit()
         self.assertEqual((end["e"], end["why"], end["p"]), ("end", "commit", None))
-        self.assertEqual(m.turns.commit(), [{"e": "drop"}])                   # nothing was being said
+        self.assertEqual(m.turns.commit(), [{"e": "drop", "why": "commit"}])  # nothing was being said
 
     def test_a_held_button_never_ends_by_itself(self):
         m = Mic(longest=20.0)
