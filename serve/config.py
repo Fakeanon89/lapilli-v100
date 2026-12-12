@@ -755,6 +755,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="what listens: auto, cohere-nano (made for the processor) or cohere (finer, made for a card)")
     ap.add_argument("--voice-ear-place", default=None, metavar="auto|cpu|N",
                     help="where it listens: auto (a card the chat model does not use, else the processor), cpu, or a card's number")
+    ap.add_argument("--voice-who", choices=("near", "known", "all"), default=None,
+                    help="who it listens to: near (the voice that starts the conversation, the default), known (the voices recorded from the "
+                         "page), or all (everyone in the room)")
     ap.add_argument("--voice-hands-free", action=argparse.BooleanOptionalAction, default=None,
                     help="hear the end of a sentence (the default), or hold a button down while speaking")
     ap.add_argument("--voice-patience", type=float, default=None, metavar="SECONDS",

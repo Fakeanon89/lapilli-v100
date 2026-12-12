@@ -137,6 +137,15 @@ class Turns:
         if self.state != "idle":
             self._idle(max(self.floor, self.pos - int(0.15 * RATE)))
 
+    def nobody(self) -> None:
+        """The turn under way is not the person's: it is over, and what comes next may be theirs."""
+        self._idle(self.pos)
+
+    def again(self, pos: int, kept: np.ndarray) -> None:
+        """The sound is heard again from this position, where no turn has begun; kept: the one before it."""
+        self.pos, self.kept = pos, kept[-(WINDOW + RATE):]
+        self._idle(pos)
+
     def commit(self) -> list[dict]:
         """The person says they are done (push to talk): end the turn now, or say that there was none."""
         if self.state == "idle":

@@ -1,36 +1,46 @@
 """(Lapilli, v0.14, the voice) The companion that listens, on the processor: a process of its own, so that what it loads (ONNX
 Runtime, the models) never enters the server, and a failure here never takes the chat down.
 
-    python -m serve.voice_listen --packages DIR --vad FILE --turn FILE [--threads N]
+    python -m serve.voice_listen --packages DIR --vad FILE --turn FILE [--isolate DIR --print FILE] [--threads N]
 
 The ear is another process (serve/voice_companions.py, Speech): it can be changed, or work for half a second, without a microphone
 noticing. This one talks through its own pipes only, nothing is opened on the network. Each message, both ways, is a length (4 bytes),
 a kind (1 byte), an id (4 bytes), then the payload. From the server:
-    OPEN     id of a microphone; JSON: {"hold": true} for push to talk, and Timing's names to change
+    VOICE    a voice recorded on this machine, for the microphone of this id, not open yet: 16 kHz, 16-bit, mono
+    OPEN     id of a microphone; JSON: {"hold": true} for push to talk, "who": "near" or "known" for the filter, and the names of
+             voice_turn.Timing and voice_hearing.Who to change
     SOUND    its sound: 16 kHz, 16-bit, mono, pieces of any size
     PLAYING  one byte: 1 while the voice speaks, 0 when it is silent (it takes more to interrupt it)
     COMMIT   the person says their turn is over (push to talk)
     CLOSE    the microphone is gone
     SETTLE   the position of a pause (8 bytes) and the seconds of silence that end the turn there (a 4-byte float)
     FORGET   the turn that has just begun was the voice's own echo
+    HEARD    two positions (8 bytes each): words were said there, a message
+    LISTEN   the last turn refused is the one to listen to
 To the server:
     READY    JSON: what was loaded and how long it took
-    EVENT    id of the microphone; JSON: an event of serve.voice_turn.Turns
-The end of its input is its end."""
+    EVENT    id of the microphone; JSON: an event of serve.voice_hearing.Hearing
+    ALONE    id of the microphone; a position (8 bytes), then the sound of the voice listened to from there on, without the others
+Each microphone has its own thread: the filter takes a third of one's time. The end of the input is the companion's end."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import queue
 import struct
 import sys
+import threading
 import time
+import traceback
 
 HEAD = struct.Struct("<IBI")
-SETTLED = struct.Struct("<Qf")
-OPEN, SOUND, PLAYING, COMMIT, CLOSE, SETTLE, FORGET = 1, 2, 3, 4, 5, 6, 7
-READY, EVENT = 10, 11
+SETTLED, BETWEEN, AT = struct.Struct("<Qf"), struct.Struct("<QQ"), struct.Struct("<Q")
+OPEN, SOUND, PLAYING, COMMIT, CLOSE, SETTLE, FORGET, VOICE, HEARD, LISTEN = range(1, 11)
+READY, EVENT, ALONE = 20, 21, 22
 PAYLOAD_MAX = 1 << 24
+BEHIND_S, TOO_SLOW = 1.0, 0.9                # this many seconds of sound wait for the filter, and it takes this part of a second to hear one:
+                                             # this processor cannot keep up with it
 
 
 def read_message(f):
@@ -82,47 +92,99 @@ def session(ort, path: str, threads: int):
     return ort.InferenceSession(path, options(ort, threads), providers=["CPUExecutionProvider"])
 
 
-class Microphones:
-    """The open microphones: each its VAD stream, its turns, and the samples that do not fill a frame yet."""
+class Microphone:
+    """One open microphone: its messages, in their order, in a thread of its own; the pieces of sound that wait are heard at once."""
 
-    def __init__(self, vad_session, complete, np, say):
-        self.vad_session, self.complete, self.np, self.say = vad_session, complete, np, say
-        self.open: dict[int, list] = {}
+    def __init__(self, tools, want: dict, voices: list, say, give):
+        self.inbox: queue.SimpleQueue = queue.SimpleQueue()
+        self.waits = 0                                       # bytes of sound received and not heard yet
+        self.took, self.sound = 0.0, 0.0                     # seconds spent hearing, seconds of sound heard, the last ones mostly
+        self.lock = threading.Lock()
+        self.args = tools, want, voices, say, give
+        threading.Thread(target=self._run, daemon=True, name="microphone").start()
+
+    def send(self, kind: int, data: bytes) -> None:
+        if kind == SOUND:
+            with self.lock:
+                self.waits += len(data)
+        self.inbox.put((kind, data))
+
+    def _run(self) -> None:
+        try:
+            self._work()
+        except Exception:                                    # the server starts this companion again, and says so if it lasts
+            traceback.print_exc()
+            sys.stderr.flush()
+            os._exit(1)
+
+    def _work(self) -> None:
+        from serve.voice_hearing import Hearing
+        tools, want, voices, say, give = self.args
+        h = Hearing(tools(want.get("who")), want, say, give, voices)
+        while True:
+            messages = [self.inbox.get()]
+            while True:
+                try:
+                    messages.append(self.inbox.get_nowait())
+                except queue.Empty:
+                    break
+            sound: list = []
+            for kind, data in [*messages, (None, b"")]:
+                if kind == SOUND:
+                    sound.append(data)
+                    continue
+                if sound:
+                    self._hear(h, b"".join(sound))
+                    sound = []
+                if kind == PLAYING:
+                    h.playing(data[:1] == b"\1")
+                elif kind == COMMIT:
+                    h.commit()
+                elif kind == SETTLE:
+                    h.settle(*SETTLED.unpack(data))
+                elif kind == FORGET:
+                    h.forget()
+                elif kind == HEARD:
+                    h.heard(*BETWEEN.unpack(data))
+                elif kind == LISTEN:
+                    h.listen()
+                elif kind == CLOSE:
+                    return
+
+
+    def _hear(self, h, sound: bytes) -> None:
+        t0 = time.perf_counter()
+        h.sound(sound)
+        self.took, self.sound = self.took + time.perf_counter() - t0, self.sound + len(sound) / 32000
+        if self.sound > 8:
+            self.took, self.sound = self.took / 2, self.sound / 2
+        with self.lock:
+            self.waits -= len(sound)
+            waits = self.waits / 32000
+        if h.who and waits > BEHIND_S and self.sound > 2 and self.took > TOO_SLOW * self.sound:
+            h.everyone()
+
+
+class Microphones:
+    """The open microphones, and the voices that came for the ones not open yet."""
+
+    def __init__(self, tools, say, give):
+        """tools(who): the models, the filter's too when it says who is listened to; say(id, event); give(id, position, sound)."""
+        self.tools, self.say, self.give = tools, say, give
+        self.open: dict[int, Microphone] = {}
+        self.voices: dict[int, list] = {}
 
     def message(self, kind: int, ident: int, data: bytes) -> None:
-        from serve.voice_turn import FRAME, Timing, Turns
-        if kind == OPEN:
-            want = json.loads(data or b"{}")
-            timing = Timing(**{k: v for k, v in want.items() if k in Timing.__dataclass_fields__})
-            turns = Turns(self.complete, timing)
-            turns.hold = want.get("hold") is True
-            self.open[ident] = [Vad(self.vad_session, self.np), turns, b""]
-            return
-        mic = self.open.get(ident)
-        if mic is None:
-            return                                           # closed meanwhile: its last pieces are dropped
-        vad, turns, _ = mic
-        if kind == SOUND:
-            data = mic[2] + data
-            size = FRAME * 2
-            whole = len(data) // size * size
-            mic[2] = data[whole:]
-            for i in range(0, whole, size):
-                frame = self.np.frombuffer(data, dtype="<i2", count=FRAME, offset=i)
-                for e in turns.feed(frame, vad(frame)):
-                    self.say(ident, e)
-        elif kind == PLAYING:
-            turns.playing = data[:1] == b"\1"
-        elif kind == COMMIT:
-            for e in turns.commit():
-                self.say(ident, e)
-        elif kind == SETTLE:
-            for e in turns.settle(*SETTLED.unpack(data)):
-                self.say(ident, e)
-        elif kind == FORGET:
-            turns.forget()
-        elif kind == CLOSE:
-            del self.open[ident]
+        if kind == VOICE:
+            import numpy as np
+            self.voices.setdefault(ident, []).append(np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0)
+        elif kind == OPEN:
+            self.open[ident] = Microphone(self.tools, json.loads(data or b"{}"), self.voices.pop(ident, []), lambda e: self.say(ident, e),
+                                          lambda at, pcm: self.give(ident, at, pcm))
+        elif (mic := self.open.get(ident)) is not None:      # closed meanwhile: its last pieces are dropped
+            mic.send(kind, data)
+            if kind == CLOSE:
+                del self.open[ident]
 
 
 def main(argv=None) -> int:
@@ -130,6 +192,8 @@ def main(argv=None) -> int:
     ap.add_argument("--packages", default="")
     ap.add_argument("--vad", required=True)
     ap.add_argument("--turn", required=True)
+    ap.add_argument("--isolate", default="")                 # the folder of VoxLock's two graphs
+    ap.add_argument("--print", default="", dest="prints")
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args(argv)
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
@@ -140,19 +204,38 @@ def main(argv=None) -> int:
     import numpy as np
     import onnxruntime as ort
 
+    from serve.voice_hearing import Tools
     from serve.voice_turn import FRAME, WINDOW, smart_turn_features
     vad_session, turn_session = session(ort, a.vad, 1), session(ort, a.turn, min(4, a.threads))
+    one, filters = threading.Lock(), []                      # one message at a time into the pipe; the filter's models, once someone wants them
 
-    def write(kind: int, ident: int, obj: dict) -> None:
-        write_message(stdout, kind, ident, json.dumps(obj, ensure_ascii=False).encode())
+    def write(kind: int, ident: int, payload: bytes) -> None:
+        with one:
+            write_message(stdout, kind, ident, payload)
 
     def complete(sound) -> float:
         return float(turn_session.run(None, {"input_features": smart_turn_features(sound)})[0][0, 0])
 
+    loading = threading.Lock()
+
+    def tools(who) -> Tools:
+        plain = Tools(lambda: Vad(vad_session, np), complete)
+        if not who or not a.isolate or not a.prints:
+            return plain
+        from serve.voice_isolate import Isolator, Prints
+        with loading:
+            if not filters:
+                # its own threads: two keep up with a microphone where one does not, on a processor of ten years ago
+                n = min(2, a.threads)
+                filters.extend([Isolator(session(ort, os.path.join(a.isolate, "enroll.onnx"), n), session(ort, os.path.join(a.isolate, "chunk_int8.onnx"), n)),
+                                Prints(session(ort, a.prints, n))])
+        return plain._replace(isolator=filters[0], prints=filters[1])
+
     Vad(vad_session, np)(np.zeros(FRAME, dtype=np.int16))    # the first run of each allocates: now, not in a sentence
     complete(np.zeros(WINDOW, dtype=np.float32))
-    write(READY, 0, {"ms": round((time.perf_counter() - t0) * 1000), "onnxruntime": ort.__version__})
-    mics = Microphones(vad_session, complete, np, lambda ident, e: write(EVENT, ident, e))
+    write(READY, 0, json.dumps({"ms": round((time.perf_counter() - t0) * 1000), "onnxruntime": ort.__version__}).encode())
+    mics = Microphones(tools, lambda ident, e: write(EVENT, ident, json.dumps(e, ensure_ascii=False).encode()),
+                       lambda ident, at, pcm: write(ALONE, ident, AT.pack(at) + pcm.tobytes()))
     while (m := read_message(stdin)) is not None:
         mics.message(*m)
     return 0

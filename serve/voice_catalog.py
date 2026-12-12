@@ -132,6 +132,14 @@ def listen_files(plat: str) -> list[File]:
     return out + _repo("smart-turn", "listen")
 
 
+def filter_files() -> list[File]:
+    """What listens to one voice only: VoxLock's two graphs, and what makes the print of a voice."""
+    repo, rev, files = F.REPOS["voxlock"]
+    out = [File(f"voxlock {_leaf(p)}", F.HF.format(repo=repo, rev=rev, path=p), size, sha, f"{FILTER_FOLDER}/{_leaf(p)}") for p, (size, sha) in files.items()]
+    url, size, sha = F.VOICE_PRINT
+    return [*out, File("campplus-zh-en.onnx", url, size, sha, f"{FILTER_FOLDER}/{VOICE_PRINT}")]
+
+
 def speech_files(plat: str) -> list[File]:
     """speech.cpp, as its author publishes it: what runs the ears and Qwen3-TTS's voices on the processor, where this server was not
     given its own build (bin/speech, which runs on the cards too)."""
@@ -156,13 +164,14 @@ def pocket_files(key: str, plat: str) -> list[File]:
 @dataclass(frozen=True)
 class Item:
     key: str
-    kind: str                                # "listen", "ear" or "voice"
+    kind: str                                # "listen", "filter", "ear" or "voice"
     label: str
     licenses: tuple                          # of what it downloads, the recordings' apart (each voice says its own)
     files: tuple
 
 
 SPEECH_FOLDER = "programs/speech-0.17.0"
+FILTER_FOLDER, VOICE_PRINT = "filter/voxlock-v2", "campplus-zh-en.onnx"
 
 
 def items(plat: str | None = None, speech: bool = True) -> dict[str, Item]:
@@ -170,7 +179,8 @@ def items(plat: str | None = None, speech: bool = True) -> dict[str, Item]:
     plat = plat or platform()
     program = speech_files(plat) if speech else []
     out = [Item("listen", "listen", "Listening: speech and end-of-sentence detection", ("mit", "bsd-2", "psf"),
-                tuple(listen_files(plat)))]
+                tuple(listen_files(plat))),
+           Item("filter", "filter", "One voice among others: VoxLock v2", ("apache-2.0",), tuple(filter_files()))]
     for key, ear in EARS.items():
         out.append(Item(f"ear:{key}", "ear", ear.label, (ear.license, "mit"), (*program, *_repo(key, f"ears/{key}"))))
     for code, (label, _) in LANGUAGES.items():

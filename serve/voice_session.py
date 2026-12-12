@@ -15,11 +15,17 @@ From the client, text messages are JSON, binary ones are the microphone's sound 
     {"type": "say", "id": 3, "text": "..."}                    an answer as it is written; its id, larger than the one before
     {"type": "said", "id": 3}                                  it is written whole
     {"type": "hush"}                                           silence: what is being said and what waits is dropped
+    {"type": "listen"}                                         "other" was wrong: that voice is the one to listen to, and what it said
+                                                               is heard
 To the client:
-    {"type": "ready", "rate": 24000, "ear": {...}, "voice": ...}   it listens
+    {"type": "ready", "rate": 24000, "ear": {...}, "voice": ..., "who": ...}   it listens; who: "known", "near", or "": to everyone
     {"type": "speech"}                                         someone speaks (again): hold the voice
     {"type": "echo"}                                           once: the microphone hears the voice, nothing takes it out
     {"type": "silence"}                                        it was not speech after all: the voice may go on
+    {"type": "other"}                                          someone spoke as near as the voice listened to, and is not heard (the filter);
+                                                               "silence" comes first
+    {"type": "voice", "how": "first"}                          the filter listens to one voice from now on; "slow": to everyone, this
+                                                               processor cannot keep up with it
     {"type": "turn", "why": "over"}                            their turn is over: what they said follows
     {"type": "heard", "text": "...", "lang": "fr", ...}        what they said; "quiet": the seconds since their last word; an
                                                                empty text: no word was heard
@@ -61,7 +67,9 @@ FEW_S = 2.0                                  # sound shorter than this holds a f
 AFTER_BUTTON_S = 0.3                         # measured: let go 0.1 s early, 653 short sentences of 782 are written right with it, 632 without
 ECHOES, ECHOES_S = 12, 10                    # the voice heard itself this many times in this many seconds: the page says so, once
 ECHO_AFTER_S = 0.5                           # a turn that begins this soon after the voice may still be its last word
-FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
+FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush", "listen")
+WHO_S = 1.0                                  # how long a verdict of the filter is waited for, once the ear has written: it comes long before
+AS_NEAR_DB = 6.0                             # a turn refused this little under the voice listened to may have been it: the page asks
 
 
 def silence_to_wait(p: float, left: bool, patience: float) -> float:
@@ -84,7 +92,11 @@ class Session:
         self.over = threading.Event()
         self.events: queue.Queue = queue.Queue()             # the detectors', in order
         self._sound, self._base = bytearray(), 0             # the last seconds heard; the position of its first sample
+        self._alone: bytearray | None = None                 # the same seconds for the ear, with the filter: the voice listened to, alone
         self._sound_lock = threading.Lock()
+        self.verdicts: dict[int, dict] = {}                  # of the filter, by pause: whether that turn is the voice listened to
+        self.who = ""                                        # who it listens to: "known", "near", or everyone
+        self.other: dict | None = None                       # the last words refused, should they be the person's after all
         self.cv = threading.Condition()                      # guards what follows: the answers being said
         self.answers: dict[int, list] = {}                   # id -> [its sentences being cut, how many were queued]
         # (id, k, what the page shows, what is said, in which language); k None: its end
@@ -121,7 +133,7 @@ class Session:
                 workers[-1].start()
             ear = self.voice.ear_now
             self.tell("ready", rate=RATE_OUT, lang=self.lang, tongue=self.tongue, hold=self.hold,
-                      ear=ear[1].as_dict() if ear else None, voice=self.voice.settings["voice"][self.tongue])
+                      ear=ear[1].as_dict() if ear else None, voice=self.voice.settings["voice"][self.tongue], who=self.who)
             while not self.over.is_set() and (m := self.ws.receive()) is not None:
                 if isinstance(m, bytes):
                     self._hears(m)
@@ -171,12 +183,30 @@ class Session:
         self._open_mic()
 
     def _open_mic(self) -> None:
+        self.who, voices = self.voice.listened()
         with self._sound_lock:
             self._sound.clear()
-            self._base = 0
+            self._base, self._alone = 0, bytearray() if self.who else None
+            self.verdicts.clear()
             self.echo, self.quiet_at = Echo(), None          # their positions were the ones of before
-            self.mic = self.voice.listening().microphone(self.events.put, hold=self.hold,
-                                                         patience=self.voice.settings["patience"])
+            self.mic = self.voice.listening().microphone(self._event, self._only, voices, hold=self.hold, patience=self.voice.settings["patience"],
+                                                         **({"who": self.who} if self.who else {}))
+
+    def _event(self, e: dict) -> None:
+        """What the listening companion says; a verdict of the filter goes past the events that wait for the ear."""
+        if e["e"] != "who":
+            self.events.put(e)
+            return
+        with self.cv:
+            self.verdicts[e["to"]] = e
+            self.cv.notify_all()
+
+    def _only(self, at: int, pcm: bytes) -> None:
+        """The voice listened to, alone, from this position on: it takes the place of the microphone's sound there."""
+        with self._sound_lock:
+            a = (at - self._base) * 2
+            if self._alone is not None and len(pcm) > -a:
+                self._alone[max(0, a): a + len(pcm)] = pcm[max(0, -a):]
 
     def _told(self, text: str) -> None:
         try:
@@ -211,6 +241,11 @@ class Session:
                 self._say(ident, None)
             elif kind == "hush":
                 self.hush()
+            elif kind == "listen":
+                self.mic.listen()
+                other, self.other = self.other, None
+                if other is not None:
+                    self.tell("heard", **other)
         except (ValueError, KeyError, TypeError) as e:       # a wrong message says so and changes nothing
             self.tell("error", what="message", code="", message=str(e) or type(e).__name__)
         except CompanionError:                               # the detectors have just stopped: _listen opens them again
@@ -234,10 +269,14 @@ class Session:
         pcm = pcm[: len(pcm) // 2 * 2]
         with self._sound_lock:
             self._sound += pcm
+            if self._alone is not None:
+                self._alone += pcm
             extra = len(self._sound) - KEPT_S * RATE_IN * 2
             if extra > RATE_IN * 2:                          # a second at a time: dropping the start moves the rest
                 del self._sound[:extra]
                 self._base += extra // 2
+                if self._alone is not None:
+                    del self._alone[:extra]
             mic = self.mic
         try:
             mic.sound(pcm)
@@ -280,10 +319,11 @@ class Session:
                 self.echoes = None
                 self.tell("echo")
 
-    def cut(self, start: int, end: int) -> bytes:
-        """The sound between two positions the detectors gave."""
+    def cut(self, start: int, end: int, alone: bool = False) -> bytes:
+        """The sound between two positions the detectors gave; alone: the voice listened to, when the filter is on."""
         with self._sound_lock:
-            return bytes(self._sound[max(0, start - self._base) * 2: max(0, end - self._base) * 2])
+            sound = self._alone if alone and self._alone is not None else self._sound
+            return bytes(sound[max(0, start - self._base) * 2: max(0, end - self._base) * 2])
 
     def _listen(self) -> None:
         """The detectors' events, one after the other: what the client must know, and what was said."""
@@ -305,9 +345,14 @@ class Session:
                 self.tell("speech")
             elif kind == "drop":
                 self.tell("silence")
+            elif kind == "voice":
+                self.tell("voice", how=e["how"])
             elif kind == "pause":
                 # written down at each pause: ready if nothing follows, and it is the words that say how long to wait for more
                 ahead, said = self._written(e, parts), e["to"]
+                if not self._mine(e, ahead):
+                    ahead, said, parts = None, None, []
+                    continue
                 wait = 0.0                                   # it could not be written (said): the next sentence is listened to
                 if ahead is not None:
                     if over and ahead["text"] and self._is_left_of_it(e, ahead["text"], ahead["lang"]):
@@ -324,6 +369,8 @@ class Session:
                     self.tell("turn", why=e["why"])
                     if (ahead := self._written(e, parts)) is not None:
                         ahead.pop("open")
+                        if not self._mine(e, dict(ahead)):
+                            ahead["text"] = ""
                 elif ahead is not None and ahead["text"]:
                     self.tell("turn", why=e["why"])
                 if ahead is not None:
@@ -332,16 +379,37 @@ class Session:
                     to = said if said is not None else e["to"]
                     quiet = (self._base + len(self._sound) // 2 - to) / RATE_IN + (PAUSE_S if said is not None else 0.0)
                     self.tell("heard", **ahead, seconds=round((to - e["from"]) / RATE_IN, 2), quiet=round(max(0.0, quiet), 2))
+                    if ahead["text"] and self._alone is not None:
+                        with contextlib.suppress(CompanionError):            # "lost" follows
+                            self.mic.heard(e["from"], to)
                 ahead, said, parts = None, None, []
             elif kind == "lost":
                 ahead, said, parts = None, None, []
                 self._again()
 
+    def _mine(self, e: dict, said: dict | None) -> bool:
+        """Whether this turn is the voice listened to, as the filter says while the ear writes. Someone else's is forgotten; words said as near
+        as that voice are told, and kept for a moment: they may be the person's, with a cold."""
+        if not e.get("who"):
+            return True
+        with self.cv:
+            self.cv.wait_for(lambda: e["to"] in self.verdicts or self.over.is_set(), timeout=WHO_S)
+            v = self.verdicts.pop(e["to"], None)
+        if v is None or v["mine"]:
+            self.other = None
+            return True
+        self.tell("silence")
+        if said and said["text"] and v.get("under", 0.0) <= AS_NEAR_DB:
+            said.pop("open", None)
+            self.other = {**said, "seconds": round((e["to"] - e["from"]) / RATE_IN, 2), "quiet": 0.0}
+            self.tell("other")
+        return False
+
     def _written(self, e: dict, parts: list) -> dict | None:
         """What was said from the start of the turn to here; None when the ear failed, which is told. A long turn is written a
         part at a time: the whole sentences of its past pauses are kept, only what follows them is heard again."""
         start = parts[-1][0] if parts else e["from"]
-        pcm, lang = self.cut(start, e["to"]), self.lang
+        pcm, lang = self.cut(start, e["to"], alone=True), self.lang
         if e.get("why") == "commit":                         # a button let go on the last syllable: the ear needs some silence after it
             pcm += bytes(int(AFTER_BUTTON_S * RATE_IN) * 2)
         if lang == "auto" and len(pcm) < FEW_S * RATE_IN * 2:

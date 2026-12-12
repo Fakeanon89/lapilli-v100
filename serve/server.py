@@ -685,7 +685,7 @@ def voice_of(a, router):
     fixed = {}
     try:
         for key, value in (("on", None if a.voice is None else a.voice == "on"), ("language", a.voice_language),
-                           ("ear", a.voice_ear), ("hands_free", a.voice_hands_free), ("patience", a.voice_patience),
+                           ("ear", a.voice_ear), ("who", a.voice_who), ("hands_free", a.voice_hands_free), ("patience", a.voice_patience),
                            ("thinking", a.voice_thinking), ("style", a.voice_style), ("voice_style", a.voice_tone), ("https", https_asked(a))):
             if value is not None:
                 fixed[key] = check(key, value)

@@ -161,6 +161,13 @@ const SERVEUR_FR = [
   [/^the conversation could not be deleted: (.*)$/, (e) => `la conversation n'a pas pu être supprimée\u00a0: ${e}`],
   [/^the server's conversation state could not be written: (.*)$/, (e) => `l'état des conversations du serveur n'a pas pu être écrit\u00a0: ${e}`],
   // (v0.14) the voice: why it cannot listen, or speak (serve/voice.py, _why; serve/voice_companions.py)
+  // (v0.14) the voices recorded here (serve/voice_people.py)
+  [/^the microphone heard almost nothing$/, () => "le micro n'a presque rien entendu\u00a0: parle plus fort, ou plus près"],
+  [/^(\d+) s of speech were heard: (\d+) are needed$/, (a, b) => `${a}\u00a0s de voix entendues, il en faut au moins ${b}`],
+  [/^(\d+) voices are recorded already: remove one first$/, (n) => `${n} voix sont déjà enregistrées\u00a0: efface-en une d'abord`],
+  [/^name: from 1 to (\d+) characters$/, (n) => `le nom fait de 1 à ${n} lettres`],
+  [/^there is no such voice here$/, () => "cette voix n'est plus ici"],
+  [/^who: no voice is recorded here yet$/, () => "aucune voix n'est encore enregistrée ici"],
   [/^(the ear|the voice): its files are not here yet, download them in About > Voice$/, (q) => `${QUI_FR[q]}\u00a0: ses fichiers ne sont pas encore là, télécharge-les dans À propos › Voix`],
   [/^(the ear|the voice) stopped on card (\d+): .*$/s, (q, n) => `${QUI_FR[q]} s'est arrêtée sur la carte ${n}\u00a0: Moniteur › Journal dit pourquoi`],
   [/^(the ear|the voice): not enough free memory on card (\d+)(?: \(([\d.]+) GB needed, ([\d.]+) free\))?$/,

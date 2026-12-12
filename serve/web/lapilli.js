@@ -3330,6 +3330,7 @@ function exporter() {
   compterPensees(convCourante());
   verifierPage();                                   // the reference: the page this tab was given
   Voix.brancherPage();
+  VoixMoi.brancherPage();
   VoixCarte.brancherPage();
   window.addEventListener("resize", () => { ajusterSaisie(); majVersBas(); });
   // marked arrives with "defer" just before this script; if it is missing, the text stays readable as is

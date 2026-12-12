@@ -23,6 +23,7 @@ const Voix = (() => {
   const ETATS = {
     prepare: ["Getting ready…", "Je me prépare…"],
     ecoute: ["I'm listening", "Je t'écoute"],
+    ecouteSeul: ["I'm listening to you only", "Je n'écoute que toi"],
     appuie: ["Hold the orb, or the space bar, to talk", "Garde l'orbe appuyé, ou la barre d'espace, pour parler"],
     appuieDoigt: ["Hold the orb to talk", "Garde l'orbe appuyé pour parler"],
     entend: ["I hear you", "Je t'entends"],
@@ -35,7 +36,7 @@ const Voix = (() => {
     if (!s) return;
     s.etat = etat;
     $("voix").dataset.etat = etat;
-    const t = tr(...(ETATS[etat === "appuie" && estTactile() ? "appuieDoigt" : etat]));
+    const t = tr(...(ETATS[etat === "appuie" && estTactile() ? "appuieDoigt" : etat === "ecoute" && s.seul ? "ecouteSeul" : etat]));
     if ($("voix-etat").textContent !== t) $("voix-etat").textContent = t;
   }
   function repos() {                                 // the state when nobody speaks
@@ -77,8 +78,12 @@ const Voix = (() => {
     return String(e.message || e);
   }
 
+  /** What is asked of the microphone, for a conversation and for a voice that is recorded (tous: false). Not the browser's own gain when
+   *  one voice is listened to: it turns a television up, by 15 to 20 dB in Chromium (measured), each time that voice is silent. */
+  const prise = (tous = false) => ({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: tous, channelCount: 1}});
+
   async function ouvrir() {
-    if (s) return;
+    if (s || VoixMoi.active()) return;
     const non = empechement();
     if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
     const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
@@ -100,7 +105,7 @@ const Voix = (() => {
       if (!r.ok) throw await refus(r);
       choix = {...choix, ...((await r.json()).settings || {})};
       moi.tient = choix.hands_free === false;
-      moi.flux = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
+      moi.flux = await navigator.mediaDevices.getUserMedia(prise(!choix.who || choix.who === "all"));
       await module;
       if (s !== moi) { lacher(moi); return; }       // closed meanwhile
       moi.voix = new AudioWorkletNode(ctx, "lapilli-voix", {numberOfInputs: 0, outputChannelCount: [1]});
@@ -219,6 +224,7 @@ const Voix = (() => {
     s = null;
     lacher(x);
     Orbe.arreter();
+    autre(false);
     $("voix").hidden = true;
     $("saisie-form").hidden = false;
     ajusterSaisie();
@@ -241,8 +247,14 @@ const Voix = (() => {
 
   function recu(m) {
     if (m.type === "ready") {
-      s.pret = true; s.langue = m.tongue; s.oreille = m.ear; s.nom = m.voice;
+      s.pret = true; s.langue = m.tongue; s.oreille = m.ear; s.nom = m.voice; s.seul = m.who === "known";
       repos();
+    } else if (m.type === "voice") {                 // the filter has the voice it follows; or this processor cannot run it
+      s.seul = m.how !== "slow";
+      if (!s.seul) annonce("info", tr("It hears everyone now", "Il entend tout le monde maintenant"), tr("This server's processor is too slow to leave the other voices out.", "Le processeur de ce serveur est trop lent pour ignorer les autres voix."), 12000);
+      if (s.etat === "ecoute") poser("ecoute");
+    } else if (m.type === "other") {
+      autre(true);
     } else if (m.type === "speech") {
       s.parole = true;
       if (s.rep && !s.tenu) { s.tenu = true; s.voix.port.postMessage({ordre: "tenir"}); }
@@ -279,6 +291,14 @@ const Voix = (() => {
     }
   }
 
+  /** Someone spoke who is not the one it listens to: said for a moment, with the way to put it right. */
+  function autre(oui) {
+    clearTimeout(minuteAutre);
+    $("voix-autre").hidden = !oui;
+    if (oui) minuteAutre = setTimeout(() => autre(false), 9000);
+  }
+  let minuteAutre = null;
+
   /** It was a noise, or no words: the voice goes on where it was. */
   function reprendre() {
     if (s.tenu) { s.tenu = false; s.voix.port.postMessage({ordre: "reprendre"}); }
@@ -290,6 +310,7 @@ const Voix = (() => {
   async function tour(texte) {
     const moi = s, r = s.rep, c = convCourante(), coupe = r ? jusquOu(r) : s.coupee;
     s.coupee = null;
+    autre(false);
     dire("hush");
     s.voix.port.postMessage({ordre: "vider"});
     s.tenu = false; s.rep = null;
@@ -452,6 +473,7 @@ const Voix = (() => {
     $("btn-voix").onclick = ouvrir;
     $("voix-fermer").onclick = () => fermer();
     $("voix-micro").onclick = couper;
+    $("voix-autre-moi").onclick = () => { autre(false); dire("listen"); };
     const o = $("voix-orbe");
     o.onclick = toucher;
     o.onpointerdown = (e) => { if (s && s.tient) { o.setPointerCapture(e.pointerId); appuyer(); } };
@@ -469,7 +491,7 @@ const Voix = (() => {
     addEventListener("pagehide", () => { if (s) { const x = s; s = null; lacher(x); } });
   }
 
-  return {ouvrir, fermer, releve, brancherPage, commence, ecrit, finit, corps, consigne, consigneDe, finConsigne, empechement,
+  return {ouvrir, fermer, releve, brancherPage, commence, ecrit, finit, corps, consigne, consigneDe, finConsigne, empechement, prise, refusMicro,
           active: () => !!s, etat: () => (s ? s.etat : null), mesures: () => (s ? {...s.mesures} : null), serveur: () => serveur};
 })();
 

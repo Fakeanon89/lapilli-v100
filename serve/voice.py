@@ -10,6 +10,7 @@ Off, the default, nothing runs and nothing is loaded. Not on the chat model's ca
 loads on a card an ear sits on finds it free (leave(), which the service calls first)."""
 from __future__ import annotations
 
+import base64
 import collections
 import contextlib
 import difflib
@@ -26,6 +27,7 @@ from serve.page_conversations import _write
 from serve.util import vram
 from serve.voice_companions import RATE_IN, RATE_OUT, CompanionError, Detectors, PocketServer, Speech
 from serve.voice_install import VoiceInstaller
+from serve.voice_people import People
 from serve.voice_place import ENGINES, Card, Place, place, place_ear
 from serve.voice_text import guess_language, spoken, unfinished, without_fillers
 
@@ -46,6 +48,8 @@ DEFAULTS = {
     "ear_place": "auto",                     # "auto", "cpu", "card:N"
     "voice_place": "auto",
     "voice_style": None,                     # how to speak, in words, for the voices that take it (Qwen3-TTS 1.7B)
+    "who": "near",                           # who is listened to: "near", the voice that starts the conversation; "known", those recorded
+                                             # here; "all", everyone in the room
     "hands_free": True,                      # the end of a sentence is heard; False: a button held down
     "patience": 2.0,                         # seconds of silence that end a sentence left in the air
     "thinking": False,                       # whether the model thinks before a spoken answer
@@ -134,6 +138,10 @@ def check(key: str, value, cards=None):
         if value != "auto" and (not isinstance(value, str) or value not in C.EARS):
             raise VoiceError(f"ear: auto, {', '.join(C.EARS)}")
         return value
+    if key == "who":
+        if value not in ("near", "known", "all"):
+            raise VoiceError("who: near, known or all")
+        return value
     if key in ("ear_place", "voice_place"):
         ok = value in ("auto", "cpu") or (isinstance(value, str) and value.startswith("card:") and value[5:].isdecimal()
                                           and value[5:].isascii() and (cards is None or int(value[5:]) in cards))
@@ -157,6 +165,7 @@ class Voice:
         self.folder = Path(os.path.abspath(cfg.folder))      # the companions run from another folder
         self.installer = installer or VoiceInstaller(str(self.folder), speech=not cfg.speech)
         self.installer.folder = self.installer.models = self.folder
+        self.people = People(self.folder / "people")         # the voices recorded here
         self.rev = int(time.time() * 1000)                   # moves with every change: the open pages read the state again
         self.kept = self._load()
         # one lock a companion: starting the ear does not hold the voice back
@@ -209,6 +218,8 @@ class Voice:
         new, cards = dict(self.kept), {c.index for c in self.cards()}
         for k, v in want.items():
             v = check(k, v, cards)
+            if k == "who" and v == "known" and not self.people.all():
+                raise VoiceError("who: no voice is recorded here yet", "nobody")
             if k in self.cfg.fixed and v != self.cfg.fixed[k]:
                 raise VoiceError(f"{k}: set when the server was started (the command line or its configuration file)", "fixed")
             new[k] = {**self.kept.get("voice", {}), **v} if k == "voice" else v
@@ -349,7 +360,7 @@ class Voice:
         """What the settings ask for and is not here yet: the items one click of the page downloads."""
         s = self.settings
         ear = self.ear_place()
-        want = ["listen"] + ([f"ear:{ear.engine}"] if ear.reason == "missing" else [])
+        want = ["listen"] + (["filter"] if s["who"] != "all" else []) + ([f"ear:{ear.engine}"] if ear.reason == "missing" else [])
         # a voice for each language the conversation may be in
         want += [C.voice_item(s["voice"][lang], lang) for lang in ([s["language"]] if s["language"] != "auto" else C.LANGUAGES)]
         return [k for k in dict.fromkeys(want) if not self.installer.installed(k)]
@@ -391,15 +402,26 @@ class Voice:
         """The one model file of an item's folder."""
         return next((str(f) for f in sorted(folder.glob("*.gguf"))), str(folder / "model.gguf"))
 
+    def listened(self) -> tuple[str, list[bytes]]:
+        """Who a new conversation listens to, for the filter: "near" or "known", with the voices recorded here; "": everyone."""
+        who = self.settings["who"]
+        if who == "all" or not self.installer.installed("filter"):
+            return "", []
+        voices = [self.people.pcm(p["id"]) for p in self.people.all()] if who == "known" else []
+        return ("known", voices) if voices else ("near", [])
+
     def listening(self) -> Detectors:
-        """The detectors, started if they are not."""
+        """The detectors, started if they are not; with the filter once it is here, unless another conversation uses them without it."""
         with self._locks["listen"]:
-            if self.detectors is None or not self.detectors.alive():
-                if self.detectors is not None:
-                    self.detectors.stop()                    # it died: its pipes are closed too
+            here = self.installer.installed("filter")
+            d = self.detectors
+            if d is None or not d.alive() or (here and not d.filters and len(self.sessions) < 2):
+                if d is not None:
+                    d.stop()                                 # it died: its pipes are closed too
                 self._need("listen")
-                d = Detectors(*self._python(), str(self.folder / "listen/silero-vad-6.3.onnx"),
-                              str(self.folder / "listen/smart-turn-v3.2-cpu.onnx"), self._log("listen"), self.threads())
+                f = self.folder / C.FILTER_FOLDER
+                d = Detectors(*self._python(), str(self.folder / "listen/silero-vad-6.3.onnx"), str(self.folder / "listen/smart-turn-v3.2-cpu.onnx"),
+                              self._log("listen"), self.threads(), *((str(f), str(f / C.VOICE_PRINT)) if here else ()))
                 d.start()
                 self.detectors = d
             return self.detectors
@@ -768,7 +790,7 @@ class Voice:
             items[k] = {"kind": i.kind, "label": i.label, "installed": here, "bytes": sum(f.size for f in i.files),
                         "plan": None if here else self.installer.plan(k)}
         return {"configured": True, "rev": self.rev, "settings": s, "fixed": sorted(self.cfg.fixed), "kept": sorted(self.kept),
-                "languages": [{"id": k, "name": v[0]} for k, v in C.LANGUAGES.items()], "voices": C.voices(),
+                "languages": [{"id": k, "name": v[0]} for k, v in C.LANGUAGES.items()], "voices": C.voices(), "people": self.people.all(),
                 "first_voices": {e: {lang: v for lang in C.LANGUAGES if (v := C.default_voice(lang, e))} for e in (*C.ENGINES, *C.QWEN3_MODELS)},
                 "ears": [{"id": k, "label": e.label, "by": e.by, "languages": list(e.languages)} for k, e in C.EARS.items()],
                 "items": items, "needs": needs, "need": self.installer.plan(needs), "job": job,
@@ -785,6 +807,38 @@ class Voice:
 
     def install_cancel(self) -> dict | None:
         return self.installer.cancel()
+
+    def record(self, name, sound) -> dict:
+        """A voice read into the page's microphone (its samples in base64: 16 kHz, 16-bit, mono), listened to from now on with those
+        recorded before; the state."""
+        try:
+            pcm = base64.b64decode(sound if isinstance(sound, str) else "", validate=True)
+        except ValueError:
+            raise VoiceError("sound: 16-bit samples at 16 kHz, in base64") from None
+        self._people(self.people.add, name, pcm)
+        if "who" not in self.cfg.fixed:
+            return self.change({"who": "known"})
+        self.touch()
+        return self.state()
+
+    def recorded(self, ident) -> bytes:
+        """A voice recorded here, as a WAV (the page's ▶)."""
+        return self._people(self.people.wav, ident)
+
+    @staticmethod
+    def _people(f, *args):
+        try:
+            return f(*args)
+        except ValueError as e:
+            raise VoiceError(*map(str, e.args)) from None
+
+    def forget(self, ident) -> dict:
+        """Delete a voice recorded here; without any, the one that starts a conversation is listened to."""
+        self._people(self.people.remove, ident)
+        if not self.people.all() and self.kept.get("who") == "known":
+            return self.change({"who": "near"})
+        self.touch()
+        return self.state()
 
     def remove(self, key: str) -> dict:
         """Delete an item's files; what runs from them stops first."""

@@ -507,18 +507,20 @@ class Light(unittest.TestCase):
 class State(Case):
     def test_what_is_needed(self):
         v = self.voice(0, here=set())
-        self.assertEqual(v.needs(), ["listen", "ear:cohere-nano", "voice:fr", "voice:en"])     # "auto": a voice for each language
+        self.assertEqual(v.needs(), ["listen", "filter", "ear:cohere-nano", "voice:fr", "voice:en"])     # "auto": a voice for each language
         v.change({"voice": {"fr": "qwen3:ryan", "en": "qwen3:aiden"}})
-        self.assertEqual(v.needs(), ["listen", "ear:cohere-nano", "voice:qwen3"])              # one model speaks both
+        self.assertEqual(v.needs(), ["listen", "filter", "ear:cohere-nano", "voice:qwen3"])              # one model speaks both
         v.change({"voice": {"fr": "pocket:estelle", "en": "pocket:alba"}})
         v.change({"language": "en", "voice": {"fr": "pocket-24l:estelle"}})
-        self.assertEqual(v.needs(), ["listen", "ear:cohere-nano", "voice:en"])
+        self.assertEqual(v.needs(), ["listen", "filter", "ear:cohere-nano", "voice:en"])
         v.change({"language": "fr"})
         self.assertEqual(v.needs()[-1], "voice:fr-24l")
         v.change({"voice": {"fr": "qwen3:ryan"}})
         self.assertEqual(v.needs()[-1], "voice:qwen3")
         v.here.update({"listen", "ear:cohere"})
-        self.assertEqual(v.needs(), ["voice:qwen3"])                                     # an ear is here
+        self.assertEqual(v.needs(), ["filter", "voice:qwen3"])                           # an ear is here
+        v.change({"who": "all"})
+        self.assertEqual(v.needs(), ["voice:qwen3"])                                     # everyone is heard: no filter
 
     def test_the_state(self):
         v = self.voice(0)
@@ -555,9 +557,9 @@ class CommandLine(Case):
         self.assertEqual(self.asked().cfg.fixed, {})
         self.assertIsNone(self.asked("--voice-dir", "none"))
         v = self.asked("--voice", "on", "--voice-language", "fr", "--voice-name", "Lola", "--voice-ear", "cohere", "--voice-ear-place", "1",
-                       "--no-voice-hands-free", "--voice-patience", "1.5", "--voice-thinking", "--voice-style", "", "--voice-speech", "/x/speech")
+                       "--voice-who", "all", "--no-voice-hands-free", "--voice-patience", "1.5", "--voice-thinking", "--voice-style", "", "--voice-speech", "/x/speech")
         self.assertEqual(v.cfg.fixed, {"on": True, "language": "fr", "voice": {"fr": "pocket:lola"}, "ear": "cohere", "ear_place": "card:1",
-                                       "hands_free": False, "patience": 1.5, "thinking": True, "style": ""})
+                                       "who": "all", "hands_free": False, "patience": 1.5, "thinking": True, "style": ""})
         self.assertEqual((v.cfg.speech, v.installer.items["ear:cohere"].files[0].name), ("/x/speech", "cohere-transcribe-2.1B-v2.0-Q8_0.gguf"))
         v = self.asked("--voice-name", "ryan", "--voice-place", "0", "--voice-tone", "calmly", "--voice-speech", "off")
         self.assertEqual(v.cfg.fixed, {"voice": {"fr": "qwen3:ryan", "en": "qwen3:ryan"}, "voice_place": "card:0", "voice_style": "calmly"})

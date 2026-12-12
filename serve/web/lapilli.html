@@ -27,6 +27,7 @@
 <script defer src="web/lapilli-images.js"></script>
 <script defer src="web/lapilli-modeles.js"></script>
 <script defer src="web/lapilli-voix.js"></script>
+<script defer src="web/lapilli-voix-moi.js"></script>
 <script defer src="web/lapilli-voix-carte.js"></script>
 <script defer src="web/lapilli.js"></script>
 </head>
@@ -126,6 +127,7 @@
           <div class="voix__centre">
             <button type="button" class="voix__orbe" id="voix-orbe" aria-label="Interrupt, or say that you are done" data-fr-aria-label="Interrompre, ou dire que tu as fini"><canvas id="voix-canevas" aria-hidden="true"></canvas></button>
             <span class="voix__etat" id="voix-etat" role="status" aria-live="polite"></span>
+            <span class="voix__autre" id="voix-autre" role="status" hidden><span data-fr="Une autre voix, ignorée">Another voice, ignored</span><button type="button" class="btn btn--doux btn--petit" id="voix-autre-moi" data-fr="C&#x27;était moi">That was me</button></span>
           </div>
           <button type="button" class="btn btn--icone voix__cote" id="voix-fermer" title="Back to the keyboard (Esc)" data-fr-title="Revenir au clavier (Échap)" aria-label="Back to the keyboard" data-fr-aria-label="Revenir au clavier">
             <svg class="ic"><use href="web/lapilli-icons.svg#i-clavier"/></svg></button>
@@ -597,6 +599,27 @@
               <span class="champ__libelle" id="lib-vx-langue" data-fr="Langue que tu parles">Language you speak</span>
               <div class="segments segments--trois" id="vx-langue" role="radiogroup" aria-labelledby="lib-vx-langue"></div>
               <span class="doux petit" id="vx-langue-note"></span>
+            </div>
+            <div class="champ">
+              <span class="champ__libelle" id="lib-vx-qui" data-fr="Qui il écoute">Who it listens to</span>
+              <div class="segments segments--trois" id="vx-qui" role="radiogroup" aria-labelledby="lib-vx-qui"></div>
+              <span class="doux petit" id="vx-qui-note"></span>
+              <div class="vx-fichiers" id="vx-gens" hidden></div>
+              <div id="vx-gens-ligne" hidden><button type="button" class="btn btn--doux btn--petit" id="vx-gens-plus"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter une voix">Add a voice</span></button></div>
+              <div class="im-installer vx-moi" id="vx-moi" hidden>
+                <span class="im-installer__titre" data-fr="Enregistrer ta voix">Record your voice</span>
+                <p class="petit" data-fr="Lis ce texte à voix haute, avec ta voix et ton micro de tous les jours.">Read this aloud, with your everyday voice and your everyday microphone.</p>
+                <blockquote class="vx-moi__texte" id="vx-moi-texte"></blockquote>
+                <div class="vx-moi__mesure" id="vx-moi-mesure" hidden><div class="barre barre--fine"><div class="barre__plein" id="vx-moi-plein"></div></div><span class="petit" id="vx-moi-etat" role="status"></span></div>
+                <label class="vx-moi__nom" for="vx-moi-nom"><span class="petit" data-fr="Son nom">Its name</span><input class="entree" id="vx-moi-nom" type="text" maxlength="40" autocomplete="off"></label>
+                <p class="im-installer__note" id="vx-moi-note" hidden></p>
+                <div class="im-installer__pied">
+                  <button type="button" class="btn btn--accent btn--petit" id="vx-moi-go"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-micro"/></svg><span id="vx-moi-go-texte"></span></button>
+                  <button type="button" class="btn btn--accent btn--petit" id="vx-moi-fin" hidden data-fr="J&#x27;ai fini">I am done</button>
+                  <button type="button" class="btn btn--doux btn--petit" id="vx-moi-annuler" data-fr="Annuler">Cancel</button>
+                </div>
+                <p class="im-installer__note" data-fr="Le son reste dans le dossier de la voix, sur cette machine. Tu peux le réécouter et l&#x27;effacer.">The sound stays in the voice folder, on this machine. You can hear it again, and remove it.</p>
+              </div>
             </div>
             <div class="vx-groupes" id="vx-voix"></div>
             <div class="champ">

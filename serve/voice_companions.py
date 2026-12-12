@@ -27,7 +27,8 @@ from pathlib import Path
 
 from serve import ROOT
 from serve.engine import lifeline
-from serve.voice_listen import CLOSE, COMMIT, EVENT, FORGET, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND, read_message, write_message
+from serve.voice_listen import (ALONE, AT, BETWEEN, CLOSE, COMMIT, EVENT, FORGET, HEARD, LISTEN, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND,
+                                VOICE, read_message, write_message)
 
 RATE_IN, RATE_OUT = 16000, 24000             # what the microphones send and what the voices give: 16-bit mono
 
@@ -115,10 +116,11 @@ class Process:
 
 # ------------------------------------------------------------------------------------------------------- what listens
 class Microphone:
-    """One open microphone of the Detectors: its sound in, its events out (on_event, called from the reader's thread)."""
+    """One open microphone of the Detectors: its sound in, its events out (on_event, called from the reader's thread) and, with the
+    filter, the sound of the voice listened to (on_alone: a position, 16-bit samples), before the events that speak of it."""
 
-    def __init__(self, listener: "Detectors", ident: int, on_event):
-        self.listener, self.ident, self.on_event = listener, ident, on_event
+    def __init__(self, listener: "Detectors", ident: int, on_event, on_alone=None):
+        self.listener, self.ident, self.on_event, self.on_alone = listener, ident, on_event, on_alone
 
     def sound(self, pcm: bytes) -> None:
         self.listener.send(SOUND, self.ident, pcm)
@@ -137,6 +139,14 @@ class Microphone:
         """The turn that has just begun was nobody's: the voice's own echo."""
         self.listener.send(FORGET, self.ident)
 
+    def heard(self, begin: int, end: int) -> None:
+        """Words were said between these positions, a message: the sample of the voice that starts the conversation, for the filter."""
+        self.listener.send(HEARD, self.ident, BETWEEN.pack(begin, end))
+
+    def listen(self) -> None:
+        """The last turn that the filter refused is the one to listen to."""
+        self.listener.send(LISTEN, self.ident)
+
     def close(self) -> None:
         self.listener.mics.pop(self.ident, None)
         try:
@@ -149,10 +159,12 @@ class Detectors(Process):
     """serve/voice_listen.py as a process: each open microphone's sound sent, its events given back."""
     name = "the listening companion"
 
-    def __init__(self, python: str, packages: str, vad: str, turn: str, log: Path, threads: int = 4):
+    def __init__(self, python: str, packages: str, vad: str, turn: str, log: Path, threads: int = 4, isolate: str = "", prints: str = ""):
         super().__init__(log)
         # -E -s: neither this machine's Python variables nor a user's own packages reach it
-        self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--threads", str(threads), "--vad", vad, "--turn", turn]
+        self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--threads", str(threads), "--vad", vad, "--turn", turn,
+                     *(("--isolate", isolate, "--print", prints) if isolate else ())]
+        self.filters = bool(isolate)                         # it can listen to one voice only
         self.mics: dict[int, Microphone] = {}
         self.ids = itertools.count(1)
         self.lock = threading.Lock()                         # one message at a time into its pipe
@@ -175,6 +187,10 @@ class Detectors(Process):
         try:
             while (m := read_message(proc.stdout)) is not None:
                 kind, ident, data = m
+                if kind == ALONE:
+                    if (mic := self.mics.get(ident)) is not None and mic.on_alone is not None:
+                        mic.on_alone(AT.unpack_from(data)[0], data[AT.size:])
+                    continue
                 obj = json.loads(data)
                 if kind == READY:
                     ready.put(obj)
@@ -195,10 +211,13 @@ class Detectors(Process):
             except (OSError, ValueError):
                 raise self._died() from None
 
-    def microphone(self, on_event, **timing) -> Microphone:
-        mic = Microphone(self, next(self.ids), on_event)
+    def microphone(self, on_event, on_alone=None, voices=(), **want) -> Microphone:
+        """want: OPEN's JSON (serve/voice_listen.py); voices: those recorded here, 16 kHz, 16-bit, mono, when only they are listened to."""
+        mic = Microphone(self, next(self.ids), on_event, on_alone)
         self.mics[mic.ident] = mic
-        self.send(OPEN, mic.ident, json.dumps(timing).encode())
+        for pcm in voices:
+            self.send(VOICE, mic.ident, pcm)
+        self.send(OPEN, mic.ident, json.dumps(want).encode())
         return mic
 
 

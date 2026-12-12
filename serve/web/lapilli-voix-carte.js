@@ -35,6 +35,7 @@ const VoixCarte = (() => {
   const nomElement = (cle) => {
     const i = etat.items[cle], [sorte, x] = cle.split(":");
     if (cle === "listen") return tr("Listening", "Écoute");
+    if (cle === "filter") return tr("The filter of the other voices", "Le filtre des autres voix");
     if (sorte === "ear") return tr(`${i.label}, the ear`, `${i.label}, l'oreille`);
     if (surCarte(x)) return tr(`${MODELES[x][0]()}, nine voices`, `${MODELES[x][0]()}, neuf voix`);
     const [l, taille] = x.split("-");
@@ -88,8 +89,14 @@ const VoixCarte = (() => {
       b.dataset.son = moi ? (son.source ? "joue" : "attend") : "";
     }
   }
-  async function ecouter(voix, langue) {
-    const cle = `${langue} ${voix}`;
+  const ecouter = (voix, langue) => jouer(`${langue} ${voix}`, "api/voice/sample", {voice: voix, lang: langue});
+  const entendre = (id) => jouer(`people ${id}`, "api/voice/people/sound", {id});      // a voice recorded here
+  function enregistrer() {
+    taire();
+    VoixMoi.ouvrir((e) => { if (e) { etat = e; vu = ++numero; } dessiner(); }, etat.people.length ? "" : tr("Me", "Moi"));
+    dessiner();
+  }
+  async function jouer(cle, chemin, corps) {
     if (son && son.cle === cle) { taire(); return; }  // a second touch stops it
     taire();
     son = son || {ctx: new AudioContext()};
@@ -98,7 +105,7 @@ const VoixCarte = (() => {
     son.cle = cle;
     marquerSon();
     try {
-      const r = await fetch("api/voice/sample", {method: "POST", headers: entetes(true), body: JSON.stringify({voice: voix, lang: langue}), signal: c.signal});
+      const r = await fetch(chemin, {method: "POST", headers: entetes(true), body: JSON.stringify(corps), signal: c.signal});
       if (!r.ok) throw await refus(r);
       const x = await son.ctx.decodeAudioData(await r.arrayBuffer());
       if (son.controleur !== c) return;               // another voice was touched meanwhile
@@ -164,6 +171,7 @@ const VoixCarte = (() => {
     segments($v("langue"), [...etat.languages.map((l) => [l.id, l.name]), ["auto", tr("Either one", "Les deux")]], r.language, fixe("language"));
     $v("langue-note").textContent = r.language === "auto" ? tr("It hears which language you speak, and each answer is read by the voice of its own language.",
       "Il entend quelle langue tu parles, et chaque réponse est lue par la voix de sa langue.") : "";
+    dessinerQui();
     dessinerVoix();
     segments($v("parler"), [["libre", tr("Hands free", "Mains libres")], ["appui", tr("Push to talk", "Appuyer pour parler")]], r.hands_free ? "libre" : "appui", fixe("hands_free"));
     $v("parler-note").textContent = r.hands_free ? tr("It hears when you have finished. Speak to interrupt it.", "Il entend quand tu as fini. Parle pour l'interrompre.")
@@ -192,6 +200,29 @@ const VoixCarte = (() => {
     } else $v("https-adresses").hidden = true;
     dessinerDetail();
     planifier();
+  }
+
+  /** Who it listens to: one voice, those recorded here, everyone. */
+  function dessinerQui() {
+    const r = etat.settings, gens = etat.people, choisi = VoixMoi.ouvert() && !gens.length ? "known" : r.who;
+    segments($v("qui"), [["near", tr("One voice", "Une seule voix")], ["known", tr("My voice", "Ma voix")], ["all", tr("Everyone", "Tout le monde")]], choisi, fixe("who"));
+    $v("qui-note").textContent = choisi === "near" ? tr("It follows the voice that starts the conversation and ignores the others. With a television on, record your voice instead.",
+      "Il suit la voix qui commence la conversation et ignore les autres. Avec une télé allumée, enregistre plutôt ta voix.")
+      : choisi === "all" ? tr("It hears the whole room, a television too.", "Il entend toute la pièce, la télé aussi.")
+        : gens.length ? tr("It listens to the voices recorded here only, even with a television on.", "Il n'écoute que les voix enregistrées ici, même avec une télé allumée.") : "";
+    $v("gens").hidden = choisi !== "known" || !gens.length;
+    $v("gens-ligne").hidden = $v("gens").hidden || VoixMoi.ouvert();
+    const lignes = gens.map((p) => {
+      const nom = esc(p.name), sur = effacer === `people:${p.id}`;
+      return `<div class="vx-fichier"${sur ? " data-sur" : ""}><span class="vx-fichier__nom"><span>${nom}</span><span class="doux petit">${nf(p.s)}\u00a0s</span></span><span class="vx-fichier__actions">` +
+        (sur ? `<span class="vx-fichier__sur">${tr("Remove it?", "L'effacer\u00a0?")}</span><button type="button" class="btn btn--doux btn--petit" data-garder>${tr("Cancel", "Annuler")}</button>` +
+            `<button type="button" class="btn btn--accent btn--petit" data-oublier="${p.id}">${tr("Remove", "Effacer")}</button>`
+          : `<button type="button" class="btn btn--icone btn--mini" data-ecouter="${p.id}" title="${tr("Hear it", "L'écouter")}" aria-label="${esc(tr(`Hear ${p.name}`, `Écouter ${p.name}`))}">${ic("jouer")}</button>` +
+            `<button type="button" class="btn btn--icone btn--mini" data-demander="${p.id}" title="${tr("Remove it", "L'effacer")}" aria-label="${esc(tr(`Remove ${p.name}`, `Effacer ${p.name}`))}">${ic("corbeille")}</button>`) +
+        "</span></div>";
+    }).join("");
+    if ($v("gens")._lignes !== lignes) $v("gens").innerHTML = $v("gens")._lignes = lignes;      // a button under a finger is not replaced
+    VoixMoi.dessiner();
   }
 
   function dessinerTelechargement(manque, j) {
@@ -428,6 +459,25 @@ const VoixCarte = (() => {
         if (v && etat.settings.voice[l] !== v) neuf[l] = v;
       }
       if (Object.keys(neuf).length) { taire(); changer({voice: neuf}); }
+    };
+    $v("qui").onclick = (e) => {
+      const b = e.target.closest("[data-v]");
+      if (!b) return;
+      if (b.dataset.v === "known" && !etat.people.length) { enregistrer(); return; }
+      if (VoixMoi.ouvert()) VoixMoi.fermer();
+      if (b.dataset.v !== etat.settings.who) changer({who: b.dataset.v}); else dessiner();
+    };
+    $v("gens-plus").onclick = enregistrer;
+    $v("gens").onclick = async (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.ecouter) { entendre(b.dataset.ecouter); return; }
+      effacer = b.dataset.demander ? `people:${b.dataset.demander}` : null;
+      if (b.dataset.oublier) {
+        taire();
+        try { etat = await (await appeler("api/voice/people/remove", {id: b.dataset.oublier})).json(); vu = ++numero; } catch (err) { annonce("erreur", tr("It could not be removed", "Impossible de l'effacer"), raisonDe(err), 8000); }
+      }
+      dessiner();
     };
     $v("parler").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && (b.dataset.v === "libre") !== etat.settings.hands_free) changer({hands_free: b.dataset.v === "libre"}); };
     $v("patience").oninput = () => { $v("o-patience").textContent = `${nf(+$v("patience").value, 1)}\u00a0s`; };

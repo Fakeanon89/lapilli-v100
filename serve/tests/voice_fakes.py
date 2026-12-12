@@ -27,8 +27,8 @@ flow_lm:
   lookup_table:
     tokenizer_path: hf://x/tokenizer.json@1
 """
-EVERYTHING = {"listen", "ear:cohere-nano", "ear:cohere", "voice:fr", "voice:fr-24l", "voice:en", "voice:qwen3", "voice:qwen3-1.7b"}
-SMALL_EAR = EVERYTHING - {"ear:cohere"}      # the processor's alone: no card is chosen for it
+EVERYTHING = {"listen", "filter", "ear:cohere-nano", "ear:cohere", "voice:fr", "voice:fr-24l", "voice:en", "voice:qwen3", "voice:qwen3-1.7b"}
+SMALL_EAR = EVERYTHING - {"ear:cohere", "filter"}     # the processor's alone: no card is chosen for it; and everyone is heard
 
 
 class Svc:

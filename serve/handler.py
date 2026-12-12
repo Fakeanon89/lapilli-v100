@@ -840,9 +840,10 @@ def make_handler(target: Service | Router):
                     self._json(200, uc.choose(req.get("on")))
                     return
                 if path in ("/api/voice", "/api/voice/sample", "/api/voice/install", "/api/voice/install/cancel",
-                            "/api/voice/remove"):
+                            "/api/voice/remove", "/api/voice/people", "/api/voice/people/sound", "/api/voice/people/remove"):
                     # (Lapilli, v0.14) About > Voice: the settings, a voice's sample (▶), its files downloaded from the catalog
-                    # (serve/voice_catalog.py), never an address, or removed; from this server's page only
+                    # (serve/voice_catalog.py), never an address, or removed; the voices recorded here (serve/voice_people.py); from this
+                    # server's page only
                     if not self._own_page("the voice can be set"):
                         return
                     v = getattr(router, "voice", None)
@@ -853,6 +854,9 @@ def make_handler(target: Service | Router):
                     try:
                         if path == "/api/voice/sample":
                             out = v.sample(str(req.get("voice") or ""), str(req.get("lang") or ""))
+                        elif path.startswith("/api/voice/people"):
+                            out = (v.record(req.get("name"), req.get("sound")) if path == "/api/voice/people"
+                                   else v.forget(req.get("id")) if path == "/api/voice/people/remove" else v.recorded(req.get("id")))
                         else:
                             out = (v.change(req) if path == "/api/voice" else v.install(req.get("items"), req.get("accept"))
                                    if path == "/api/voice/install" else v.install_cancel() or {} if path == "/api/voice/install/cancel"

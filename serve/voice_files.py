@@ -29,10 +29,18 @@ RUNTIME_VERSION = "3.11.18-20261211-2.4.6-1.32.0"
 SILERO_VAD = ("https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad_16k_op15.onnx",
               1250932, "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b")
 
+# the print of a voice: CAM++, as sherpa-onnx's authors made it ONNX
+VOICE_PRINT = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+               28281165, "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b")
+
 # Hugging Face repositories: key -> repository, revision, {file: (bytes, SHA-256)}
 REPOS = {
     "smart-turn": ("pipecat-ai/smart-turn-v3", "f766f81d3cfdf7737ac64aad813d91bbfd56bf93", {
         "smart-turn-v3.2-cpu.onnx": (8679182, "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"),
+    }),
+    "voxlock": ("arbazsiddiqui/voxlock", "2413b292bc2c337bfc19a9802aaf3e011e68e9c4", {
+        "onnx/v2/enroll.onnx": (21023799, "81f305c9b7a32f13d1401f53bb4c6301826a607c9e807e60912f36ef1b9fae29"),
+        "onnx/v2/chunk_int8.onnx": (56560589, "c50ffdc8d723fd4f91cb08889f3d0143491f95967b705f35c444a0b4afe88172"),
     }),
     "cohere-nano": ("sakasegawa/cohere-transcribe-2.0-nano-GGUF", "4155e4a616703c5ca9c62e75b3fb73c12abaaecf", {
         "cohere-transcribe-456M-v2.0-Q8_0.gguf": (493259520, "5c697c255404e2dfc006c96500d34db677f2c750172065f5ff1ff3ce982fc672"),
