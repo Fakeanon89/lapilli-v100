@@ -105,7 +105,10 @@ class Talk(Case):
         c = self.client()
         c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(0.8))
         c.until("speech")
-        c.hear(sound(0.4))                                                                            # half the patience: its words are whole
+        c.ws.sock.settimeout(1.0)
+        self.assertIsNone(c.ws.receive())                                                             # not yet
+        c = self.client()
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(1.2))               # half the patience: its words are whole
         c.until("heard")
         self.assertEqual(c.got[-2]["why"], "over")
 

@@ -2816,8 +2816,9 @@ function messagesDe(liste, sansReflexion = false) {
   for (const m of liste) {
     if (estNoeud(m)) { out.push({role: "user", content: COMPACTION.GABARIT + m.texte}); continue; }   // the summary, framed
     if (m.role === "user") {
-      // (v0.14) a message that turns the conversation spoken, or typed again, tells the model so (Voix.consigne)
-      const texteMsg = [m.consigne ? `[${m.consigne}]` : "", m.texte, ...(m.fichiers || []).map(blocFichier)].filter((s) => s).join("\n\n");
+      // (v0.14) a message that turns the conversation spoken, or typed again, tells the model so (Voix.consigne); one that cut off
+      // its answer tells it how far it was heard
+      const texteMsg = [m.consigne ? `[${m.consigne}]` : "", m.coupe ? `[${m.coupe}]` : "", m.texte, ...(m.fichiers || []).map(blocFichier)].filter((s) => s).join("\n\n");
       // its images as bytes, after its text; an image this browser no longer keeps (storage full) is mentioned
       // to the model instead of vanishing
       const imgs = m.images || [];
@@ -2841,7 +2842,7 @@ function messagesDe(liste, sansReflexion = false) {
   }
   return out;
 }
-async function envoyer(dit = null) {                 // dit: {texte}, what was said in a voice conversation; else the input's text
+async function envoyer(dit = null) {                 // dit: {texte, coupe}, what was said in a voice conversation; else the input's text
   const texte = dit ? dit.texte : $("saisie").value.trim();
   if ((!texte && !pieces.length) || enCours || compactage) return;
   let c = convCourante();
@@ -2854,7 +2855,7 @@ async function envoyer(dit = null) {                 // dit: {texte}, what was s
                    images: pieces.filter((p) => p.image).map((p) => ({nom: p.nom, image: p.image, l: p.l, h: p.h})),
                    temps: Date.now()};
   const precedent = c.messages.filter((m) => m.role === "user" && !estNoeud(m)).pop();
-  if (dit) message.parle = true;
+  if (dit) { message.parle = true; if (dit.coupe) message.coupe = dit.coupe; }
   if (!!dit !== !!(precedent && precedent.parle)) { const k = dit ? Voix.consigne() : Voix.finConsigne(); if (k) message.consigne = k; }
   // (our llama.cpp interface) near the end of the context, compact first: the message waits, then goes on the reduced context
   const car = texte.length + pieces.reduce((n, p) => n + (p.image ? 0 : String(p.texte || "").length), 0);

@@ -56,9 +56,10 @@ FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
 
 def silence_to_wait(p: float, left: bool, patience: float) -> float:
     """The seconds of silence that end a turn, from how its voice sounds at the pause and from its words. Both finished: none.
-    Only the words: half the patience. Words left in the air: all of it. Measured on requests spoken in French (MInDS-14): the voice
-    alone (Smart Turn) makes one true end in ten wait, half as long this way, and takes for whole some sentences cut in their middle,
-    which the words hold."""
+    Only the words: half the patience. Words left in the air: all of it. Measured on 846 requests people spoke to a bank, in French and
+    in English (MInDS-14): the words never took a true end for a sentence in the air; the voice alone (Smart Turn) doubts one true end in
+    ten in French and one in three in English. Waiting less there (0.6 s of 2) answers those 0.4 s sooner and cuts more of the people
+    who go on, one in twelve: being cut is worse than waiting."""
     if left:
         return patience
     return 0.0 if p >= SOUNDS_OVER else patience / 2

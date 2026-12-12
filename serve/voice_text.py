@@ -488,7 +488,12 @@ _FILLERS = rf"(?<![\w'’-]){_FILLER}(?:[\s,.…]+{_FILLER})*(?![\w'’-])"
 _LAST_FILLER = re.compile(rf"(?:^|[\s,.…]){_FILLER}[\s.,…?!]*$", re.IGNORECASE)
 _A_FILLER = re.compile(rf"([,;.?!]|^)?\s*{_FILLERS}\s*([,;]|\.\.\.|…)?\s*(\w?)", re.IGNORECASE)
 _AGAIN = re.compile(rf"\b([\w'’-]+(?:\s+[\w'’-]+){{0,3}})[\s,]+{_FILLERS}[\s,]+\1\b", re.IGNORECASE)     # « je suis, euh, je suis »
-# said twice in a row, a stammer: never « nous nous », « vous vous », « très très »
+# several words said twice in a row, « pouvez-vous pouvez-vous »: a stammer too, unless they are figures someone dictates
+_TWICE = re.compile(r"\b(\w+['’-][\w'’-]+|[\w'’-]+(?:\s+[\w'’-]+){1,3})\s+\1\b", re.IGNORECASE)
+_FIGURES = frozenset("""zéro un une deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize vingt vingts trente quarante cinquante
+                        soixante cent cents mille et zero oh one two three four five seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen
+                        seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand and""".split())
+# one small word said twice: never « nous nous », « vous vous », « très très »
 _STAMMER = re.compile(r"\b(je|tu|il|elle|on|le|la|les|un|une|des|du|de|et|que|qui|à|au|aux|dans|pour|sur|avec|mon|ma|mes|ce|cette|est|the|an?|and|of|to|"
                       r"in|is|i|it|my|for|on|with)(?:\s+\1\b)+", re.IGNORECASE)
 
@@ -512,6 +517,7 @@ def without_fillers(text: str) -> str:
             return f"{before} {letter.upper()}"
         return f"{before or (after if after in (',', ';') else '')} {letter}"
     text = _A_FILLER.sub(gone, _AGAIN.sub(r"\1", text))
+    text = _TWICE.sub(lambda m: m[0] if all(w.isdigit() or w in _FIGURES for w in re.findall(r"\w+", m[1].lower())) else m[1], text)
     text = re.sub(r"\s+([,;.…])", r"\1", re.sub(r"\s+", " ", _STAMMER.sub(r"\1", text))).strip(" ,;")
     if left:
         text = text.rstrip(" ,;.?!…") + "…"

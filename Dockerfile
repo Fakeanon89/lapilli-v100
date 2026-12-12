@@ -80,7 +80,7 @@ FROM nvidia/cuda:${CUDA_TAG}-runtime-ubuntu24.04
 # the engine links. python3 is what the venv's python points at.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates python3 \
+        ca-certificates libgomp1 python3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/basalt

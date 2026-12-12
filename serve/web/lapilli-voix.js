@@ -112,10 +112,16 @@ const Voix = (() => {
       moi.micro.connect(bas.destination);           // it plays nothing: connected, so that every browser runs it
       for (const p of moi.flux.getAudioTracks()) p.onended = () => { if (s === moi) fermer(tr("The microphone was unplugged.", "Le micro a été débranché.")); };
       brancher(moi);
-      if (navigator.wakeLock) navigator.wakeLock.request("screen").then((v) => { if (s === moi) moi.veille = v; else v.release(); }).catch(() => {});
+      veiller();
     } catch (e) {
       if (s === moi) fermer(refusMicro(e)); else lacher(moi);
     }
+  }
+
+  /** A phone's screen stays on while one talks, and again when one comes back to the page: leaving it gives that up. */
+  function veiller() {
+    const moi = s;
+    if (moi && navigator.wakeLock && document.visibilityState === "visible") navigator.wakeLock.request("screen").then((v) => { if (s === moi) moi.veille = v; else v.release(); }).catch(() => {});
   }
 
   function brancher(moi) {
@@ -130,7 +136,7 @@ const Voix = (() => {
       if (typeof data === "string") recu(JSON.parse(data));
       else {
         const id = new DataView(data).getUint32(0, true);
-        if (moi.rep && id === moi.rep.id) { const son = data.slice(8); moi.voix.port.postMessage({id, son}, [son]); }
+        if (moi.rep && id === moi.rep.id) { const son = data.slice(8); moi.rep.recu += son.byteLength / 2 / RATE; moi.voix.port.postMessage({id, son}, [son]); }
       }
     };
     ws.onclose = (e) => {
@@ -192,6 +198,8 @@ const Voix = (() => {
       if (m.lang) s.langue = m.lang;
       s.mesures = {oreille: m.ms, parole: m.seconds, fin: performance.now() - 1000 * (m.quiet || 0)};      // fin: their last word
       if (m.text.trim()) tour(m.text.trim()); else reprendre();
+    } else if (m.type === "saying") {
+      if (s.rep && s.rep.id === m.id) s.rep.phrases.push({texte: m.text, debut: s.rep.recu});
     } else if (m.type === "spoken") {
       if (s.rep && s.rep.id === m.id) { s.rep.dite = true; s.rep.total = m.s; finReponse(); }
     } else if (m.type === "error") {
@@ -217,7 +225,8 @@ const Voix = (() => {
   // ------------------------------------------------------------------------------------------------------------- a turn
   /** What was said becomes a message: a new one, or the rest of the last one when its answer was not listened to. */
   async function tour(texte) {
-    const moi = s, r = s.rep, c = convCourante();
+    const moi = s, r = s.rep, c = convCourante(), coupe = r ? jusquOu(r) : s.coupee;
+    s.coupee = null;
     dire("hush");
     s.voix.port.postMessage({ordre: "vider"});
     s.tenu = false; s.rep = null;
@@ -232,14 +241,30 @@ const Voix = (() => {
       c.messages.splice(k + 1);
       avant.texte = `${avant.texte} ${texte}`;
       demander(c);
-    } else envoyer({texte});
+    } else envoyer({texte, coupe: coupe && interrompu(coupe)});
   }
+
+  /** An answer cut off: the last words of it that were heard; null when it was heard to its end, or not at all. */
+  function jusquOu(r) {
+    if (r.entendu < REPRISE_S || (r.dite && r.entendu > r.recu - 0.4)) return null;
+    let i = r.phrases.length - 1;
+    while (i >= 0 && r.phrases[i].debut >= r.entendu) i--;
+    if (i < 0) return null;
+    const net = (t) => t.replace(/```[\s\S]*?(```|$)/g, " ").replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();      // as it was said: without its signs
+    const p = r.phrases[i], fin = i + 1 < r.phrases.length ? r.phrases[i + 1].debut : r.recu, t = net(p.texte);
+    const n = Math.round(t.length * Math.min(1, (r.entendu - p.debut) / Math.max(0.1, fin - p.debut)));
+    const dit = n >= t.length ? t : t.slice(0, n).replace(/\S*$/, "");                                // a word cut in two was not heard
+    return `${i ? net(r.phrases[i - 1].texte) : ""} ${dit}`.trim().split(" ").slice(-12).join(" ").replace(/[\s,;:]+$/, "") || null;
+  }
+  const interrompu = (mots) => (s.langue === "fr" ? `Je t'ai coupé la parole\u00a0: je n'ai entendu ta réponse que jusqu'à «\u00a0${mots}\u00a0».`
+    : `I interrupted you: I only heard your answer up to "${mots}".`);
 
   // called by lapilli.js: an answer begins, its words, its end
   function commence(en) {
     if (!s || !s.pret) return;
     if (s.rep) { dire("hush"); s.voix.port.postMessage({ordre: "vider"}); }
-    s.rep = {id: ++s.id, m: en.m, c: en.c, entendu: 0, debute: false, dite: false, finie: false, joue: false};
+    s.rep = {id: ++s.id, m: en.m, c: en.c, entendu: 0, recu: 0, phrases: [], debute: false, dite: false, finie: false, joue: false};
+    s.coupee = null;
     repos();
   }
   function ecrit(texte) { if (s && s.rep) dire("say", {id: s.rep.id, text: texte}); }
@@ -253,6 +278,7 @@ const Voix = (() => {
 
   function taire() {
     if (!s || !s.rep) return;
+    s.coupee = jusquOu(s.rep);                       // for the next message
     dire("hush");
     s.voix.port.postMessage({ordre: "vider"});
     s.tenu = false; s.rep = null;
@@ -365,6 +391,7 @@ const Voix = (() => {
     });
     addEventListener("keyup", (e) => { if (s && s.tient && e.key === " ") { e.preventDefault(); relacher(); } });
     addEventListener("blur", relacher);
+    document.addEventListener("visibilitychange", veiller);
     addEventListener("pagehide", () => { if (s) { const x = s; s = null; lacher(x); } });
   }
 

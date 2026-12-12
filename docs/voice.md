@@ -78,8 +78,10 @@ language.
 ## When you have finished
 
 A silence is not the end of a sentence. At each pause, two things are looked at: how the voice sounds, and what the words say. Both
-finished, it answers at once. Words left in the air (*I would like…*, or a last « um »): it waits, two seconds by default (**Patience**).
-If you go on after it has started to answer, it stops, and what you add joins the same message.
+finished, it answers at once. A whole sentence said as if more was coming: it waits a second. Words left in the air (*I would like…*, or a last
+« um »): it waits for the rest, two seconds. **Patience** sets both.
+If you go on after it has started to answer, it stops, and what you add joins the same message. Interrupt it later, and the model is told how
+far you heard: « that one », said in the middle of a list, is the one you had just heard.
 
 Noises are no messages: of 2,000 everyday noises (ESC-50: coughs, sneezes, doors, dogs, keyboards), 18 ended in words. Neither are « mm-hmm »
 nor a laugh: the voice goes on.

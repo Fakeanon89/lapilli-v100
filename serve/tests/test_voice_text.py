@@ -159,12 +159,15 @@ class Fillers(unittest.TestCase):
                 ("C'est fait. Euh vous voulez autre chose ?", "C'est fait. Vous voulez autre chose ?"), ("Non euh euh, si.", "Non, si."),
                 ("Je vous appelle car je suis euh je suis partie en Suède.", "Je vous appelle car je suis partie en Suède."),
                 ("au niveau des des retraits, et et si je peux", "Au niveau des retraits, et si je peux"), ("Euh...", ""), ("Euh, hum.", ""),
+                ("Pouvez-vous pouvez-vous m'aider ?", "Pouvez-vous m'aider ?"), ("Est-ce que est-ce qu'on peut", "Est-ce que est-ce qu'on peut"),
+                ("I would like I would like to pay.", "I would like to pay."),
                 ("I I want to, um, pay my my bill, uh.", "I want to, pay my bill…")):
             self.assertEqual(vt.without_fillers(raw), want)
 
     def test_words_are_left_alone(self):
         for s in ("Nous nous sommes vus, vous vous trompez.", "Le museum et l'humeur du maximum.", "Il est très très tard.", "Non, non.", "Ah bon ?",
-                  "L'été, c'est où ?", "Hein ?", "D'un euro à l'autre.", "Hello there."):
+                  "L'été, c'est où ?", "Hein ?", "D'un euro à l'autre.", "Hello there.",
+                  "Mon code est 12 34 12 34.", "Le vingt-deux vingt-deux.", "Zéro six zéro six douze."):
             self.assertEqual(vt.without_fillers(s), s)
 
 
