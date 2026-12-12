@@ -98,9 +98,10 @@ far you heard: « that one », said in the middle of a list, is the one you had 
 
 Speak over the voice, and it stops; a touch of the orb does the same. With a loudspeaker, the microphone hears the voice too. Browsers take
 it out, not at once and not all; so the server, which knows what the voice is saying and when, does not take its echo for you either.
-Measured with the loudspeaker's sound coming back in a small room, in Chromium and Firefox: the voice answers to its end without hearing
-itself, even where nothing takes the echo out (a browser without echo cancellation). The page then says so, once: with headphones, or a
-lower volume, you are heard better.
+Measured with the loudspeaker's sound coming back in a small room (a simulated one), in Chromium and Firefox: thirty answers of fifteen
+seconds, nobody speaking. The voice hesitated for half a second now and then, mostly in its first seconds, while the browser learns the room.
+It answered itself once, where nothing took the echo out and the sound card had just lost a moment. Where the echo stays, the page says so,
+once: with headphones, or a lower volume, you are heard better.
 
 A word said wholly under the voice counts when it is for it: *stop*, *wait*, *no*, or *yes* when it has just asked you something. Otherwise it
 goes on.
