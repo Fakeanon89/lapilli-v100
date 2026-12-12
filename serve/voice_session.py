@@ -54,7 +54,8 @@ PAUSE_S = Timing.pause                       # the silence a pause is said after
 SOUNDS_OVER = 0.5                            # Smart Turn's probability from which a voice sounds finished
 WRITTEN_S = 8.0                              # a turn longer than this is written down a part at a time, at its pauses
 FEW_S = 2.0                                  # sound shorter than this holds a few words: too few to tell their language
-ECHOES = 12                                  # the voice heard itself this many times, a second and a half of it: the page says so
+ECHOES, ECHOES_S = 12, 10                    # the voice heard itself this many times in this many seconds: the page says so, once
+ECHO_AFTER_S = 0.5                           # a turn that begins this soon after the voice may still be its last word
 FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
 
 
@@ -88,7 +89,9 @@ class Session:
         self.sent: dict[int, float] = {}                     # seconds of sound sent, and heard, by answer
         self.played: dict[int, float] = {}
         self.echo = Echo()                                   # the voice in its own microphone
-        self.quiet_at: int | None = 0                        # where that was when the voice went silent last; None while it is heard
+        self.echoes: collections.deque = collections.deque(maxlen=ECHOES)      # where it was heard there last; None once it was said
+        self.quiet_at: int | None = None                     # where the microphone was when the voice went silent last, if it did since
+        self.heard_now = False                               # the voice is heard, as the page says
         self.late = 0.0                                      # the loudspeaker's own delay
 
     # ---------------------------------------------------------------------------------------------------- the client
@@ -162,6 +165,7 @@ class Session:
         with self._sound_lock:
             self._sound.clear()
             self._base = 0
+            self.echo, self.quiet_at = Echo(), None          # their positions were the ones of before
             self.mic = self.voice.listening().microphone(self.events.put, hold=self.hold,
                                                          patience=self.voice.settings["patience"])
 
@@ -178,8 +182,9 @@ class Session:
             if kind == "playing":
                 on = m.get("on") is True
                 self.mic.playing(on)
-                self.quiet_at = None if on else self.position()
-                self.echo.playing(on, self.position())
+                at = self.position()
+                self.heard_now, self.quiet_at = on, self.quiet_at if on else at
+                self.echo.playing(on, at)
                 self.late = min(1.0, max(0.0, float(m.get("late") or 0.0)))
             elif kind == "played":
                 seconds = float(m["s"])
@@ -240,7 +245,7 @@ class Session:
         now = self.position()
         if self.hold or not self.echo.begins(self.cut(now - int(WINDOW_S * RATE_IN), now), now):
             return False
-        self._echoed()
+        self._echoed(now)
         try:
             self.mic.forget()
         except CompanionError:                               # "lost" follows
@@ -251,17 +256,20 @@ class Session:
         """Whether a turn begun over the voice, paused now, is what the browser left of the voice. Not when its words are for the voice:
         they tell it to stop, or answer it."""
         end = e["to"] - int(PAUSE_S * RATE_IN)               # their last word's
-        after = (end - (self.quiet_at if self.quiet_at is not None else end)) / RATE_IN - self.late
+        after = 0.0 if self.heard_now or self.quiet_at is None else (end - self.quiet_at) / RATE_IN - self.late
         if self.hold or meant(text, lang or self.tongue, self.echo.sentences()):
             return False
         if not self.echo.left(self.cut(min(end - 1, e["from"] + int((Timing.pre_roll - 0.1) * RATE_IN)), end), end, after):
             return False
-        self._echoed()
+        self._echoed(end)
         return True
 
-    def _echoed(self) -> None:
-        if self.echo.count == ECHOES:
-            self.tell("echo")
+    def _echoed(self, at: int) -> None:
+        if self.echoes is not None:
+            self.echoes.append(at)
+            if len(self.echoes) == ECHOES and at - self.echoes[0] < ECHOES_S * RATE_IN:
+                self.echoes = None
+                self.tell("echo")
 
     def cut(self, start: int, end: int) -> bytes:
         """The sound between two positions the detectors gave."""
@@ -277,7 +285,7 @@ class Session:
         while (e := self.events.get()) is not None and not self.over.is_set():
             kind = e["e"]
             if kind == "start":
-                over = self.quiet_at is None
+                over = self.heard_now or self.quiet_at is not None and self.position() - self.quiet_at < ECHO_AFTER_S * RATE_IN
                 nobody = self._is_echo()
             if nobody and kind != "lost":
                 continue

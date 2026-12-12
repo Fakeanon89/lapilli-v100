@@ -75,7 +75,6 @@ class Echo:
         self.seconds = 0.0                   # of voice heard in all, the span under way apart
         self.delay: float | None = None      # what the voice's echo comes back after, once it is known
         self.clues: list[tuple] = []         # the last sounds very like the voice: (where, the delay of each)
-        self.count = 0                       # how many times the voice was heard in the microphone
 
     def says(self, ident: int, text: str) -> None:
         """The voice begins this sentence of this answer."""
@@ -164,25 +163,20 @@ class Echo:
     def begins(self, pcm: bytes, position: int) -> bool:
         """Whether the sound that begins a turn is the voice itself."""
         if self.delay is not None and self.likeness(pcm, position)[0] >= LIKE_THERE:
-            self.count += 1
             return True
         like, delay = self.likeness(pcm, position, there=False)
         self._clue(like, delay, position)
-        echo = like >= (LIKE_AT_FIRST if self.delay is None and self.lately(position) < AT_FIRST_S else LIKE)
-        self.count += echo
-        return echo
+        return like >= (LIKE_AT_FIRST if self.delay is None and self.lately(position) < AT_FIRST_S else LIKE)
 
     def left(self, pcm: bytes, position: int, after: float) -> bool:
         """Whether a turn said under the voice, its last word this many seconds after the voice went silent, is what a browser left of it."""
         like, delay = self.likeness(pcm, position, there=False)
         self._clue(like, delay, position)
         longest, least = LEFT
-        echo = after <= longest and like >= (LEFT_BRIEF if len(pcm) < 2 * BRIEF_S * RATE_IN else least)
-        if not echo and self.delay is not None:
-            longest, least = LEFT_THERE
-            echo = after <= longest and self.likeness(pcm, position)[0] >= least
-        self.count += echo
-        return echo
+        if after <= longest and like >= (LEFT_BRIEF if len(pcm) < 2 * BRIEF_S * RATE_IN else least):
+            return True
+        longest, least = LEFT_THERE
+        return self.delay is not None and after <= longest and self.likeness(pcm, position)[0] >= least
 
     def _clue(self, like: float, delay: float, position: int) -> None:
         """A sound this like the voice says what its echo's delay may be; two that agree, half a second apart, are believed, until two others

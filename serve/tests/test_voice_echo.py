@@ -72,7 +72,6 @@ class Likeness(unittest.TestCase):
         self.assertAlmostEqual(e.delay, 0.06, delta=0.033)
         self.assertTrue(all(echo for s, echo in said if s < 3.0), said)
         self.assertFalse(any(echo for s, echo in said if s > 3.3), said)                     # they began at 3 s
-        self.assertEqual(e.count, sum(echo for _, echo in said))
 
     def test_the_delay_moves(self):
         """A sound card lost a moment: the echo comes back later from then on, and two words are enough to know it."""
