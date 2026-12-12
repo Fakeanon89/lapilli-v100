@@ -82,7 +82,7 @@ const Voix = (() => {
     const non = empechement();
     if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
     const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
-                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null, avant: [], relache: 0};
+                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null, avant: [], relache: 0, attente: []};
     $("saisie-form").hidden = true;
     $("voix").hidden = false;
     $("voix-micro").setAttribute("aria-pressed", "false");
@@ -296,7 +296,7 @@ const Voix = (() => {
     const i = r && c === r.c ? c.messages.indexOf(r.m) : -1;
     const avant = i > 0 && i === c.messages.length - 1 && r.entendu < REPRISE_S ? c.messages[i - 1] : null;
     if (enCours) enCours.controleur.abort();
-    while (enCours || compactage) await new Promise((f) => setTimeout(f, 15));
+    while (enCours || compactage) await new Promise((f) => moi.attente.push(f));      // looked at with each piece of the microphone
     if (s !== moi) return;                           // closed meanwhile: what was said is not sent without its speaker
     if (avant && avant.parle) {
       const k = c.messages.indexOf(avant);
@@ -380,6 +380,7 @@ const Voix = (() => {
   // ------------------------------------------------------------------------------------------------------- the microphone
   const AVANT = 10;                                  // push to talk: the pieces kept from before the button, a third of a second
   function entendu(d) {
+    for (const f of s.attente.splice(0)) f();        // (a timer would sleep for a second in a page behind another)
     if (s.coupe || s.rep) s.avant.length = 0;        // (not what the voice says)
     if (s.coupe) return;
     if (!s.tient || s.appui) {
