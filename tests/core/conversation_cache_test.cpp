@@ -634,6 +634,23 @@ int run_conversation_cache_test() {
         shed = cache.evict_until_fits([&] { return ++calls >= 2; });
         check(shed == 1 && cache.slot_size() == 1 && cache.size() == 1, "slot-shed: a budgeted park goes before a slot's");
     }
+    {
+        // the latest turn of a conversation: what a prompt must keep of it to go on in its slot
+        auto cp = [](std::vector<int32_t> ids, ConversationCheckpoint::Source source) {
+            ConversationCheckpoint c;
+            c.source = source;
+            c.ids = std::move(ids);
+            return c;
+        };
+        const ConversationCheckpoint root = cp({1, 2}, ConversationCheckpoint::kRoot);
+        const ConversationCheckpoint turn = cp({1, 2, 3}, ConversationCheckpoint::kTurnEnd);
+        check(!conversation_keeps_latest_turn({root}, 2), "a root alone is not a turn");
+        check(!conversation_keeps_latest_turn({root, turn}, 2), "sharing the root does not keep the latest turn");
+        check(conversation_keeps_latest_turn({root, turn}, 3), "a prompt past the turn's end keeps it");
+        check(!conversation_keeps_latest_turn({root, turn, cp({1, 2, 3, 4, 5}, ConversationCheckpoint::kTurnEnd)}, 4),
+              "an earlier turn is not the latest");
+        check(!conversation_keeps_latest_turn({}, 0), "no checkpoint, no turn");
+    }
     std::printf("conversation_cache_test: %d checks passed\n", checks);
     return 0;
 }

@@ -251,6 +251,19 @@ struct ConversationCheckpoint {
     }
 };
 
+/// Whether a prompt that keeps a conversation's first `kept` tokens keeps its latest turn: a shared root (the system
+/// prompt) alone is not a continuation of it.
+inline bool conversation_keeps_latest_turn(const std::vector<ConversationCheckpoint>& checkpoints, int64_t kept) {
+    int64_t root = 0, turn = 0;
+    for (const auto& c : checkpoints) {
+        const int64_t pos = (int64_t) c.ids.size();
+        if (pos > kept) return false;
+        if (c.source == ConversationCheckpoint::kRoot) root = std::max(root, pos);
+        if (c.source == ConversationCheckpoint::kTurnEnd) turn = std::max(turn, pos);
+    }
+    return turn > root;
+}
+
 // Identity-layout K/V pages and completed indexer rows. For streamed layers the
 // source is the authoritative host pool, NOT the replaceable VRAM slots.
 struct ConversationKv {
