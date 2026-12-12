@@ -1,5 +1,7 @@
 """(Lapilli, v0.14) The voice's manager: its settings (the page's, kept; the command line's, which win), what it starts, where and
 when it stops it. The companions are processes: the stand-ins of fixtures/voice."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -250,8 +252,11 @@ class Running(Case):
             with self.subTest(falls=falls), mock.patch.dict(os.environ, {"FAKE_SPEECH_DIES_ON_A_CARD": falls}):
                 v = self.voice(0)
                 v.change({"on": True, "language": "fr", "voice": {"fr": "qwen3:ryan"}})
-                v.warm("fr")                                                 # the conversation starts all the same
-                self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")      # and the sentence is not lost
+                log = io.StringIO()
+                with contextlib.redirect_stdout(log):
+                    v.warm("fr")                                             # the conversation starts all the same
+                    self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")      # and the sentence is not lost
+                self.assertRegex(log.getvalue(), r"\[server\] error: voice: cohere on card 1: the ear stopped .*GGML_ASSERT.*; the processor goes on")
                 self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("cohere-nano", "cpu"))
                 self.assertGreater(len(b"".join(v.say("un", "fr"))), 4000)
                 self.assertEqual([(k, m[1].where) for k, m in v.mouths.items()], [(("fr", "pocket:estelle"), "cpu")])

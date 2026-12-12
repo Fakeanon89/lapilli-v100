@@ -846,6 +846,7 @@ def make_handler(target: Service | Router):
                                    if path == "/api/voice/install" else v.install_cancel() or {} if path == "/api/voice/install/cancel"
                                    else v.remove(str(req.get("item") or "")))
                     except (CompanionError, OSError) as e:   # a program that does not start, a disk that does not write
+                        v.log_failure(e)
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                         return
                     if isinstance(out, bytes):
@@ -1204,6 +1205,7 @@ def make_handler(target: Service | Router):
                     raise ValueError("send a JSON object")
                 kind, out = speech(v, req, ffmpeg_of(router))
             except (CompanionError, OSError) as e:
+                v.log_failure(e)
                 return self._json(503, {"error": {"type": "server_error", "message": str(e)}})
             except ValueError as e:
                 code = getattr(e, "code", "") or None
@@ -1220,7 +1222,7 @@ def make_handler(target: Service | Router):
                     self.wfile.write(piece)
                     self.wfile.flush()
             except (CompanionError, ValueError) as e:        # what was said is said: the rest is missing, and the log says why
-                print(f"[server] error: /v1/audio/speech: {e}", flush=True)
+                v.log_failure(e)
             finally:
                 out.close()                                  # a client that left: the voice stops too
 

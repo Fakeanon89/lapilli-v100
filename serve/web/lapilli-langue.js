@@ -160,7 +160,19 @@ const SERVEUR_FR = [
   [/^the conversation could not be written: (.*)$/, (e) => `la conversation n'a pas pu être écrite\u00a0: ${e}`],
   [/^the conversation could not be deleted: (.*)$/, (e) => `la conversation n'a pas pu être supprimée\u00a0: ${e}`],
   [/^the server's conversation state could not be written: (.*)$/, (e) => `l'état des conversations du serveur n'a pas pu être écrit\u00a0: ${e}`],
+  // (v0.14) the voice: why it cannot listen, or speak (serve/voice.py, _why; serve/voice_companions.py)
+  [/^(the ear|the voice): its files are not here yet, download them in About > Voice$/, (q) => `${QUI_FR[q]}\u00a0: ses fichiers ne sont pas encore là, télécharge-les dans À propos › Voix`],
+  [/^(the ear|the voice) stopped on card (\d+): .*$/s, (q, n) => `${QUI_FR[q]} s'est arrêtée sur la carte ${n}\u00a0: Moniteur › Journal dit pourquoi`],
+  [/^(the ear|the voice): not enough free memory on card (\d+)(?: \(([\d.]+) GB needed, ([\d.]+) free\))?$/,
+   (q, n, a, b) => `${QUI_FR[q]}\u00a0: pas assez de place sur la carte ${n}${a ? ` (il faut ${a.replace(".", ",")}\u00a0Go, il y a ${b.replace(".", ",")}\u00a0Go)` : ""}`],
+  [/^(the ear|the voice): this machine has no card (\d+)$/, (q, n) => `${QUI_FR[q]}\u00a0: cette machine n'a pas de carte ${n}`],
+  [/^(the ear|the voice): no card is free of the chat model, and this one needs a card$/, (q) => `${QUI_FR[q]}\u00a0: aucune carte n'est libre du modèle, et il lui en faut une`],
+  [/^(the ear|the voice): this one needs a card, it does not run well on the processor$/, (q) => `${QUI_FR[q]}\u00a0: il lui faut une carte, elle est trop lente sur le processeur`],
+  [/^(the ear|the voice): not enough free memory in this machine(?: \(([\d.]+) GB needed, ([\d.]+) free\))?$/,
+   (q, a, b) => `${QUI_FR[q]}\u00a0: pas assez de mémoire dans cette machine${a ? ` (il faut ${a.replace(".", ",")}\u00a0Go, il y a ${b.replace(".", ",")}\u00a0Go)` : ""}`],
+  [/^(the ear|the voice|the listening companion|pocket-tts)[ :].*$/s, (q) => `${QUI_FR[q]} a échoué\u00a0: Moniteur › Journal dit pourquoi`],
 ];
+const QUI_FR = {"the ear": "l'oreille", "the voice": "la voix", "the listening companion": "l'écoute", "pocket-tts": "la voix"};
 function trServeur(t) {
   if (LANGUE !== "fr" || !t) return t;
   const s = String(t);

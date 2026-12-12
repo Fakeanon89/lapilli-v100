@@ -47,6 +47,9 @@ and a model on one of them, the large ear goes to the other; with a model on bot
 When the chat model loads on a card an ear or a voice sits on, they leave it first, and go on elsewhere: one of Qwen3-TTS's voices, which
 needs a card, then gives its place to Pocket TTS's until a card is free again.
 
+If one of them stops on a card, whatever the reason, the processor hears or says that same sentence and goes on. No card is tried again by
+itself: **More settings** says which program stopped and where, **Monitor > Logs** says why, and **Try the card again** does.
+
 The card's **More settings** says what runs where, and why. You can choose the ear, where it listens and where the voice speaks; the card
 says what a choice costs the model.
 

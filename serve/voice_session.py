@@ -92,6 +92,8 @@ class Session:
             self.over.set()
 
     def fail(self, what: str, e: Exception) -> None:
+        if isinstance(e, CompanionError):
+            self.voice.log_failure(e)
         self.tell("error", what=what, code=getattr(e, "code", ""), message=str(e), **getattr(e, "about", {}))
 
     def run(self, start: dict) -> None:

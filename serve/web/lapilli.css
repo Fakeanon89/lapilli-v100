@@ -384,6 +384,7 @@ div.outil__cle { margin: 0 0 6px; }
 .vx-style { min-height: 108px; }
 .vx-fichiers { display: flex; flex-direction: column; }
 .faits.vx-ou dd { flex-direction: column; align-items: flex-start; gap: 2px; }
+.vx-ou dd .btn { margin: 8px 0 6px; }
 .vx-fichier { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 46px; padding: 6px 0; border-top: 1px solid var(--ligne-douce); font-size: 14px; }
 .vx-fichier:first-child { border-top: 0; }
 .vx-fichier__nom { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--encre-2); min-width: 0; overflow-wrap: anywhere; }

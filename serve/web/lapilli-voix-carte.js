@@ -42,6 +42,8 @@ const VoixCarte = (() => {
   };
 
   // ------------------------------------------------------------------------------------------------------- the server
+  // the voice's own words (a 503 of its routes is not the chat engine's, which refus() words); a key or an origin refused: the page's
+  const raisonDe = (e) => phrase(trServeur(e.detail && e.statut !== 401 && e.statut !== 403 ? e.detail : String(e.message || e)));
   async function appeler(chemin, corps) {
     const r = await fetch(chemin, corps === undefined ? {headers: entetes(), cache: "no-store"} : {method: "POST", headers: entetes(true), body: JSON.stringify(corps)});
     if (!r.ok) throw await refus(r);
@@ -65,7 +67,7 @@ const VoixCarte = (() => {
       const e = await (await appeler("api/voice", quoi)).json();
       if (n > vu) { vu = n; etat = e; }
     } catch (e) {
-      annonce("erreur", tr("The setting could not be changed", "Impossible de changer ce réglage"), trServeur(String(e.message || e)), 8000);
+      annonce("erreur", tr("The setting could not be changed", "Impossible de changer ce réglage"), raisonDe(e), 8000);
       if (retour) retour();
     }
     enVol--;
@@ -109,7 +111,7 @@ const VoixCarte = (() => {
     } catch (e) {
       if (e.name === "AbortError" || son.controleur !== c) return;
       taire();
-      annonce("erreur", tr("This voice cannot be heard", "Impossible d'écouter cette voix"), trServeur(String(e.message || e)), 8000);
+      annonce("erreur", tr("This voice cannot be heard", "Impossible d'écouter cette voix"), raisonDe(e), 8000);
     }
   }
 
@@ -304,12 +306,16 @@ const VoixCarte = (() => {
     const r = etat.settings, p = etat.places.ear, v = etat.places.voice[langues()[0]];
     const tourne = etat.running, vive = tourne.ear || tourne.listen || tourne.voices.length, n = etat.sessions;
     // its program stopped on a card: none is tried again before someone asks for it, with this button (its place set again, to the same)
-    const panne = (x) => (x ? tr(`It stopped on card ${x.card}: Monitor > Logs says why`, `Elle s'est arrêtée sur la carte ${x.card}\u00a0: Moniteur › Journal dit pourquoi`) : "");
+    const panne = (x) => {
+      if (!x) return "";
+      const nom = MODELES[x.engine] ? MODELES[x.engine][0]() : oreille(x.engine);
+      return tr(`${nom} stopped on card ${x.card}: Monitor > Logs says why`, `${nom} s'est arrêté sur la carte ${x.card}\u00a0: Moniteur › Journal dit pourquoi`);
+    };
     const reessayer = (x, cle) => (x && !fixe(cle) ? `<button type="button" class="btn btn--doux btn--petit" data-reessayer="${cle}">${tr("Try the card again", "Réessayer la carte")}</button>` : "");
     const refusee = !p.extra ? "" : p.extra.failed ? panne(p.extra.failed) : tr(`Card ${p.extra.card} has no room for it.`, `La carte ${p.extra.card} n'a pas la place pour elle.`);
     const nomVoix = (id) => (etat.voices.find((x) => x.id === id) || {name: id}).name, e = v.extra || {};
-    const relais = e.instead_of ? tr(`${nomVoix(e.voice)} speaks for ${nomVoix(e.instead_of)}: ${raison({...e, reason: e.refused})}`,
-      `${nomVoix(e.voice)} remplace ${nomVoix(e.instead_of)}\u00a0: ${raison({...e, reason: e.refused})}`) : "";
+    const relais = e.instead_of ? tr(`${nomVoix(e.voice)} speaks for ${nomVoix(e.instead_of)}${e.failed ? "" : `: ${raison({...e, reason: e.refused})}`}`,
+      `${nomVoix(e.voice)} remplace ${nomVoix(e.instead_of)}${e.failed ? "" : `\u00a0: ${raison({...e, reason: e.refused})}`}`) : "";
     const lignes = [
       [tr("Ear in use", "Oreille en service"), [oreille(p.engine), ou(p)], [p.extra && p.extra.failed ? "" : raison(p), refusee], reessayer(p.extra && p.extra.failed, "ear_place")],
       [tr("Voice in use", "Voix en service"), [MODELES[v.engine][0](), ou(v)], [v.where && !surCarte(v.engine) ? "" : raison(v, true), relais, panne(e.failed)], reessayer(e.failed, "voice_place")],
@@ -375,7 +381,7 @@ const VoixCarte = (() => {
       if (etat) etat.job = j;
       travail = j.state;
       $v("inst-accord").checked = false;
-    } catch (e) { annonce("erreur", tr("The download could not start", "Le téléchargement n'a pas pu démarrer"), trServeur(String(e.message || e)), 9000); }
+    } catch (e) { annonce("erreur", tr("The download could not start", "Le téléchargement n'a pas pu démarrer"), raisonDe(e), 9000); }
     lire();
   }
   function planifier() {                             // read again: every second while something downloads
@@ -438,7 +444,7 @@ const VoixCarte = (() => {
     $v("inst-go").onclick = () => telecharger(etat.needs);
     $v("inst-stop").onclick = async () => {
       $v("inst-stop").disabled = true;
-      try { await appeler("api/voice/install/cancel", {}); } catch (e) { annonce("erreur", tr("The download could not be stopped", "Impossible d'arrêter le téléchargement"), trServeur(String(e.message || e)), 6000); }
+      try { await appeler("api/voice/install/cancel", {}); } catch (e) { annonce("erreur", tr("The download could not be stopped", "Impossible d'arrêter le téléchargement"), raisonDe(e), 6000); }
       $v("inst-stop").disabled = false;
       lire();
     };
@@ -453,7 +459,7 @@ const VoixCarte = (() => {
       } else if (b.dataset.effacer) {
         const k = b.dataset.effacer;
         effacer = null;
-        try { etat = await (await appeler("api/voice/remove", {item: k})).json(); vu = ++numero; } catch (err) { annonce("erreur", tr("It could not be removed", "Impossible de l'effacer"), trServeur(String(err.message || err)), 8000); }
+        try { etat = await (await appeler("api/voice/remove", {item: k})).json(); vu = ++numero; } catch (err) { annonce("erreur", tr("It could not be removed", "Impossible de l'effacer"), raisonDe(err), 8000); }
         dessiner();
       }
     };

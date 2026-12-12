@@ -141,7 +141,7 @@ class Voice:
         # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
         self.mouths: collections.OrderedDict = collections.OrderedDict()
         self._said_by: dict[str, tuple] = {}                 # language -> (what its voice was chosen from, when, the voice): _speaker()
-        self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, why}: it stopped there, and no card is tried again
+        self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, engine, why}: it stopped there, no card is tried again
         self.sessions: set = set()
         self._sessions_lock = threading.Lock()
         self.used = time.monotonic()
@@ -410,9 +410,16 @@ class Voice:
     def _refused(self, what: str, p: Place, e: Exception) -> None:
         """An ear or a voice whose program stops on a card does not end the conversation: the processor goes on, the log and the page
         say so, and no card is tried again until someone asks for it (its place set again, even to the same)."""
-        self._failed[what] = {"card": p.card, "why": str(e)}
+        self._failed[what] = {"card": p.card, "engine": p.engine, "why": str(e)}
         self.touch()
-        print(f"[server] error: voice: {p.engine} on card {p.card}: {e}; the processor goes on", flush=True)
+        self.log_failure(e, f"{p.engine} on card {p.card}: {e}; the processor goes on")
+
+    @staticmethod
+    def log_failure(e: Exception, text: str | None = None) -> None:
+        """What a companion failed on, in the server's log (the page's Monitor > Logs), once."""
+        if not getattr(e, "logged", False):
+            e.logged = True
+            print(f"[server] error: voice: {text or e}", flush=True)
 
     def _gone(self, lock: str, proc, e: Exception) -> bool:
         """Whether a program that failed on the way is to be replaced: its card was given back to the chat model, or it stopped by
