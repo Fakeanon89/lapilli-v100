@@ -103,7 +103,7 @@ class Known(Room):
         x = room(9, (TV, 0, 9, 0.04), (ME, 3, 2, 0.4))
         self.hear(x, {"who": "known"}, [self.me])
         first = [e for e in self.said if e["e"] != "end"]
-        for n in (334, 4096):
+        for n in (334, 4096, len(x)):                                        # a processor that is late hears seconds at once
             self.hear(x, {"who": "known"}, [self.me], pieces=n)
             self.assertEqual([e for e in self.said if e["e"] != "end"], first)
 
@@ -152,9 +152,12 @@ class Quiet(Room):
         self.tools.isolator.chunk.run = lambda names, feeds: runs.append((feeds["wav"].shape[1] - 384) / RATE) or run(names, feeds)
         self.hear(x, {"who": "known"}, [self.me])
         self.assertEqual([round(a, 1) for a, _ in self.turns()], [7.6, 15.6])
+        said = [e for e in self.said if e["e"] != "end"]
         self.assertLess(sum(runs), 9)                                        # of twenty seconds: the words, what is around them, the first second
         self.assertGreater(np.abs(self.alone[8 * RATE: 8 * RATE + 1500]).max(), 0.35 * 32768)        # the first word whole
         heard = self.said[:]
+        self.hear(x, {"who": "known"}, [self.me], pieces=len(x))             # twenty seconds at once: not a word is lost
+        self.assertEqual([e for e in self.said if e["e"] != "end"], said)
         runs.clear()
         self.h = None
         want = {"who": "known", "quiet_s": 60.0}                             # never at rest: the same turns
@@ -235,11 +238,20 @@ class Rules(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
 
     def test_judged(self):
-        self.assertTrue(H.judged(0.25, 0.0, 10))
-        self.assertFalse(H.judged(0.15, 0.0, 10))
-        self.assertTrue(H.judged(0.15, 0.0, 3))                              # a voice little known refuses less
-        self.assertFalse(H.judged(0.35, 10.0, 10))                           # and one much quieter than it must be it for sure
-        self.assertTrue(H.judged(0.46, 30.0, 10))
+        def mine(like, seconds=2.0, under=0.0, taken=0.0, above=40.0, known=10.0, here=0.0):
+            return H.judged(like, seconds, under, taken, above, known, here)
+        self.assertTrue(mine(0.25))                                          # recorded another day: its first words here
+        self.assertFalse(mine(0.15))
+        self.assertFalse(mine(0.40, known=20, here=12))                      # heard for long here: someone else is told from it
+        self.assertTrue(mine(0.43, known=20, here=12))
+        self.assertTrue(mine(0.25, known=20, here=12, taken=5, above=3))     # but not when a television covered it
+        self.assertFalse(mine(0.25, known=20, here=12, taken=5))             # in a quiet room, the network took away a voice
+        self.assertFalse(mine(0.25, taken=13))                               # and one that was almost all taken away is the television
+        self.assertTrue(mine(0.15, known=3, here=1))                         # a voice little known refuses less
+        self.assertTrue(mine(0.10, seconds=0.3, known=20, here=12))          # and so does a word alone
+        self.assertFalse(mine(0.35, under=10))                               # one much quieter than it must be it for sure
+        self.assertFalse(mine(0.15, seconds=0.3, under=10))
+        self.assertTrue(mine(0.46, under=30, taken=20))
 
     def test_nearest(self):
         x = np.concatenate([voice(TV, 3.2, 0.06), voice(ME, 1.6, 0.4) + voice(TV, 1.6, 0.06)])

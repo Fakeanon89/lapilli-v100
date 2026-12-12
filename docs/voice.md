@@ -14,7 +14,7 @@ Back to the [README](../README.md).
 ## Turn it on
 
 In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 1 GB (what hears
-that someone speaks, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and its SHA-256. Then
+that someone speaks, whose voice it is, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and its SHA-256. Then
 click the microphone in the chat, or **Talk now** in the card.
 
 - **Hands free** (the default): it hears when you have finished, and answers. Speak while it talks and it stops to listen.
@@ -33,6 +33,32 @@ Safari, on an iPhone or an iPad, accepts the page after its warning and then ref
 The conversation then goes over plain requests by itself, a tenth of a second later. We have no iPhone: this was tried in WebKit, Firefox and
 Chromium on a computer, the WebSocket refused.
 
+## Who it listens to
+
+A microphone hears a television, and everyone in the room. **Who it listens to**, in the card, says what becomes of them:
+
+- **One voice** (the default): the voice that starts the conversation. Nothing is to be recorded: its first words are its sample, and are
+  forgotten with the conversation.
+- **My voice**: the voices recorded on this machine, and no other. You read three sentences once, in the card, with the microphone you use.
+  Up to eight people can be recorded, and each is heard in turn. **With a television on, this is the one to choose**: nothing then depends
+  on who speaks first.
+- **Everyone**: no filter.
+
+The voice listened to is taken out of the sound by a network, [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) v2 (Arbaz Siddiqui,
+Apache 2.0); its loudness and its print ([CAM++](https://github.com/modelscope/3D-Speaker), Apache 2.0) tell what the network lets through.
+The ear, the end of your sentence and the interruptions are then made of that voice alone: the television does not answer for you, does not
+keep your turn open, and does not cut the answer.
+
+TABLE
+
+When someone spoke as near as you and was not heard, the page says so for a few seconds: **That was me** has them listened to, from the words
+they have just said. A recording stays in the voice folder (`people/`), as sound, so that you can hear whose it is; the card plays it and
+removes it.
+
+The filter runs on the processor, and takes COST of one core of an i9-14900K while someone speaks, next to nothing in a quiet room. A processor
+that cannot keep up with it says so, and everyone is heard. With the filter the page turns off the browser's own gain, which turns a
+television up by 15 to 20 dB each time you are silent (measured in Chromium).
+
 ## What listens, and what speaks
 
 Three small programs run beside the chat model, each a process of its own. They start with a conversation and stop ten minutes after the
@@ -40,6 +66,7 @@ last one.
 
 | Part | What it is | Where |
 |---|---|---|
+| Listening to one voice | [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) v2 and [CAM++](https://github.com/modelscope/3D-Speaker) (Apache 2.0) | processor |
 | Hearing that someone speaks, and when they have finished | [Silero VAD](https://github.com/snakers4/silero-vad) 6.3 (MIT), [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) 3.2 (BSD 2-Clause) | processor |
 | The ear: what was said | [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (Apache 2.0), through [speech.cpp](https://github.com/nyosegawa/speech.cpp) (MIT) | the small one on the processor, the large one on a card |
 | The voice | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (MIT; Kyutai), 27 voices | processor |
@@ -153,6 +180,7 @@ The page's card sets all of this, and the server keeps it. What is given on the 
 | `--voice-tone TEXT` | how to speak, in words, for `qwen3-1.7b` |
 | `--voice-ear auto\|cohere-nano\|cohere` | what listens |
 | `--voice-ear-place auto\|cpu\|N` | where it listens |
+| `--voice-who near\|known\|all` | who it listens to: the voice that starts the conversation (default), those recorded from the page, everyone |
 | `--no-voice-hands-free` | push to talk |
 | `--voice-patience SECONDS` | the silence that ends a sentence left in the air, 0.5 to 5 (default 2) |
 | `--voice-thinking` | let the model think before a spoken answer (default: no, it starts sooner) |

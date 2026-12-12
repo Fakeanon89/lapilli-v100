@@ -355,6 +355,7 @@ div.outil__cle { margin: 0 0 6px; }
 .vx-pret p { flex: 1 1 260px; min-width: 0; text-wrap: pretty; }
 .vx-groupes { display: flex; flex-direction: column; gap: 20px; }
 .segments--trois { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.segments--trois button { padding: 0; }
 .vx-voix { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .vx-une { display: flex; align-items: center; gap: 8px; height: 38px; min-width: 0; padding: 0 12px; border: 1px solid var(--ligne); border-radius: var(--r-m);
           background: var(--surface); color: var(--encre-2); font: 500 13.5px/1.2 var(--police); text-align: left; cursor: pointer;
@@ -1310,6 +1311,8 @@ div.outil__cle { margin: 0 0 6px; }
   .vx-fichier[data-sur] { grid-template-columns: minmax(0, 1fr); }
   .vx-fichier[data-sur] .vx-fichier__actions { justify-content: flex-start; padding-bottom: 6px; }
   .vx-voix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vx-reglages .segments--trois { gap: 2px; padding: 3px; }
+  .vx-reglages .segments--trois button { font-size: 12.5px; }      /* "Tout le monde" on one line, on a 360 px phone */
   .vx-une { padding: 0 9px; gap: 6px; }              /* the longest name, "Peter Yearsley", whole on a 360 px phone */
   .vx-style { min-height: 228px; }                   /* its original sentence, whole */
   /* on a phone, the first eight voices; the others come with the button under them */

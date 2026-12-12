@@ -42,16 +42,30 @@ class Who:
                                              # would let no pause end its first turn
     enough: float = 1.2                      # at its first pauses, this much is enough
     early: float = 0.6                       # a voice that talks on and on since these first seconds was there before: someone nearer is waited for
-    louder: float = 6.0                      # dB over the voice listened to from which another takes its place ("near")
+    louder: float = 6.0                      # dB over the voice listened to from which another takes its place ("near"): the person, over the
+    louder_sure: float = 10.0                # television that spoke first; and over a voice heard for a few seconds, which is someone's
+    sure_s: float = 4.0
     louder_s: float = 1.0                    # when it speaks for this long, within twice that
     quiet_s: float = 1.0                     # seconds without a word in the room from which the network rests
     before_s: float = 0.3                    # what it hears first when someone speaks again: the beginning of a word is not loud
 
 
-def judged(like: float, under: float, known: float) -> bool:
-    """Whether a turn is the voice listened to: the likeness of its print, how many dB it is under that voice's level here, and how many
-    seconds of that voice are known: the fewer, the less is refused."""
-    return like >= min(0.45, 0.2 * min(1.0, known / 8) + max(0.0, under - 4.0) * 0.05)
+def judged(like: float, seconds: float, under: float, taken: float, above: float, known: float, here: float) -> bool:
+    """Whether a turn is the voice listened to. like: how alike their prints are; seconds: of speech in the turn; under: how many dB it is under
+    that voice's level here; taken: how many the network took away of it; above: how many it is over the room just before it; known, here:
+    the seconds known of that voice, and those heard in this conversation. Measured on 36 people who read in French, rooms, televisions and
+    neighbours mixed in:
+      - a voice recorded another day, in another room, may be no more than 0.2 like itself; heard here for five seconds, 0.45. Someone else,
+        as near, goes up to 0.45 as well. So the more is known of a voice, the more is refused;
+      - not when the network took something away: a television that covers someone makes their print another one;
+      - « Oui. » alone says little of who says it: it refuses less;
+      - much quieter than that voice, or most of it taken away: a television, unless the print is its own for sure;
+      - something taken away where the room was quiet: there was nothing to take but a voice, someone else's."""
+    least = 0.2 * min(1.0, known / 8)
+    alone = min(1.0, max(0.0, (3.0 - taken) / 2.5))
+    need = (least + (0.42 - least) * min(1.0, here / 5) * alone) * min(1.0, seconds / 1.5)
+    quiet = min(1.0, max(0.0, (above - 12.0) / 8))
+    return like >= min(0.45, need + 0.05 * max(0.0, under - 4.0) + 0.1 * max(0.0, taken - 9.0) + 0.1 * quiet * max(0.0, taken - 2.0))
 
 
 def level(x: np.ndarray) -> float:
@@ -113,7 +127,8 @@ class Voice:
         parts = [sound[i: i + SAMPLE] for i in range(0, max(1, len(sound) - SAMPLE // 2), SAMPLE)]
         mean = np.sum([tools.prints(p) for p in parts], axis=0)
         self.print = mean / (np.linalg.norm(mean) + 1e-9)
-        self.weight = min(10.0, len(sound) / RATE)
+        self.weight = min(10.0, len(sound) / RATE)           # seconds of it that its print is made of; those heard in this conversation
+        self.here = self.weight if heard_here else 0.0
         self.level = level(sample) if heard_here else None
 
     def like(self, mark: np.ndarray) -> float:
@@ -122,7 +137,7 @@ class Voice:
     def learn(self, mark: np.ndarray, seconds: float, loud: float) -> None:
         """A turn that is surely its own: its print is the better for it, and its level here follows."""
         s = self.print * self.weight + mark * seconds
-        self.print, self.weight = s / (np.linalg.norm(s) + 1e-9), min(20.0, self.weight + seconds)
+        self.print, self.weight, self.here = s / (np.linalg.norm(s) + 1e-9), min(20.0, self.weight + seconds), self.here + seconds
         self.level = loud if self.level is None or loud > self.level else 0.7 * self.level + 0.3 * loud
 
 
@@ -176,7 +191,7 @@ class Hearing:
         self.first = np.zeros(0, dtype=np.float32)           # the first words, when they are too few for a sample
         self.refused: tuple | None = None                    # the last turn that was someone else's: (from, to)
         self.held = np.zeros(0, dtype=np.float32)            # the last sound of a quiet room, that the network has not heard
-        self.looked = 0                                      # where another voice recorded here was looked for last
+        self.looked = 0                                      # where a voice to listen to was looked for last
         self.known = [Voice(tools, v, False) for v in voices]
         if self.known:
             self.voice = self.known[0]
@@ -195,6 +210,10 @@ class Hearing:
         n = len(data) // 2
         self.rest = data[n * 2:]
         x = np.frombuffer(data, dtype="<i2", count=n).astype(np.float32) / 32768.0
+        for i in range(0, n, RATE // 2):                     # what waited comes at once: what is looked at is never longer than a word
+            self._more(x[i: i + RATE // 2])
+
+    def _more(self, x: np.ndarray) -> None:
         self.raw.add(x)
         while (len(self.p) + 1) * FRAME <= self.raw.end:
             frame = self.raw.cut(len(self.p) * FRAME, (len(self.p) + 1) * FRAME)
@@ -309,16 +328,20 @@ class Hearing:
     def _judge(self, e: dict) -> None:
         """Whether the turn that has just paused is the voice listened to."""
         x = self.alone.cut(e["from"], e["to"])
-        a, b = e["from"] // FRAME, e["to"] // FRAME
-        spoken = [i for i in range(a, b) if i < len(self.p) and self.d[i] > -60.0]
-        seconds, loud = len(spoken) * FRAME / RATE, level(x)
+        loud = level(x)
+        frames = x[: len(x) // FRAME * FRAME].reshape(-1, FRAME)
+        seconds = int((np.mean(frames ** 2, axis=1) > 10 ** ((loud - 15) / 10)).sum()) * FRAME / RATE
         mark = self.tools.prints(loudest(x, 4.0) if len(x) > 4 * RATE else x)
         like, under = self.voice.like(mark), 0.0 if self.voice.level is None else self.voice.level - loud
-        mine = judged(like, under, self.voice.weight)
+        taken = level(self.raw.cut(e["from"], e["to"])) - loud          # what the network took away of this turn
+        k = e["from"] // FRAME + int(self.turns.t.pre_roll * RATE) // FRAME                 # its first word; the room during the second before
+        room = sorted(self.d[max(0, k - RATE // FRAME): k]) or [-120.0]
+        above = loud + taken - room[len(room) * 4 // 5]
+        mine = judged(like, seconds, under, taken, above, self.voice.weight, self.voice.here)
         self.say({"e": "who", "to": e["to"], "mine": mine, "like": round(like, 3), "db": round(loud, 1), "under": round(under, 1), "s": round(seconds, 2),
-                  "known": round(self.voice.weight, 1)})
+                  "known": round(self.voice.weight, 1), "here": round(self.voice.here, 1), "taken": round(taken, 1), "above": round(above, 1)})
         if mine:
-            if like >= 0.4 and seconds >= 1.0:
+            if like >= 0.55 and seconds >= 1.0:              # surely: what it learns from someone else would open the door to them
                 self.voice.learn(mark, seconds, loud)
             elif self.voice.level is None:
                 self.voice.level = loud
@@ -333,7 +356,8 @@ class Hearing:
         """"near": whether a voice is to be listened to, now that there is more sound."""
         t = self.turns
         if self.voice is None:
-            if t.state != "idle" and t.voiced * FRAME >= self.t.sample * RATE and len(self.p) % 8 == 0:        # it has not stopped once
+            if t.state != "idle" and t.voiced * FRAME >= self.t.sample * RATE and len(self.p) - self.looked >= 8:      # it has not stopped once
+                self.looked = len(self.p)
                 a = t.begin // FRAME
                 x = nearest(self.raw.cut(a * FRAME, len(self.p) * FRAME), self.d[a:])
                 whole = len(x) >= 0.8 * t.voiced * FRAME     # one voice all along: a person who talks on, or a television that was talking
@@ -343,7 +367,8 @@ class Hearing:
         n = int(2 * self.t.louder_s * RATE) // FRAME
         if self.voice.level is None or len(self.p) < n:
             return
-        loud = [i for i in range(len(self.p) - n, len(self.p)) if self.p[i] >= t.t.on and self.d[i] >= self.voice.level + self.t.louder]
+        over = self.voice.level + (self.t.louder if self.voice.here < self.t.sure_s else self.t.louder_sure)
+        loud = [i for i in range(len(self.p) - n, len(self.p)) if self.p[i] >= t.t.on and self.d[i] >= over]
         if len(loud) * FRAME < self.t.louder_s * RATE:
             return
         begin = loud[0] * FRAME

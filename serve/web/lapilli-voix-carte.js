@@ -205,7 +205,7 @@ const VoixCarte = (() => {
   /** Who it listens to: one voice, those recorded here, everyone. */
   function dessinerQui() {
     const r = etat.settings, gens = etat.people, choisi = VoixMoi.ouvert() && !gens.length ? "known" : r.who;
-    segments($v("qui"), [["near", tr("One voice", "Une seule voix")], ["known", tr("My voice", "Ma voix")], ["all", tr("Everyone", "Tout le monde")]], choisi, fixe("who"));
+    segments($v("qui"), [["near", tr("One voice", "Une voix")], ["known", tr("My voice", "Ma voix")], ["all", tr("Everyone", "Tout le monde")]], choisi, fixe("who"));
     $v("qui-note").textContent = choisi === "near" ? tr("It follows the voice that starts the conversation and ignores the others. With a television on, record your voice instead.",
       "Il suit la voix qui commence la conversation et ignore les autres. Avec une télé allumée, enregistre plutôt ta voix.")
       : choisi === "all" ? tr("It hears the whole room, a television too.", "Il entend toute la pièce, la télé aussi.")
