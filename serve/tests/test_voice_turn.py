@@ -131,7 +131,7 @@ class Interruption(unittest.TestCase):
         m = Mic()
         m.turns.playing = True
         self.assertEqual(names(m.play((0.1, 0.9), (0.5, 0.0))), [])           # 100 ms: it would start a turn while the voice is silent
-        self.assertEqual(names(m.play((1.0, 0.55), (0.5, 0.0))), [])          # unsure speech
+        self.assertEqual(names(m.play((1.0, 0.35), (0.5, 0.0))), [])          # unsure speech
         ev = m.play((0.6, 0.9))
         self.assertEqual(names(ev), ["start"])
         m.turns.playing = False
@@ -149,6 +149,16 @@ class Interruption(unittest.TestCase):
         m.turns.playing = True
         self.assertEqual(names(m.play(*[(0.032, 0.9), (0.064, 0.1)] * 20)), [])   # clicks, however many
 
+
+    def test_a_voice_the_browser_smothers(self):
+        m = Mic()
+        self.assertEqual(names(m.play((0.6, 0.45))), [])                      # while the voice is silent, half sure is not speech
+        m = Mic()
+        m.turns.playing = True
+        self.assertEqual(names(m.play((0.2, 0.45), (0.5, 0.0))), [])          # nor a moment of it
+        ev = m.play((0.6, 0.45))
+        self.assertEqual(names(ev), ["start"])
+        self.assertAlmostEqual(ev[0][0], 0.2 + 0.5 + 8 * FRAME / RATE, delta=0.04)
 
     def test_an_echo_is_forgotten(self):
         m = Mic()

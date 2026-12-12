@@ -40,9 +40,9 @@ import traceback
 
 from serve.voice import VoiceError
 from serve.voice_companions import RATE_IN, RATE_OUT, CompanionError
-from serve.voice_echo import ECHO, ECHO_AGAIN, LEFT, TAIL_S, WINDOW_S, Echo
+from serve.voice_echo import WINDOW_S, Echo
 from serve.voice_sound import pause_after
-from serve.voice_text import Sentences, guess_language, spoken, stops
+from serve.voice_text import Sentences, guess_language, meant, spoken
 from serve.voice_turn import Timing
 
 SILENT_S = 45.0                              # a client that says nothing for this long, pings included, has left
@@ -88,8 +88,7 @@ class Session:
         self.sent: dict[int, float] = {}                     # seconds of sound sent, and heard, by answer
         self.played: dict[int, float] = {}
         self.echo = Echo()                                   # the voice in its own microphone
-        self.echoes: list[int] = []                          # where the microphone was each time it was heard there
-        self.quiet_at: int | None = None                     # and when the voice went silent last; None while it is heard
+        self.quiet_at: int | None = 0                        # where that was when the voice went silent last; None while it is heard
         self.late = 0.0                                      # the loudspeaker's own delay
 
     # ---------------------------------------------------------------------------------------------------- the client
@@ -179,8 +178,8 @@ class Session:
             if kind == "playing":
                 on = m.get("on") is True
                 self.mic.playing(on)
-                self.echo.playing(on)
                 self.quiet_at = None if on else self.position()
+                self.echo.playing(on, self.position())
                 self.late = min(1.0, max(0.0, float(m.get("late") or 0.0)))
             elif kind == "played":
                 seconds = float(m["s"])
@@ -239,10 +238,9 @@ class Session:
     def _is_echo(self) -> bool:
         """Whether the turn that has just begun is the voice itself, come back through the microphone."""
         now = self.position()
-        again = len(self.echoes) > 1 and now - self.echoes[-2] < 10 * RATE_IN
-        if self.hold or self.echo.likeness(self.cut(now - int(WINDOW_S * RATE_IN), now), now) < (ECHO_AGAIN if again else ECHO):
+        if self.hold or not self.echo.begins(self.cut(now - int(WINDOW_S * RATE_IN), now), now):
             return False
-        self._echoed(now)
+        self._echoed()
         try:
             self.mic.forget()
         except CompanionError:                               # "lost" follows
@@ -250,21 +248,19 @@ class Session:
         return True
 
     def _is_left_of_it(self, e: dict, text: str, lang: str) -> bool:
-        """Whether a turn begun over the voice, paused now, is what the browser left of the voice: nothing was said once it was silent, and
-        it is like it. Not when the words tell it to stop."""
+        """Whether a turn begun over the voice, paused now, is what the browser left of the voice. Not when its words are for the voice:
+        they tell it to stop, or answer it."""
         end = e["to"] - int(PAUSE_S * RATE_IN)               # their last word's
-        quiet = self.quiet_at if self.quiet_at is not None else end
-        if self.hold or end - quiet > (TAIL_S + self.late) * RATE_IN:
+        after = (end - (self.quiet_at if self.quiet_at is not None else end)) / RATE_IN - self.late
+        if self.hold or meant(text, lang or self.tongue, self.echo.sentences()):
             return False
-        sound = self.cut(min(end - 1, e["from"] + int((Timing.pre_roll - 0.1) * RATE_IN)), end)
-        if self.echo.likeness(sound, end) < LEFT or stops(text, lang or self.tongue, self.echo.words):
+        if not self.echo.left(self.cut(min(end - 1, e["from"] + int((Timing.pre_roll - 0.1) * RATE_IN)), end), end, after):
             return False
-        self._echoed(end)
+        self._echoed()
         return True
 
-    def _echoed(self, at: int) -> None:
-        self.echoes.append(at)
-        if len(self.echoes) == ECHOES:
+    def _echoed(self) -> None:
+        if self.echo.count == ECHOES:
             self.tell("echo")
 
     def cut(self, start: int, end: int) -> bytes:
@@ -281,7 +277,7 @@ class Session:
         while (e := self.events.get()) is not None and not self.over.is_set():
             kind = e["e"]
             if kind == "start":
-                over = self.quiet_at is None and self.echo.at is not None
+                over = self.quiet_at is None
                 nobody = self._is_echo()
             if nobody and kind != "lost":
                 continue
@@ -424,7 +420,7 @@ class Session:
                     for pcm in sound:
                         if not self._room(ident):
                             break
-                        self.echo.sent(pcm)
+                        self.echo.sent(ident, pcm)
                         self.ws.send_binary(struct.pack("<II", ident, k) + pcm)
                         with self.cv:
                             self.sent[ident] = self.sent.get(ident, 0.0) + len(pcm) / 2 / RATE_OUT

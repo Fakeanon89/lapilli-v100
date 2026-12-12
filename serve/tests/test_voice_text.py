@@ -171,5 +171,18 @@ class Fillers(unittest.TestCase):
             self.assertEqual(vt.without_fillers(s), s)
 
 
+class SaidOverIt(unittest.TestCase):
+    def test_what_is_for_the_voice(self):
+        said = ["Oui, un seul, à seize heures.", "Veux-tu que je te prévienne un quart d'heure avant ?"]
+        for text, lang, before, want in (("Stop !", "fr", said, True), ("Attends…", "fr", said[:1], True), ("Non, merci.", "fr", said[:1], True), ("Arrête, j'ai compris.", "fr", [], True),
+                                         ("Oui.", "fr", said, True), ("Oui.", "fr", said[:1], False),                  # an answer, when it has asked
+                                         ("D'accord.", "fr", said, True), ("D'accord ?", "fr", said[:1], False),
+                                         ("C'est ça ?", "fr", said, False), ("Voilà.", "fr", said, False), ("", "fr", said, False),
+                                         ("Non.", "fr", ["Non, je ne crois pas."], False),                              # its own word, come back
+                                         ("Wait!", "en", ["It is sunny."], True), ("Yes.", "en", ["Do you want more?"], True), ("Yes.", "en", ["It is sunny."], False),
+                                         ("Stop.", "de", [], False)):
+            self.assertEqual(vt.meant(text, lang, before), want, (text, before))
+
+
 if __name__ == "__main__":
     unittest.main()

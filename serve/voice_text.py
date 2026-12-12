@@ -507,15 +507,19 @@ def unfinished(text: str) -> bool:
     return bool(said) and (said.endswith(("...", "…")) or said[-1] not in ".?!。？！" or bool(_LAST_FILLER.search(said)))
 
 
-# what someone says to stop a voice
+# what someone says to stop a voice, or to answer what it has just asked
 _STOP = {"fr": "stop arrête arrêtez arrêter non attends attendez attendre pause tais taisez chut silence pardon quoi hé minute seconde instant",
          "en": "stop no wait hold pause quiet shut hush silence sorry what hey hang enough minute second moment"}
-_STOPS = {lang: frozenset(words.split()) for lang, words in _STOP.items()}
+_ANSWER = {"fr": "oui ouais non ok okay accord volontiers", "en": "yes yeah yep no nope ok okay sure"}
+_STOPS, _ANSWERS = ({lang: frozenset(words.split()) for lang, words in x.items()} for x in (_STOP, _ANSWER))
 
 
-def stops(text: str, lang: str, said: set[str] = frozenset()) -> bool:
-    """Whether these words tell a voice to stop, « Stop ! », « Attends… »; not when the voice was saying that very word."""
-    return bool((_STOPS.get(lang, frozenset()) & set(re.findall(r"\w+", text.lower()))) - set(said))
+def meant(text: str, lang: str, said: list[str]) -> bool:
+    """Whether a word or two said over a voice are for it: they tell it to stop, « Stop ! », « Attends… », or answer what it has just
+    asked, « Oui. ». said: its sentences so far; a word it has just said itself is its own."""
+    words, its = set(re.findall(r"\w+", text.lower())), set(re.findall(r"\w+", " ".join(said[-2:]).lower()))
+    asked = any(s.rstrip().endswith("?") for s in said[-2:])
+    return bool((words - its) & _STOPS.get(lang, frozenset())) or asked and bool(words & _ANSWERS.get(lang, frozenset()))
 
 
 def without_fillers(text: str) -> str:

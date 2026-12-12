@@ -65,6 +65,9 @@ i9-14900K (6 threads, 10 for the large one):
 
 The sentences are people's, from FLEURS; the short ones are cut at their first pause, as the ear gets them in a conversation.
 
+On a processor that other programs fill, an ear on the processor is slower: under Windows it runs a step above them (0.7 s for a short
+sentence when every core is taken), elsewhere it goes on with one thread (0.9 s).
+
 ### The voices
 
 A touch on a voice plays it, and chooses it. Each has its license, beside its name: some of Pocket TTS's were recorded under a license that
@@ -85,6 +88,17 @@ finished, it answers at once. A whole sentence said as if more was coming: it wa
 « um »): it waits for the rest, two seconds. **Patience** sets both.
 If you go on after it has started to answer, it stops, and what you add joins the same message. Interrupt it later, and the model is told how
 far you heard: « that one », said in the middle of a list, is the one you had just heard.
+
+## When you interrupt it
+
+Speak over the voice, and it stops; a touch of the orb does the same. With a loudspeaker, the microphone hears the voice too. Browsers take
+it out, not at once and not all; so the server, which knows what the voice is saying and when, does not take its echo for you either.
+Measured with the loudspeaker's sound coming back in a small room, in Chromium and Firefox: the voice answers to its end without hearing
+itself, even where nothing takes the echo out (a browser without echo cancellation). The page then says so, once: with headphones, or a
+lower volume, you are heard better.
+
+A word said wholly under the voice counts when it is for it: *stop*, *wait*, *no*, or *yes* when it has just asked you something. Otherwise it
+goes on.
 
 Noises are no messages: of 2,000 everyday noises (ESC-50: coughs, sneezes, doors, dogs, keyboards), 27 ended in words, without the noise
 reduction of a browser, which comes before. Neither are « mm-hmm » nor a laugh: the voice goes on.

@@ -33,6 +33,8 @@ class Timing:
     among_playing: int = 8                   # two vowels is often silent. With seven of ten, one « Stop ! » in five did nothing; of 180
                                              # people who spoke over it, a loudspeaker's echo in the room, more are heard this way, 90 ms
                                              # sooner. The echo itself is voice_echo.py's matter
+    half: float = 0.4                        # or, while the voice speaks, this many frames of the last twelve at least half sure: a browser
+    start_half: int = 8                      # that takes the voice out of the microphone smothers the person with it
     pre_roll: float = 0.4                    # seconds kept before the start: the first consonant is often under the threshold
     pause: float = 0.2                       # silence that asks whether the sentence is over
     patience: float = 2.0                    # silence that ends the turn anyway
@@ -65,6 +67,7 @@ class Turns:
         self.run = 0                         # frames of speech in a row
         self.recent = 0                      # the last frames, one bit each, the newest lowest: was it speech?
         self.certain = 0                     # the same: was it surely speech?
+        self.half = 0                        # the same for the last twelve: was it half sure?
         self.voiced = 0                      # frames of speech in the turn
         self.begin = self.last = self.pos    # the turn's first sample; the end of its last frame of speech
         self.p = None
@@ -81,9 +84,11 @@ class Turns:
         if self.state == "idle":
             self.recent = (self.recent << 1 | speech) & ((1 << among) - 1)
             self.certain = (self.certain << 1 | (prob >= t.sure)) & ((1 << among) - 1)
-            if speech and self.certain and (count := self.recent.bit_count()) >= need:
-                self.state, self.voiced = "speech", count
-                first = self.recent.bit_length()     # how many frames ago the first of them was
+            self.half = (self.half << 1 | (self.playing and prob >= t.half)) & 0xFFF
+            seen = self.recent if speech and self.certain and self.recent.bit_count() >= need else self.half if self.half.bit_count() >= t.start_half else 0
+            if seen:
+                self.state, self.voiced = "speech", seen.bit_count()
+                first = seen.bit_length()            # how many frames ago the first of them was
                 self.begin = max(self.floor, self.pos - first * FRAME - int(t.pre_roll * RATE))
                 self.last = self.pos
                 out.append({"e": "start", "from": self.begin})

@@ -204,7 +204,7 @@ class Speaking(Case):
 
     def test_the_voice_in_its_own_microphone(self):
         alike = [0.97]
-        with mock.patch.object(voice_session.Echo, "likeness", lambda echo, pcm, at: alike[0]):
+        with mock.patch.object(voice_session.Echo, "likeness", lambda echo, pcm, at, there=True: (alike[0], 0.12)):
             c = self.client()
             c.tell("say", id=1, text="Bonjour.")
             c.tell("said", id=1)
