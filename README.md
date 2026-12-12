@@ -701,6 +701,9 @@ the checkpoint of the user's own turn.
   it goes on where it was: none of 80, none of 48 drawn with a seed, none of 24 on the 27B.
 - **Waiting requests keep their place.** An engine of one slot (the default under Windows) runs one request at a time, and one
   that waited more than ten seconds went back to the end of the line: seven requests ran as 4 5 6 7 1 2 3.
+- **Under Windows, a refusal arrives.** A wrong API key or a request too large is answered before the request is read whole,
+  and Windows then dropped the answer with the connection: the client saw "connection reset" 6 to 18 times in a hundred, and
+  98 in a hundred for a 4 MB request. Now the answer arrives every time.
 - **A request can carry a `priority`** (vLLM's field: a lower value goes first, default 0), from b89703001's pull request #17.
   Behind three 33,000-token prompts on the Qwen4, a small question waited 9.8 s instead of 30.8. Without it, the order of
   arrival, the same answers and the same speeds. See [docs/running.md](docs/running.md#concurrent-requests).

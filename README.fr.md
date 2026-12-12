@@ -724,6 +724,10 @@ le cache avant celui du tour de l'utilisateur.
   avec une graine, aucune sur 24 avec le 27B.
 - **Les demandes qui attendent gardent leur rang.** Un moteur à un seul créneau (le défaut sous Windows) traite une demande à la
   fois, et celle qui attendait plus de dix secondes repartait en queue : sept demandes passaient dans l'ordre 4 5 6 7 1 2 3.
+- **Sous Windows, un refus arrive.** Une mauvaise clé d'API ou une requête trop grosse reçoivent leur réponse avant que la
+  requête soit lue en entier, et Windows perdait alors la réponse avec la connexion : le client voyait « connexion
+  réinitialisée » 6 à 18 fois sur cent, et 98 fois sur cent pour une requête de 4 Mo. La réponse arrive maintenant à chaque
+  fois.
 - **Une demande peut porter une `priority`** (le champ de vLLM : la plus petite passe d'abord, 0 par défaut), grâce à la pull
   request n° 17 de b89703001. Derrière trois messages de 33 000 jetons sur le Qwen4, une petite question attendait 30,8 s, et
   9,8 s avec elle. Sans elle : l'ordre d'arrivée, les mêmes réponses et les mêmes vitesses. Voir
