@@ -54,6 +54,7 @@ PAUSE_S = Timing.pause                       # the silence a pause is said after
 SOUNDS_OVER = 0.5                            # Smart Turn's probability from which a voice sounds finished
 WRITTEN_S = 8.0                              # a turn longer than this is written down a part at a time, at its pauses
 FEW_S = 2.0                                  # sound shorter than this holds a few words: too few to tell their language
+AFTER_BUTTON_S = 0.3                         # measured: let go 0.1 s early, 653 short sentences of 782 are written right with it, 632 without
 ECHOES, ECHOES_S = 12, 10                    # the voice heard itself this many times in this many seconds: the page says so, once
 ECHO_AFTER_S = 0.5                           # a turn that begins this soon after the voice may still be its last word
 FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
@@ -333,6 +334,8 @@ class Session:
         part at a time: the whole sentences of its past pauses are kept, only what follows them is heard again."""
         start = parts[-1][0] if parts else e["from"]
         pcm, lang = self.cut(start, e["to"]), self.lang
+        if e.get("why") == "commit":                         # a button let go on the last syllable: the ear needs some silence after it
+            pcm += bytes(int(AFTER_BUTTON_S * RATE_IN) * 2)
         if lang == "auto" and len(pcm) < FEW_S * RATE_IN * 2:
             # in a conversation in French, « Non. » alone is not « No. »: heard in the language of the conversation, which takes
             # nothing from someone who changes it: an ear told one language still writes the other when it hears it (measured)

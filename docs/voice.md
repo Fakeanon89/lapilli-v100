@@ -18,7 +18,8 @@ that someone speaks, an ear, a voice), downloaded from their authors' own pages,
 click the microphone in the chat, or **Talk now** in the card.
 
 - **Hands free** (the default): it hears when you have finished, and answers. Speak while it talks and it stops to listen.
-- **Push to talk**: hold the orb, or the space bar, while you speak.
+- **Push to talk**: hold the orb, or the space bar, while you speak. The third of a second before is heard too: one often speaks a moment
+  before the button is down.
 - The microphone can be muted, and Esc gives the keyboard back.
 
 ### From a phone or another PC

@@ -82,7 +82,7 @@ const Voix = (() => {
     const non = empechement();
     if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
     const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
-                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null};
+                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null, avant: [], relache: 0};
     $("saisie-form").hidden = true;
     $("voix").hidden = false;
     $("voix-micro").setAttribute("aria-pressed", "false");
@@ -378,12 +378,14 @@ const Voix = (() => {
   }
 
   // ------------------------------------------------------------------------------------------------------- the microphone
+  const AVANT = 10;                                  // push to talk: the pieces kept from before the button, a third of a second
   function entendu(d) {
+    if (s.coupe || s.rep) s.avant.length = 0;        // (not what the voice says)
     if (s.coupe) return;
     if (!s.tient || s.appui) {
       if (s.etat !== "parle" || s.parole) Orbe.niveau(d.niveau, true);
       if (s.pret && s.ws.readyState === 1) s.ws.send(d.son);
-    }
+    } else if (!s.rep && s.avant.push(d.son) > AVANT) s.avant.shift();
   }
   function couper() {
     if (!s) return;
@@ -398,16 +400,19 @@ const Voix = (() => {
   }
   // the orb: an interruption, or "I am done"; held down, push to talk
   function appuyer() {
-    if (!s || !s.pret || s.appui) return;
-    if (!s.tient) return;
+    if (!s || !s.pret || !s.tient) return;
+    clearTimeout(s.relache);                         // let go for an instant: the same sentence goes on
+    if (s.appui) return;
     if (s.rep) { if (enCours) enCours.controleur.abort(); taire(); }
     s.appui = true;
+    for (const son of s.avant.splice(0)) if (s.ws.readyState === 1) s.ws.send(son);      // one often speaks a moment before the button is down
     $("voix").dataset.appui = "true";
   }
   function relacher() {
     if (!s || !s.appui) return;
     const moi = s;
-    setTimeout(() => {                                // the last syllable is still on its way
+    clearTimeout(moi.relache);
+    moi.relache = setTimeout(() => {                  // the last syllable is still on its way
       if (s !== moi) return;
       moi.appui = false;
       $("voix").dataset.appui = "false";
