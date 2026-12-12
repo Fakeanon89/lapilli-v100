@@ -3649,7 +3649,10 @@ class StatusHandover(unittest.TestCase):
             def __init__(self):
                 self.lock, self.armed = threading.Lock(), False
 
-            def acquire(self, blocking=True, timeout=-1):
+            def place(self, priority=0):
+                return None
+
+            def acquire(self, blocking=True, timeout=-1, place=None):
                 return self.lock.acquire(blocking, timeout)
 
             def __enter__(self):

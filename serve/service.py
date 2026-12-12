@@ -17,6 +17,7 @@ from serve.engine.errors import EngineDied, EngineError, EngineSilent, EngineSta
 from serve import LAPILLI_VERSION
 from serve.engine.console import engine_facts, expert_tiers, hardware_view
 from serve.engine.mock import Engine
+from serve.engine.process import request_priority
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.frontend import (ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call, images_of,
@@ -25,6 +26,7 @@ from serve.util import vram
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
+from serve.util.turn import Turn
 from serve.models import Dialect, dialect_for
 from serve.prompt import CTX_SLACK, REPLY_KEY, PromptIds, PromptText, overflow_error, reply_head, room_error
 from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
@@ -186,7 +188,7 @@ class Service:
         self.reasoning_launch: dict = {}
         self.page_defaults: dict = {}
         self.engine_from: dict = {}                      # (v0.13) {"config": [flags], "command line": [flags]} (the server)
-        self.fifo = threading.Lock()
+        self.fifo = Turn()                               # (Lapilli) by priority, then first come; threading.Lock lost the arrival order
         self.vram_cv = threading.Condition()            # guards the queued resize; new requests wait while one is queued
         self.vram_queued: dict | None = None            # POST /v1/vram not yet applied: {"reserve_mib": N | None}
         self.vram_applied: dict | None = None           # the last one applied: {"reserve_mib": ..., "at": ...}
@@ -2184,6 +2186,7 @@ class Service:
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
         with self.status_lock:
             self.status["queued"] += 1
+            place = self.fifo.place(request_priority(sampling))      # in the line for the single turn (no engine of several slots has one)
             if not par:
                 self.waiting[id(wait_key)] = {"api": "anthropic" if path == "/v1/messages" else "openai",
                                               "model": getattr(self.request_ctx, "model", None) or self.model,
@@ -2211,7 +2214,7 @@ class Service:
                 got = False
                 try:
                     while not got:
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S, place=place)
                         if got:
                             turn.callback(self.fifo.release)
                         elif cancel.is_set():
@@ -2793,6 +2796,7 @@ class Service:
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
             self.status["queued"] += 1
+            place = self.fifo.place(request_priority(sampling))      # in the line for the single turn (no engine of several slots has one)
             if not par:
                 self.waiting[id(wait_key)] = {"api": "completions", "model": self.model,
                                               "prompt_tokens": len(ids), "started": time.time()}
@@ -2816,7 +2820,7 @@ class Service:
                 got = False
                 try:
                     while not got:
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S, place=place)
                         if got:
                             turn.callback(self.fifo.release)
                         elif cancel.is_set():

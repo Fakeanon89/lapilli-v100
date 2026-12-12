@@ -23,7 +23,8 @@ A request's `priority` (an integer, vLLM's field: a lower value goes first, defa
 reads, which hold the card one at a time. A read gives way at its next chunk boundary to a waiting request of a lower value, and
 a request does not start its read while one of a lower value runs, so that request's windows do not wait behind a long read.
 Requests of the same priority keep arrival order and the skip-ahead for much shorter prompts. A running request is not preempted
-for priority. A value that is not an integer is a 400.
+for priority. A value that is not an integer is a 400. An engine of one slot (a V100 under Windows, unless `--max-running` says more) runs one
+request at a time: the others wait by priority, then in arrival order, until it ends.
 
 GLM and ERNIE run one slot and take no slot flag. Every slot can reach the whole `--max-context`; a request longer than that is refused
 with a 400 that names the length.
