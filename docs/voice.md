@@ -70,6 +70,9 @@ i9-14900K (6 threads, 10 for the large one):
 
 The sentences are people's, from FLEURS; the short ones are cut at their first pause, as the ear gets them in a conversation.
 
+On very short ones the large ear does better: of 540 phrases of two to four words said by 27 synthetic voices, many of them with a foreign
+accent, it wrote 496 right, the small one 448. Where no card is free and memory is not short, it can be set to listen on the processor, for 0.4 s more.
+
 On a processor that other programs fill, an ear on the processor is slower: under Windows it runs a step above them (0.7 s for a short
 sentence when every core is taken), elsewhere it goes on with one thread (0.9 s).
 
