@@ -27,6 +27,8 @@ import threading
 import time
 from pathlib import Path
 
+from serve.util.linger import linger
+
 DAYS = 825                                   # the longest a certificate may last for Apple's devices once it is trusted there
 RENEW_DAYS = 30                              # made again when less than this is left
 FIRST_BYTE_S = 60.0                          # browsers open a connection ahead and say nothing for a while
@@ -284,7 +286,11 @@ def relay(tls: ssl.SSLSocket, plain: socket.socket) -> None:
                 select.select([s for s, want in ((tls, hears), (plain, writes and not up)) if want],
                               [s for s, want in ((tls, flush), (plain, bool(down))) if want], [], min(30.0, STUCK_S))
         tls.settimeout(0.5)
-        tls.unwrap()                                         # says goodbye: what came is whole
+        try:
+            tls.unwrap()                                     # says goodbye: what came is whole
+        except OSError:                                      # it was still sending
+            pass
+        linger(tls)                                          # (an SSLSocket is a plain one once this side has ended)
     except (OSError, ValueError):                            # gone, one side or the other
         pass
     finally:

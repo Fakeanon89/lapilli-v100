@@ -158,9 +158,11 @@ class Relay(Case):
 
     def test_a_refusal_arrives(self):
         trusting = self.trusting()
-        for size in (20, 60_000, 400_000):
-            for k in range(30):
-                s = trusting.wrap_socket(socket.create_connection(("127.0.0.1", self.httpd.server_port), timeout=10), server_hostname="127.0.0.1")
+        for secure, size in ((s, n) for s in (False, True) for n in (20, 60_000, 400_000, 4_000_000)):
+            for k in range(20):
+                s = socket.create_connection(("127.0.0.1", self.httpd.server_port), timeout=10)
+                if secure:
+                    s = trusting.wrap_socket(s, server_hostname="127.0.0.1")
                 with contextlib.suppress(OSError):           # it may close before all is sent
                     s.sendall(f"POST /refused HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n".encode())
                     s.sendall(b"x" * size)
@@ -169,7 +171,7 @@ class Relay(Case):
                     while b := s.recv(PIECE):
                         out += b
                 s.close()
-                self.assertTrue(out.startswith(b"HTTP/1.1 401") and out.endswith(b"n" * 20_000), (size, k, out[:60], len(out)))
+                self.assertTrue(out.startswith(b"HTTP/1.1 401") and out.endswith(b"n" * 20_000), (secure, size, k, out[:60], len(out)))
 
     def test_a_browser_that_stops_reading(self):
         before, data = threading.active_count(), bytes(1 << 20)

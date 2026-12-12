@@ -42,6 +42,7 @@ from serve.startup import RETRY_AFTER_S
 from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
 from serve.api.structured import anthropic_format, check_format
 from serve.util import websocket
+from serve.util.linger import linger
 from serve.util.text import stop_strings
 from serve.util.ui_state import UIState, stream_state
 
@@ -1935,6 +1936,14 @@ class Server(ThreadingHTTPServer):
     def finish_request(self, request, client_address):
         if self.door is None or not self.door.serve(request, lambda plain: super(Server, self).finish_request(plain, client_address)):
             super().finish_request(request, client_address)
+
+    def shutdown_request(self, request):
+        """(Lapilli) A request answered before it was read whole gets its answer on Windows too."""
+        try:
+            linger(request)
+        except OSError:                                      # over already, or it was a TLS one (serve/tls.py closes those)
+            pass
+        self.close_request(request)
 
     def __init__(self, server_address, request_handler_cls, *args, **kwargs):
         # socketserver only knows AF_INET; an IPv6 literal needs the other family, or the
