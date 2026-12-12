@@ -85,10 +85,11 @@ A touch on a voice plays it, and chooses it. Each has its license, beside its na
 forbids a commercial use, and the card says so. Pocket TTS also has a larger model for some languages, which its authors give as a preview.
 **Qwen3 1.7B** follows an instruction on how to speak (*Calmly, with warmth*).
 
-On a V100, Qwen3-TTS speaks five times faster than one listens (four times for the 1.7B), its first sound comes in 0.05 to 0.2 s, and it takes
-1.6 GB of the card (2.6 GB). It draws its sounds at random, and may lose a sentence: none of 288 for the 0.6B, five for the 1.7B. So, from the
-second sentence of an answer on, the ear reads each one before you hear it, and one that came out wrong is said again, while the one before it
-plays. Pocket TTS draws nothing: on the processor it speaks seven times faster than one listens, its first sound in 0.05 s.
+On a V100, Qwen3-TTS speaks five times faster than one listens (four times for the 1.7B), its first sound comes in 0.05 to 0.2 s, and it
+takes 1.6 GB of the card (2.6 GB). It draws its sounds at random, and may lose a sentence: none of 288 for the 0.6B, five for the 1.7B. So,
+from the second sentence of an answer on, the ear reads each one before you hear it, and one that came out wrong is said again, while the
+one before it plays (not on `/v1/audio/speech`, where nothing says what has been heard). Pocket TTS draws nothing: on the processor it
+speaks seven times faster than one listens, its first sound in 0.05 s.
 
 Numbers, times, dates, units and amounts are said in words, in French and in English. Code, tables and links are shown and not read.
 

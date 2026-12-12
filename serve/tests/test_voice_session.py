@@ -284,14 +284,15 @@ class Speaking(Case):
                 c.tell("played", id=1, s=s)
             self.assertAlmostEqual(c.until("spoken")["s"], 40 * 0.08 + AROUND, places=2)
 
-    def straying(self, *likes, pieces=4, wait=0.0):
-        """A voice that may lose its sentence: each time it says one, a little louder; what the ear thinks of them, one after the other."""
+    def straying(self, *likes, pieces=4, wait=0.0, endless=False):
+        """A voice that may lose its sentence: each time it says one, a little louder (endless: the second sentence does not stop, the first
+        time); what the ear thinks of them, one after the other."""
         calls, likes = [], list(likes)
 
         def say(text, lang, voice=None, lead=0.0):
             calls.append(text)
             try:
-                for _ in range(pieces):
+                for _ in range(300 if endless and calls.count(text) == 1 and len(calls) == 2 else pieces):
                     time.sleep(wait)
                     yield np.full(2400, 1000 * calls.count(text), dtype="<i2").tobytes()     # a tenth of a second
             except GeneratorExit:
@@ -333,6 +334,35 @@ class Speaking(Case):
         c.tell("said", id=1)
         c.until("spoken")
         self.assertEqual((calls.count("Une deuxième."), self.levels(c, 1)), (2, [1] * 40))
+
+    def test_one_that_does_not_stop_is_cut(self):
+        calls, likes = self.straying(0.95, pieces=20, endless=True)          # half a minute of it: no need to hear that it is lost
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+        c.tell("said", id=1)
+        self.assertEqual(c.until("spoken")["s"], 4.0)
+        self.assertEqual(calls, ["Une première phrase.", "Une deuxième.", "stopped", "Une deuxième."])
+        self.assertEqual((self.levels(c, 1), likes), ([1] * 20 + [2] * 20, []))
+
+    def late(self, *likes):
+        """An answer whose first sentence has been heard whole when the ear says what it thinks of the second; the times that one was said."""
+        calls, _ = self.straying(pieces=20)
+        c, likes = self.client(), list(likes)
+
+        def said_like(pcm, text, lang):
+            c.tell("played", id=1, s=2.0)
+            time.sleep(0.2)
+            return likes.pop(0)
+        with mock.patch.object(self.voice, "said_like", said_like):
+            c.tell("say", id=1, text="Une première phrase. Une deuxième. ")
+            c.tell("said", id=1)
+            c.until("spoken")
+        return calls.count("Une deuxième."), self.levels(c, 1)[20:]
+
+    def test_a_lost_one_is_waited_for(self):
+        self.assertEqual(self.late(0.2, 0.97), (2, [2] * 20))                # other words: a silence is better
+        self.assertEqual(self.late(0.2, 0.4), (2, [2] * 20))                 # once, not for ever
+        self.assertEqual(self.late(0.8), (1, [1] * 20))                      # a word too many: it is said as it is
 
     def test_no_time_to_check(self):
         calls, _ = self.straying(pieces=3)                                   # 0.3 s of it ahead: the second goes at once, the ear is not asked

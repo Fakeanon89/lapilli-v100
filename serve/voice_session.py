@@ -421,20 +421,26 @@ class Session:
         return self.voice.say(said, tongue, lead=lead)
 
     def _checked(self, ident: int, said: str, tongue: str, lead: float):
-        """A sentence of a voice that may lose it, whole, once the ear has written its words: said again when it has not, while there is time,
-        and the closest is kept. The sentences before it are still being heard: nobody waits."""
-        best, kept = -1.0, []
+        """A sentence of a voice that may lose it, whole, once the ear has written its words: said again when they are not there, and the
+        closest is kept. The sentences before it are still being heard: nobody waits, but for a lost one when they end meanwhile, a second
+        or two rather than other words."""
+        best, kept, room = -1.0, [], 2 * RATE_OUT * (lead + 2 + len(said) / 7)     # no sentence lasts that long: one that does is cut there, once
         for k in range(SAID_TIMES):
-            pieces = []
+            pieces, size = [], 0
             with contextlib.closing(self.voice.say(said, tongue, lead=lead)) as sound:
                 for pcm in sound:
                     if not self._room(ident):
                         return
                     pieces.append(pcm)
-            like = self.voice.said_like(b"".join(pieces), said, tongue)
-            if like > best:
+                    size += len(pcm)
+                    if k == 0 and size > room:
+                        break
+            like = 0.0 if k == 0 and size > room else self.voice.said_like(b"".join(pieces), said, tongue)
+            if like >= best:
                 best, kept = like, pieces
-            if best >= (SAID_WELL if k else SAID_RIGHT) or k == SAID_TIMES - 1 or not self._time_for(ident, said):
+            if best >= (SAID_WELL if k else SAID_RIGHT) or k == SAID_TIMES - 1:
+                break
+            if (k or best >= SAID_WELL) and not self._time_for(ident, said):
                 break
             print(f"[server] voice: a sentence came out wrong ({like:.2f} like its words): said again", flush=True)
         yield from kept
