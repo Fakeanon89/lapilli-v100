@@ -22,6 +22,8 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
+from serve.models import PAGE_CHOICES
+
 FILE = "lapilli-settings.json"
 # (v0.13) the answers' defaults the page may set: the sampling keys a request may also give (config.SAMPLING_KEYS's rules)
 # and the reasoning ones (the server's --reasoning-effort choices, and a budget in tokens, 0 = none)
@@ -47,15 +49,13 @@ class Choice(NamedTuple):
     bare: bool = False             # a flag without a value: "on" gives it, "off" leaves it out
 
 
+# the models that take each, and their values: serve/models
 CHOICES = {
-    # the conversation's cache. INT8 takes a little over half the memory of fp16. Measured on a V100 in both: Inkling 2 (v0.13: read as
-    # fast, written 0 to 8% slower, a mean KLD of 0.0034 against 0.0029; v0.14: 524,288 tokens of context on one card of 32 GB, against 262,144)
-    "cache": Choice("--kv", {"inkling2": ("fp16", "int8")}),
-    # the experts that come and go while it writes, at fixed points: the same text run after run, 2 to 3.4% slower on two V100s
-    "steady": Choice("--adapt-fixed", {"qwen4exp": ("off", "on")}, bare=True),
+    "cache": Choice("--kv", PAGE_CHOICES["cache"]),                              # the conversation's cache
+    "steady": Choice("--adapt-fixed", PAGE_CHOICES["steady"], bare=True),        # the experts that come and go while it writes, at fixed points
     # the table read from the model file at each token, locked in RAM instead. Under Linux only: there the engine reads it from the drive
     # itself, where Windows keeps in its file cache what was read
-    "table": Choice("--ple-io", {} if os.name == "nt" else dict.fromkeys(("qwen4exp", "deepseek41", "hy4flash"), ("direct", "ram"))),
+    "table": Choice("--ple-io", {} if os.name == "nt" else PAGE_CHOICES["table"]),
 }
 
 

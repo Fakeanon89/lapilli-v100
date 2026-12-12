@@ -7,6 +7,16 @@ from __future__ import annotations
 
 CHAT_PROTOCOL_KEY = "tokenizer.chat_protocol"      # the pack's gguf_kv key naming the protocol its chat is written in
 PROTOCOL_PRETOKENIZERS = {"qwen4": "qwen4"}         # a pre-tokenizer only one chat protocol's models use -> that protocol
+# (Lapilli, v0.14) The engine settings that the page offers only to the models that take them (serve/engine/settings.py, CHOICES): for each
+# architecture, the values measured for it on a V100, what the engine does without the flag first.
+PAGE_CHOICES: dict[str, dict[str, tuple[str, ...]]] = {
+    # INT8 takes a little over half the memory of fp16. Inkling 2 (v0.13): read as fast, written 0 to 8% slower, a mean KLD of 0.0034 against
+    # 0.0029; (v0.14) 524,288 tokens of context on one card of 32 GB, against 262,144
+    "cache": {"inkling2": ("fp16", "int8")},
+    # the same text run after run, 2 to 3.4% slower on two V100s
+    "steady": {"qwen4exp": ("off", "on")},
+    "table": dict.fromkeys(("qwen4exp", "deepseek41", "hy4flash"), ("direct", "ram")),
+}
 
 
 def chat_protocol(kv: dict) -> str | None:
