@@ -29,7 +29,8 @@ class Mic:
             for _ in range(round(seconds * RATE / FRAME)):
                 frame = np.full(FRAME, self.n % 30000, dtype=np.int16)
                 self.n += 1
-                out += [(round(secs(self.turns.pos + FRAME), 3), e) for e in self.turns.feed(frame, prob)]
+                events = self.turns.feed(frame, prob)
+                out += [(round(secs(self.turns.pos), 3), e) for e in events]
         return out
 
 
@@ -108,6 +109,18 @@ class Interruption(unittest.TestCase):
         self.assertEqual(names(ev), ["start"])
         m.turns.playing = False
         self.assertEqual(names(m.play((0.5, 0.0))), ["pause", "end"])
+
+    def test_a_silent_consonant_does_not_start_the_count_again(self):
+        m = Mic()
+        m.turns.playing = True
+        began = secs(m.turns.pos)
+        ev = m.play(*[(0.096, 0.9), (0.032, 0.1)] * 6)                        # three frames of voice, one of silence
+        self.assertEqual(names(ev)[0], "start")
+        self.assertAlmostEqual(ev[0][0] - began, 9 * FRAME / RATE, delta=0.01)    # the seventh frame of voice: 0.29 s
+        self.assertEqual(ev[0][1]["from"], 0)
+        m = Mic()
+        m.turns.playing = True
+        self.assertEqual(names(m.play(*[(0.032, 0.9), (0.064, 0.1)] * 20)), [])   # clicks, however many
 
 
 class PushToTalk(unittest.TestCase):

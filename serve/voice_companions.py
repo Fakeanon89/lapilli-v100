@@ -1,12 +1,13 @@
 """(Lapilli, v0.14, the voice) The programs that listen and speak beside the chat, each a process of its own, started when a
 voice conversation needs it and stopped with the server however it ends (serve/engine/lifeline.py):
 
-  Listener       this fork's listening companion (serve/voice_listen.py): speech, pauses, ends of sentences, and the ear that
-                 runs on the processor; its own Python, its own pipes, no port;
+  Detectors      this fork's listening companion (serve/voice_listen.py): speech, pauses, ends of sentences, for every open
+                 microphone; its own Python, its own pipes, no port;
+  CpuEar         the same program with the ear that runs on the processor;
   WhisperServer  whisper.cpp's whisper-server on one card: the ear that runs on a card;
   PocketServer   Kyutai's pocket-tts serve: the voice, on the processor, one voice at a time (a second to change).
 
-The last two are used as published. They listen on 127.0.0.1 only, on a port picked free at each start; whisper-server's
+whisper-server and pocket-tts are used as published. They listen on 127.0.0.1 only, on a port picked free at each start; whisper-server's
 addresses hide behind a path drawn at random, since it answers any web page of this machine (its CORS allows all) and one of its
 routes loads a file. Nothing here waits for the chat model nor makes it wait."""
 from __future__ import annotations
@@ -96,9 +97,9 @@ class Process:
 
 # ------------------------------------------------------------------------------------------------------- what listens
 class Microphone:
-    """One open microphone of the Listener: its sound in, its events out (on_event, called from the reader's thread)."""
+    """One open microphone of the Detectors: its sound in, its events out (on_event, called from the reader's thread)."""
 
-    def __init__(self, listener: "Listener", ident: int, on_event):
+    def __init__(self, listener: "Detectors", ident: int, on_event):
         self.listener, self.ident, self.on_event = listener, ident, on_event
 
     def sound(self, pcm: bytes) -> None:
@@ -118,15 +119,13 @@ class Microphone:
             pass
 
 
-class Listener(Process):
-    name = "the listening companion"
+class _Listening(Process):
+    """serve/voice_listen.py as a process: its messages sent, its answers given to whoever waits for them."""
 
-    def __init__(self, python: str, packages: str, vad: str, turn: str, log: Path, ear: tuple | None = None, threads: int = 4):
-        """ear: (its name, its folder) when the ear on the processor runs there too."""
+    def __init__(self, python: str, packages: str, args: list[str], log: Path, threads: int):
         super().__init__(log)
         # -E -s: neither this machine's Python variables nor a user's own packages reach it
-        self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--vad", vad, "--turn", turn,
-                     "--threads", str(threads)] + (["--ear-kind", ear[0], "--ear", ear[1]] if ear else [])
+        self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--threads", str(threads), *args]
         self.mics: dict[int, Microphone] = {}
         self.waiting: dict[int, queue.Queue] = {}
         self.ids = itertools.count(1)
@@ -179,14 +178,28 @@ class Listener(Process):
             except (OSError, ValueError):
                 raise self._died() from None
 
+
+class Detectors(_Listening):
+    name = "the listening companion"
+
+    def __init__(self, python: str, packages: str, vad: str, turn: str, log: Path, threads: int = 4):
+        super().__init__(python, packages, ["--vad", vad, "--turn", turn], log, threads)
+
     def microphone(self, on_event, **timing) -> Microphone:
         mic = Microphone(self, next(self.ids), on_event)
         self.mics[mic.ident] = mic
         self.send(OPEN, mic.ident, json.dumps(timing).encode())
         return mic
 
+
+class CpuEar(_Listening):
+    name = "the ear"
+
+    def __init__(self, python: str, packages: str, kind: str, folder: str, log: Path, threads: int = 4):
+        super().__init__(python, packages, ["--ear-kind", kind, "--ear", folder], log, threads)
+
     def hear(self, pcm: bytes, lang: str, timeout: float = 60.0) -> dict:
-        """What was said in this sound, by the ear loaded there: {"text", "ms"}."""
+        """What was said in this sound: {"text", "ms"} and, when it was told one, {"lang"}."""
         ident, q = next(self.ids), queue.Queue()
         self.waiting[ident] = q
         self.send(HEAR, ident, json.dumps({"lang": lang}).encode() + b"\n" + pcm)

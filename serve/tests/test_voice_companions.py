@@ -34,14 +34,21 @@ class Case(unittest.TestCase):
 
 
 class Listening(Case):
-    def listener(self, ear=None):
+    def own(self):
         for f in ("vad.onnx", "turn.onnx"):
             (self.dir / f).write_bytes(b"x")
         # numpy comes from this interpreter's own packages here; a user's machine has it in the runtime's
         env = mock.patch.object(K, "clean_env", lambda **more: {**os.environ, **more})
         env.start()
         self.addCleanup(env.stop)
-        return K.Listener(sys.executable, PACKAGES, str(self.dir / "vad.onnx"), str(self.dir / "turn.onnx"), self.dir / "l.log", ear)
+
+    def detectors(self):
+        self.own()
+        return K.Detectors(sys.executable, PACKAGES, str(self.dir / "vad.onnx"), str(self.dir / "turn.onnx"), self.dir / "l.log")
+
+    def ear(self, kind="canary-1b-v2"):
+        self.own()
+        return K.CpuEar(sys.executable, PACKAGES, kind, str(self.dir), self.dir / "l.log")
 
     def wait(self, ok, seconds=5.0):
         end = time.monotonic() + seconds
@@ -50,7 +57,7 @@ class Listening(Case):
             time.sleep(0.01)
 
     def test_two_microphones(self):
-        li = self.started(self.listener())
+        li = self.started(self.detectors())
         self.assertEqual((li.about["onnxruntime"], li.about["ear"]), ("0.0-fake", None))
         a, b = [], []
         ma, mb = li.microphone(a.append), li.microphone(b.append, patience=0.5)
@@ -69,7 +76,7 @@ class Listening(Case):
         self.assertEqual(len(a), n)
 
     def test_push_to_talk(self):
-        li = self.started(self.listener())
+        li = self.started(self.detectors())
         ev = []
         m = li.microphone(ev.append, hold=True)
         m.sound(sound(0.5, 5000) + sound(3.0) + sound(0.5, 5000))
@@ -78,8 +85,8 @@ class Listening(Case):
         self.assertEqual([e["e"] for e in ev], ["start", "end"])
         self.assertEqual(ev[-1]["why"], "commit")
 
-    def test_the_ear_there(self):
-        li = self.started(self.listener(("canary-1b-v2", str(self.dir))))
+    def test_the_ear(self):
+        li = self.started(self.ear())
         self.assertEqual(li.about["ear"], "canary-1b-v2")
         out = li.hear(sound(2.0, 1000), "fr")
         self.assertEqual(out["text"], "2.0 s fr")
@@ -89,13 +96,19 @@ class Listening(Case):
                 li.hear(bad, lang)
         self.assertEqual(li.hear(sound(1.0), "en")["text"], "1.0 s en")     # it is still there
 
-    def test_no_ear(self):
-        li = self.started(self.listener())
-        with self.assertRaisesRegex(K.CompanionError, "no ear"):
-            li.hear(sound(1.0), "fr")
+    def test_an_ear_that_guesses(self):
+        li = self.started(self.ear("parakeet-v3"))
+        self.assertEqual({k: v for k, v in li.hear(sound(1.0), "auto").items() if k != "ms"}, {"text": "1.0 s None"})
+
+    def test_the_ear_dies_while_someone_waits(self):
+        li = self.started(self.ear())
+        li.proc.kill()
+        with self.assertRaisesRegex(K.CompanionError, "the ear stopped"):
+            for _ in range(50):
+                li.hear(sound(1.0), "fr", timeout=5)
 
     def test_it_dies(self):
-        li = self.started(self.listener())
+        li = self.started(self.detectors())
         ev = []
         m = li.microphone(ev.append)
         li.proc.kill()
@@ -107,7 +120,7 @@ class Listening(Case):
                 time.sleep(0.01)
 
     def test_it_cannot_start(self):
-        li = self.listener()
+        li = self.detectors()
         os.unlink(self.dir / "vad.onnx")
         with self.assertRaisesRegex(K.CompanionError, r"stopped \(exit code 1\)"):
             li.start()
@@ -182,8 +195,8 @@ class Pocket(Case):
         p = self.started(self.server(), "estelle")
         pieces = list(p.say("un deux trois « quatre »"))
         pcm = np.frombuffer(b"".join(pieces), "<i2")
-        self.assertEqual(len(pcm), 6 * 1920)
-        self.assertEqual([int(x) for x in pcm[::1920]], [1, 2, 3, 4, 5, 6])  # no header, nothing lost, in order
+        # no header, nothing lost, in order: the silence, six words, the silence
+        self.assertEqual([int(x) for x in pcm[::1920]], [0] * 3 + [3000, 3010, 3020, 3030, 3040, 3050] + [0] * 8)
         self.assertGreater(len(pieces), 1)                                   # as they come
 
     def test_a_listener_who_leaves_stops_it(self):
@@ -192,7 +205,7 @@ class Pocket(Case):
         next(g)
         g.close()
         t = time.monotonic()
-        self.assertEqual(len(b"".join(p.say("un deux"))), 2 * 3840)
+        self.assertEqual(len(b"".join(p.say("un deux"))), (3 + 2 + 8) * 3840)
         self.assertLess(time.monotonic() - t, 2.0)                           # it did not finish the forty words first
         self.assertIn("the client left", (self.dir / "p.log").read_text())
 

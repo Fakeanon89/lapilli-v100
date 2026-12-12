@@ -1,9 +1,11 @@
 """(Lapilli, v0.14, the voice) The companion that listens, on the processor: a process of its own, so that what it loads (ONNX
 Runtime, the models) never enters the server, and a failure here never takes the chat down.
 
-    python -m serve.voice_listen --packages DIR --vad FILE --turn FILE [--ear DIR --ear-kind NAME] [--threads N]
+    python -m serve.voice_listen --packages DIR --vad FILE --turn FILE              the detectors: microphones
+    python -m serve.voice_listen --packages DIR --ear-kind NAME --ear DIR          the ear on the processor: sounds to write
+                                 [--threads N]
 
-It talks through its own pipes only, nothing is opened on the network. Each message, both ways, is a length (4 bytes), a kind
+Two processes rather than one: an ear can be changed, or work for half a second, without a microphone noticing. It talks through its own pipes only, nothing is opened on the network. Each message, both ways, is a length (4 bytes), a kind
 (1 byte), an id (4 bytes), then the payload. From the server:
     OPEN     id of a microphone; JSON: {"hold": true} for push to talk, and Timing's names to change
     SOUND    its sound: 16 kHz, 16-bit, mono, pieces of any size
@@ -123,8 +125,8 @@ class Microphones:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--packages", default="")
-    ap.add_argument("--vad", required=True)
-    ap.add_argument("--turn", required=True)
+    ap.add_argument("--vad", default="")
+    ap.add_argument("--turn", default="")
     ap.add_argument("--ear", default="")
     ap.add_argument("--ear-kind", default="canary-1b-v2")
     ap.add_argument("--threads", type=int, default=4)
@@ -144,15 +146,15 @@ def main(argv=None) -> int:
         with lock:
             write_message(stdout, kind, ident, json.dumps(obj, ensure_ascii=False).encode())
 
-    vad_session = session(ort, a.vad, 1)
-    turn_session = session(ort, a.turn, min(4, a.threads))
+    vad_session = turn_session = ear = None
 
     def complete(sound) -> float:
         return float(turn_session.run(None, {"input_features": smart_turn_features(sound)})[0][0, 0])
 
-    Vad(vad_session, np)(np.zeros(FRAME, dtype=np.int16))    # the first run of each allocates: now, not in a sentence
-    complete(np.zeros(WINDOW, dtype=np.float32))
-    ear = None
+    if a.vad:
+        vad_session, turn_session = session(ort, a.vad, 1), session(ort, a.turn, min(4, a.threads))
+        Vad(vad_session, np)(np.zeros(FRAME, dtype=np.int16))    # the first run of each allocates: now, not in a sentence
+        complete(np.zeros(WINDOW, dtype=np.float32))
     if a.ear:
         from serve.voice_ear import OnnxEar
         ear = OnnxEar(a.ear_kind, a.ear, a.threads)
@@ -181,7 +183,7 @@ def main(argv=None) -> int:
         kind, ident, data = m
         if kind == HEAR:
             asked.put((ident, data))
-        else:
+        elif vad_session is not None:
             mics.message(kind, ident, data)
     return 0
 

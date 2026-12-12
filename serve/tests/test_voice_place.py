@@ -96,6 +96,19 @@ class Forced(unittest.TestCase):
         self.assertEqual(p.extra, {"card_refused": "no_room", "card": 0})
 
 
+class Memory(unittest.TestCase):
+    def test_the_machine_s_memory_counts(self):
+        ear = lambda free, **kw: vp.place_ear([], lang="fr", has=CPU_EARS, ram_free=free, **kw)
+        self.assertEqual(ear(20000).engine, "canary-1b-v2")
+        p = ear(4000)                                              # Canary and the margin: 4.3 GB; Parakeet: 3.4
+        self.assertEqual((p.engine, p.where, p.guesses), ("parakeet-v3", "cpu", True))
+        p = ear(3000)
+        self.assertEqual((p.engine, p.where, p.reason, p.free_mib), ("canary-1b-v2", None, "no_ram", 3000))
+        self.assertEqual(ear(4000, engine="canary-1b-v2").reason, "no_ram")        # the one set: said, not replaced
+        self.assertEqual(vp.place("pocket", [], ram_free=2000).reason, "no_ram")
+        self.assertEqual(vp.place("pocket", [], ram_free=None).where, "cpu")        # unknown: no refusal
+
+
 class Codes(unittest.TestCase):
     def test_every_reason_is_known(self):
         seen = set()
@@ -103,6 +116,7 @@ class Codes(unittest.TestCase):
             for setting in ("auto", "cpu", "card:0", "card:1", "card:7"):
                 for e in vp.ENGINES:
                     seen.add(vp.place(e, cards, setting).reason)
+                    seen.add(vp.place(e, cards, setting, 100).reason)
                 for e in ("auto", *vp.EARS):
                     for lang in ("auto", "fr", "ja"):
                         for has in (set(vp.EARS), CPU_EARS, {"whisper"}, set()):

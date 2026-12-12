@@ -1,5 +1,6 @@
 """A stand-in for Kyutai's pocket-tts serve: what the real one answers (3.3.0, recorded 2026-12-12): a chunked WAV whose header
-leaves first and says a length of 2e9, then 80 ms of sound a chunk; one request at a time; a client that leaves stops it."""
+leaves first and says a length of 2e9, then 80 ms of sound a chunk, the sentence between 0.24 s of silence and 0.64 s; one
+request at a time; a client that leaves stops it. Here a word is one chunk: the first at 3000, the second at 3010, and so on."""
 import argparse
 import json
 import os
@@ -52,8 +53,8 @@ class H(BaseHTTPRequestHandler):
             fmt = struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16)
             self.chunk(b"RIFF" + struct.pack("<I", 2_000_000_036) + b"WAVEfmt " + fmt + b"data" + struct.pack("<I", 2_000_000_000))
             try:
-                for i in range(len(text.split())):           # 80 ms a word
-                    self.chunk(struct.pack("<h", i + 1) * 1920)
+                for level in [0] * 3 + [3000 + 10 * i for i in range(len(text.split()))] + [0] * 8:
+                    self.chunk(struct.pack("<h", level) * 1920)
                     time.sleep(0.01 if "slowly" not in text else 0.1)
                 self.chunk(b"")
             except OSError:

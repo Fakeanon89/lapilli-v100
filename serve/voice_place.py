@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from serve.voice_catalog import EARS
 
 MARGIN_MIB = 1024                                   # kept free on a card after the component is in
+RAM_MARGIN_MIB = 2048                               # and in the machine's memory
 
 
 # What each engine needs, as measured on the V100s (card memory at its highest, the CUDA context included) or on the processor.
@@ -23,16 +24,17 @@ MARGIN_MIB = 1024                                   # kept free on a card after 
 class Engine:
     name: str
     card_mib: int | None                            # None: never on a card (its program is processor-only)
+    ram_mib: int                                    # the machine's memory it holds
     cpu: bool                                       # runs well enough on the processor
     chat_cost: float | None = None                  # on the chat model's card, the part of its speed it takes (0.14 = -14%)
 
 
 ENGINES = {e.name: e for e in (
-    Engine("whisper", 2600, False, 0.14),           # on the processor: ~6 s a sentence, too slow to talk
-    Engine("canary-1b-v2", None, True),             # ~0.3 s for 3 s of speech on the processor
-    Engine("parakeet-v3", None, True),              # ~0.1 s
-    Engine("pocket", None, True),                   # 8x real time on the processor, its first sound in 0.05 s
-    Engine("pocket-24l", None, True),               # 2.6x real time
+    Engine("whisper", 2600, 1000, False, 0.14),     # on the processor: ~6 s a sentence, too slow to talk
+    Engine("canary-1b-v2", None, 2300, True),       # 0.2 s for 3 s of speech, 0.7 s for 10
+    Engine("parakeet-v3", None, 1350, True),        # 0.15 s and 0.3 s
+    Engine("pocket", None, 650, True),              # 8x real time, its first sound in 0.05 s
+    Engine("pocket-24l", None, 1300, True),         # 2.6x real time
 )}
 
 
@@ -72,6 +74,7 @@ REASONS = {
     "no_free_card": "every card holds the chat model, or has no room; this engine needs a free card",
     "language": "this ear does not know the language set, or must be told one",
     "missing": "its files are not here yet",
+    "no_ram": "not enough free memory in this machine",
 }
 
 
@@ -94,9 +97,11 @@ def _card_choice(engine: Engine, cards: list[Card], setting: str) -> Place:
     return Place(engine.name, f"card:{best.index}", "free_card", card=best.index, need_mib=need, free_mib=best.free_mib)
 
 
-def place(engine_name: str, cards: list[Card], setting: str = "auto") -> Place:
-    """Where this engine runs. setting: "auto", "cpu" or "card:N"."""
+def place(engine_name: str, cards: list[Card], setting: str = "auto", ram_free: int | None = None) -> Place:
+    """Where this engine runs. setting: "auto", "cpu" or "card:N"; ram_free: the machine's free memory in MiB (None: unknown)."""
     engine = ENGINES[engine_name]
+    if ram_free is not None and ram_free < engine.ram_mib + RAM_MARGIN_MIB:
+        return Place(engine.name, None, "no_ram", need_mib=engine.ram_mib + RAM_MARGIN_MIB, free_mib=ram_free)
     if setting == "cpu":
         if engine.cpu:
             return Place(engine.name, "cpu", "forced_cpu")
@@ -119,7 +124,8 @@ def wanted_ear(lang: str) -> str:
     return "canary-1b-v2" if lang != "auto" and knows("canary-1b-v2", lang) else "parakeet-v3"
 
 
-def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto", lang: str = "auto", has=frozenset(EARS)) -> Place:
+def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto", lang: str = "auto", has=frozenset(EARS),
+              ram_free: int | None = None) -> Place:
     """Which ear, and where. engine "auto", among those installed (has): Whisper where a card has room for it (it answers in the
     same time whatever the sentence's length, knows a hundred languages, and leaves the processor alone); else the processor's
     ear for this language; else whichever is here and knows it. Nothing here: the one to download."""
@@ -133,18 +139,20 @@ def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto", la
             return Place(engine, None, "language")
         if engine not in has:
             return Place(engine, None, "missing")
-        return told(place(engine, cards, setting))
+        return told(place(engine, cards, setting, ram_free))
     refused = None
     if setting != "cpu" and "whisper" in has and knows("whisper", lang):
-        w = place("whisper", cards, setting)
+        w = place("whisper", cards, setting, ram_free)
         if w.where is not None:
             return w
         if setting.startswith("card:"):             # the card set cannot take it: said, beside the ear that replaces it
             refused = {"card_refused": w.reason, "card": w.card}
-    best = wanted_ear(lang)
+    best, first = wanted_ear(lang), None
     for ear in (best, "canary-1b-v2", "parakeet-v3"):
         if ear in has and knows(ear, lang):
-            p = told(place(ear, cards, "cpu" if setting == "cpu" else "auto"))
+            p = told(place(ear, cards, "cpu" if setting == "cpu" else "auto", ram_free))
             p.extra = refused or {}
-            return p
-    return Place(best, None, "missing", extra=refused or {})
+            if p.where is not None:                 # short of memory for Canary: Parakeet needs a gigabyte less
+                return p
+            first = first or p
+    return first or Place(best, None, "missing", extra=refused or {})

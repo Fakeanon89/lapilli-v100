@@ -25,8 +25,9 @@ class Timing:
     on: float = 0.5                          # a frame's probability that starts speech
     on_playing: float = 0.6                  # the same, while the voice speaks
     off: float = 0.35                        # under it, a frame is silence
-    start: int = 3                           # frames of speech in a row that start a turn (96 ms)
-    start_playing: int = 8                   # the same, while the voice speaks (256 ms)
+    start: int = 3                           # frames of speech, of the last five, that start a turn (96 ms)
+    start_playing: int = 7                   # the same of the last ten, while the voice speaks (224 ms): a consonant between two
+                                             # vowels is often silent, frames in a row would be a word or two late
     pre_roll: float = 0.4                    # seconds kept before the start: the first consonant is often under the threshold
     pause: float = 0.2                       # silence that asks whether the sentence is over
     patience: float = 2.0                    # silence that ends the turn anyway
@@ -38,7 +39,9 @@ class Timing:
 class Turns:
     """One microphone's turns. feed() takes each frame and its speech probability, and gives what happened, in order:
       {"e": "start", "from"}                       someone speaks (the page stops the voice here)
-      {"e": "pause", "from", "to", "p"}            200 ms of silence: what was said may be transcribed ahead; p: Smart Turn's
+      {"e": "pause", "from", "to", "p", "over"}    200 ms of silence; p: Smart Turn's probability that the sentence is over, and
+                                                   whether that ends the turn (its end follows); else what was said may be
+                                                   written down ahead
       {"e": "resume"}                              they went on: what was transcribed ahead is worth nothing
       {"e": "end", "from", "to", "why", "p"}       the turn is over: "smart", "patience", "longest" or "commit"
       {"e": "drop"}                                it was not speech after all
@@ -57,6 +60,7 @@ class Turns:
         self.state = "idle"
         self.floor = floor                   # a turn never starts inside the one before
         self.run = 0                         # frames of speech in a row
+        self.recent = 0                      # the last ten frames, one bit each, the newest lowest: was it speech?
         self.voiced = 0                      # frames of speech in the turn
         self.begin = self.last = self.pos    # the turn's first sample; the end of its last frame of speech
         self.p = None
@@ -65,14 +69,16 @@ class Turns:
         t = self.t
         self.pos += len(frame)
         self.kept = np.concatenate([self.kept, frame])[-(WINDOW + RATE):]
-        on, need = (t.on_playing, t.start_playing) if self.playing else (t.on, t.start)
+        on, need, among = (t.on_playing, t.start_playing, 10) if self.playing else (t.on, t.start, 5)
         speech = prob >= (on if self.state == "idle" else t.on)
         self.run = self.run + 1 if speech else 0
         out: list[dict] = []
         if self.state == "idle":
-            if self.run >= need:
-                self.state, self.voiced = "speech", self.run
-                self.begin = max(self.floor, self.pos - self.run * FRAME - int(t.pre_roll * RATE))
+            self.recent = (self.recent << 1 | speech) & ((1 << among) - 1)
+            if speech and (count := self.recent.bit_count()) >= need:
+                self.state, self.voiced = "speech", count
+                first = self.recent.bit_length()     # how many frames ago the first of them was
+                self.begin = max(self.floor, self.pos - first * FRAME - int(t.pre_roll * RATE))
                 self.last = self.pos
                 out.append({"e": "start", "from": self.begin})
             return out
@@ -93,8 +99,9 @@ class Turns:
                 return out
             self.state = "pause"
             self.p = float(self.complete(self.sound()))
-            out.append({"e": "pause", "from": self.begin, "to": self.pos, "p": round(self.p, 3)})
-            if self.p >= t.over:
+            over = self.p >= t.over
+            out.append({"e": "pause", "from": self.begin, "to": self.pos, "p": round(self.p, 3), "over": over})
+            if over:
                 return out + self._end("smart")
         if self.state == "pause" and silence >= t.patience:
             return out + self._end("patience")
