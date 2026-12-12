@@ -68,7 +68,7 @@ RUN mkdir -p /out && if [ -n "${SPEECH_CPP}" ]; then \
             https://github.com/nyosegawa/speech.cpp /speech.cpp \
         && test "$(git -C /speech.cpp rev-parse HEAD)" = "${SPEECH_CPP_COMMIT}" \
         && cmake -S /speech.cpp -B /speech.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
-            -DCMAKE_CUDA_ARCHITECTURES=70 -DGGML_CUDA_NO_PEER_COPY=ON -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES=70 -DGGML_CUDA_NO_PEER_COPY=ON -DGGML_CUDA_FA=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF \
         && cmake --build /speech.cpp/build --target speech-cli -j"$(nproc)" \
         && cp /speech.cpp/build/speech /out/; \
     fi

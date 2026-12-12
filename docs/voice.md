@@ -154,10 +154,13 @@ the Voice card downloads speech.cpp's own release, which listens on the processo
 
 ```bash
 git clone --recurse-submodules --branch v0.17.0 https://github.com/nyosegawa/speech.cpp && cd speech.cpp
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=70 -DGGML_CUDA_NO_PEER_COPY=ON -DGGML_NATIVE=OFF
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=70 -DGGML_CUDA_NO_PEER_COPY=ON -DGGML_CUDA_FA=OFF -DGGML_NATIVE=OFF
 cmake --build build --target speech-cli
 ```
 
 and put `build/speech` (`speech.exe`) in `bin/`.
+
+`GGML_CUDA_FA=OFF` leaves out ggml's flash attention: for Qwen3-TTS it picks, on a V100, a kernel that it does not compile for one, and the
+program stops at the first sentence. Without it, speech.cpp computes the same attention as two matrix products.
 
 Back to the [README](../README.md).
