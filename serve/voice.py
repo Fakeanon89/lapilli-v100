@@ -140,6 +140,7 @@ class Voice:
         self.ear_now: tuple | None = None                    # (what it was chosen from, its Place, its process)
         # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
         self.mouths: collections.OrderedDict = collections.OrderedDict()
+        self._said_by: dict[str, tuple] = {}                 # language -> (what its voice was chosen from, when, the voice): _speaker()
         self.sessions: set = set()
         self._sessions_lock = threading.Lock()
         self.used = time.monotonic()
@@ -274,6 +275,18 @@ class Voice:
         return place(voice.partition(":")[0], self.cards() if cards is None else cards, self.settings["voice_place"],
                      None if self._mouth_key(lang, voice) in self.mouths else self.ram_free_mib())
 
+    def _speaker(self, lang: str) -> str:
+        """The voice of the next sentence in a language (voice_now's), without asking the cards again while nothing it was chosen
+        from has changed; a voice that stands in for another looks again every twenty seconds whether a card has room."""
+        voice = self.settings["voice"][lang]
+        if voice.partition(":")[0] in C.ENGINES:
+            return voice                                     # the processor's: nothing to choose
+        basis, now = (voice, self.settings["voice_place"], frozenset(self._held())), time.monotonic()
+        kept, m = self._said_by.get(lang), self.mouths.get(self._mouth_key(lang, voice))
+        if kept is None or kept[0] != basis or (now - kept[1] > 20 if kept[2] != voice else m is None or not m[2].alive()):
+            kept = self._said_by[lang] = (basis, now, self.voice_now(lang)[0])
+        return kept[2]
+
     def voice_now(self, lang: str, cards: list[Card] | None = None) -> tuple[str, Place]:
         """The voice that speaks a language now, and where: the one set or, while no card has room for it, the processor's own when it
         is here: a conversation does not go silent because the chat model took the card."""
@@ -378,7 +391,7 @@ class Voice:
 
     def mouth(self, lang: str, voice: str | None = None):
         """The process that speaks a voice in a language, started if it is not: a PocketServer, or the Speech of Qwen3-TTS."""
-        voice = voice or self.voice_now(lang)[0]
+        voice = voice or self._speaker(lang)
         engine, _, name = voice.partition(":")
         key, pocket = self._mouth_key(lang, voice), engine in C.ENGINES
         with self._locks["mouth"]:
@@ -431,7 +444,7 @@ class Voice:
         at the level of the others; lead: the seconds of silence before it."""
         from serve.voice_sound import Trim                   # numpy: not loaded by a server whose voice is off
         self.used = time.monotonic()
-        voice = voice or self.voice_now(lang)[0]
+        voice = voice or self._speaker(lang)
         engine, _, name = voice.partition(":")
         proc, trim = self.mouth(lang, voice), Trim(lead, C.gain(voice))
         style = self.settings["voice_style"] if engine == "qwen3-1.7b" else None

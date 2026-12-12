@@ -225,6 +225,22 @@ class Running(Case):
         b"".join(v.say("un", "fr"))                                          # and back, when the card is free again
         self.assertEqual(v.mouths["*", "qwen3"][1].where, "card:1")
         self.assertEqual(v.settings["voice"]["fr"], "qwen3:ryan")            # the setting never moved
+        with mock.patch.object(v, "cards", side_effect=AssertionError("asked again")):
+            for _ in range(3):
+                b"".join(v.say("un", "fr"))                                  # a sentence after another: the cards are left alone
+        # another program takes the card, and the voice there dies: the processor's stands in; twenty seconds later it looks again
+        room = v.cards
+        v.mouth("fr").stop()
+        v.cards = lambda: [Card(0, 100, True), Card(1, 100)]
+        b"".join(v.say("un", "fr"))
+        self.assertEqual(list(v.running()["voices"]), [{"lang": "fr", "voice": "pocket:estelle", "where": "cpu"}])
+        v.cards = room
+        b"".join(v.say("un", "fr"))
+        self.assertNotIn("card:1", [x["where"] for x in v.running()["voices"]])
+        basis, when, voice = v._said_by["fr"]
+        v._said_by["fr"] = (basis, when - 21, voice)
+        b"".join(v.say("un", "fr"))
+        self.assertIn("card:1", [x["where"] for x in v.running()["voices"]])
 
     def test_a_voice_told_how_to_speak(self):
         v = self.voice(0)

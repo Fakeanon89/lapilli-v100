@@ -60,6 +60,10 @@ tier. A pack is read where it lies, so the packs go on `/models` and the config 
 `basalt serve --config /data/basalt_config.json --host 0.0.0.0` and arguments after the image name follow it (`--api-key KEY`).
 The served port is `server.port` (8080) and the mapped host port has to match it; `--gpu` names the cards the container sees.
 
+The image also holds [speech.cpp](https://github.com/nyosegawa/speech.cpp), built for sm_70, for [the voice](voice.md): its large ear and
+Qwen3-TTS's voices run on a card the chat model does not use. `--build-arg SPEECH_CPP=` leaves it out. The files the page's Voice card
+downloads go to `/data/voice`, so they outlive the container.
+
 Benchmark and quality numbers describe native runs, not the container.
 
 ## Platform code
