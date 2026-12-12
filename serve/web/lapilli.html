@@ -26,6 +26,8 @@
 <script defer src="web/lapilli-monitor.js"></script>
 <script defer src="web/lapilli-images.js"></script>
 <script defer src="web/lapilli-modeles.js"></script>
+<script defer src="web/lapilli-voix.js"></script>
+<script defer src="web/lapilli-voix-carte.js"></script>
 <script defer src="web/lapilli.js"></script>
 </head>
 <body>
@@ -111,10 +113,23 @@
             <span class="saisie__aide" id="saisie-aide" data-fr="Maj+Entrée&nbsp;: nouvelle ligne">Shift+Enter: new line</span>
             <button type="button" class="btn btn--doux" id="btn-arreter" title="Stop the response" data-fr-title="Arrêter la réponse" aria-label="Stop the response" data-fr-aria-label="Arrêter la réponse" hidden>
               <svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-arreter"/></svg><span class="btn__texte" data-fr="Arrêter">Stop</span></button>
+            <button type="button" class="btn btn--icone btn--voix" id="btn-voix" title="Talk to the model" data-fr-title="Parler au modèle" aria-label="Talk to the model" data-fr-aria-label="Parler au modèle" hidden>
+              <svg class="ic"><use href="web/lapilli-icons.svg#i-micro"/></svg></button>
             <button type="submit" class="btn btn--accent btn--envoyer" id="btn-envoyer" title="Send (Enter)" data-fr-title="Envoyer (Entrée)" aria-label="Send" data-fr-aria-label="Envoyer">
               <svg class="ic"><use href="web/lapilli-icons.svg#i-envoyer"/></svg></button>
           </div>
         </form>
+        <!-- a conversation by voice takes the place of the input (lapilli-voix.js) -->
+        <div class="voix" id="voix" role="region" aria-label="Voice conversation" data-fr-aria-label="Conversation à voix haute" data-etat="prepare" hidden>
+          <button type="button" class="btn btn--icone voix__cote" id="voix-micro" aria-pressed="false" title="Turn the microphone off" data-fr-title="Couper le micro" aria-label="Turn the microphone off" data-fr-aria-label="Couper le micro">
+            <svg class="ic"><use id="voix-micro-ic" href="web/lapilli-icons.svg#i-micro"/></svg></button>
+          <div class="voix__centre">
+            <button type="button" class="voix__orbe" id="voix-orbe" aria-label="Interrupt, or say that you are done" data-fr-aria-label="Interrompre, ou dire que tu as fini"><canvas id="voix-canevas" aria-hidden="true"></canvas></button>
+            <span class="voix__etat" id="voix-etat" role="status" aria-live="polite"></span>
+          </div>
+          <button type="button" class="btn btn--icone voix__cote" id="voix-fermer" title="Back to the keyboard (Esc)" data-fr-title="Revenir au clavier (Échap)" aria-label="Back to the keyboard" data-fr-aria-label="Revenir au clavier">
+            <svg class="ic"><use href="web/lapilli-icons.svg#i-clavier"/></svg></button>
+        </div>
       </div>
     </div>
   </section>
@@ -538,6 +553,82 @@
             <span class="petit" id="d-etat" role="status"></span>
             <button class="btn btn--icone btn--mini" id="d-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
               <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <!-- the voice mode (v0.14, lapilli-voix-carte.js) -->
+      <div class="carte" id="carte-voix" hidden>
+        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-voix"/></svg></span><span class="carte__titre" data-fr="Voix">Voice</span></div>
+        <p class="doux" data-fr="Parle au modèle dans la discussion, et écoute sa réponse. L&#x27;écoute et la voix tournent sur cette machine&#8239;: rien de ce que tu dis n&#x27;en sort.">Talk to the model in Chat, and hear it answer. Listening and speaking run on this machine: nothing you say leaves it.</p>
+        <p class="petit vx-echec" id="vx-echec" role="alert" hidden></p>
+        <div class="bascule-ligne" id="vx-ligne"><span data-fr-texte="Mode vocal">Voice mode<br><span class="doux petit" id="vx-on-note"></span></span>
+          <button class="bascule" id="vx-on" type="button" role="switch" aria-checked="false" aria-label="Voice mode" data-fr-aria-label="Mode vocal"></button></div>
+        <div class="vx-corps" id="vx-corps" hidden>
+          <div class="im-installer vx-installer" id="vx-installer" hidden>
+            <div class="im-installer__tete"><span class="im-installer__titre" id="vx-inst-titre"></span><span class="im-installer__taille" id="vx-inst-taille"></span></div>
+            <div class="barre barre--fine" id="vx-inst-barre" hidden><div class="barre__plein" id="vx-inst-plein"></div></div>
+            <div class="im-installer__infos morceaux--propres" id="vx-inst-infos"></div>
+            <div class="im-installer__licences" id="vx-inst-licences"></div>
+            <label class="im-installer__accord" id="vx-inst-accord-ligne"><input type="checkbox" id="vx-inst-accord"><span data-fr="J&#x27;accepte ces licences">I accept these licenses</span></label>
+            <p class="im-installer__note" id="vx-inst-note" hidden></p>
+            <div class="im-installer__pied">
+              <button type="button" class="btn btn--accent btn--petit" id="vx-inst-go" data-fr="Télécharger">Download</button>
+              <button type="button" class="btn btn--doux btn--petit" id="vx-inst-stop" hidden data-fr="Arrêter le téléchargement">Stop the download</button>
+            </div>
+          </div>
+          <div class="vx-pret" id="vx-pret" hidden>
+            <button type="button" class="btn btn--accent btn--petit" id="vx-essayer"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-micro"/></svg><span id="vx-essayer-texte" data-fr="Parler maintenant">Talk now</span></button>
+            <p class="doux petit" id="vx-page" hidden></p>
+          </div>
+          <div class="vx-reglages" id="vx-reglages">
+            <div class="champ">
+              <span class="champ__libelle" id="lib-vx-langue" data-fr="Langue que tu parles">Language you speak</span>
+              <div class="segments segments--trois" id="vx-langue" role="radiogroup" aria-labelledby="lib-vx-langue"></div>
+              <span class="doux petit" id="vx-langue-note"></span>
+            </div>
+            <div class="vx-groupes" id="vx-voix"></div>
+            <div class="champ">
+              <span class="champ__libelle" id="lib-vx-parler" data-fr="Pour parler">How you talk</span>
+              <div class="segments segments--deux" id="vx-parler" role="radiogroup" aria-labelledby="lib-vx-parler"></div>
+              <span class="doux petit" id="vx-parler-note"></span>
+            </div>
+            <div class="champ" id="vx-patience-champ">
+              <label class="champ__libelle" for="vx-patience" data-fr-texte="Patience">Patience <output id="vx-o-patience"></output></label>
+              <input class="curseur" type="range" id="vx-patience" min="0.5" max="5" step="0.5">
+              <span class="doux petit" data-fr="Combien de temps il attend la suite quand ta phrase semble inachevée.">How long it waits for the rest when your sentence sounds unfinished.</span>
+            </div>
+            <div class="bascule-ligne"><span data-fr-texte="Réfléchir avant de répondre à voix haute">Think before a spoken answer<br><span class="doux petit" data-fr="Éteint, il répond tout de suite. Sa réflexion n&#x27;est jamais lue.">Off, it answers at once. Its thinking is never read aloud.</span></span>
+              <button class="bascule" id="vx-pense" type="button" role="switch" aria-checked="false" aria-label="Think before a spoken answer" data-fr-aria-label="Réfléchir avant de répondre à voix haute"></button></div>
+            <div class="vx-https">
+              <div class="bascule-ligne" id="vx-https-ligne" hidden><span data-fr-texte="Micro des autres appareils">Microphone of other devices<br><span class="doux petit" id="vx-https-note"></span></span>
+                <button class="bascule" id="vx-https" type="button" role="switch" aria-checked="false" aria-label="Microphone of other devices" data-fr-aria-label="Micro des autres appareils"></button></div>
+              <div class="vx-adresses" id="vx-https-adresses" hidden></div>
+            </div>
+            <details class="avance" id="vx-detail">
+              <summary><span data-fr="Plus de réglages">More settings</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
+              <div class="avance__corps">
+                <dl class="faits vx-ou" id="vx-ou"></dl>
+                <div class="vx-deux">
+                  <div class="champ"><label class="champ__libelle" for="vx-oreille" data-fr="L&#x27;oreille">The ear</label><select class="entree" id="vx-oreille"></select></div>
+                  <div class="champ"><label class="champ__libelle" for="vx-lieu" data-fr="Où elle écoute">Where it listens</label><select class="entree" id="vx-lieu"></select></div>
+                </div>
+                <div class="champ" id="vx-modele-champ" hidden>
+                  <span class="champ__libelle" id="lib-vx-modele" data-fr="Modèle de voix">Voice model</span>
+                  <div class="segments segments--deux" id="vx-modele" role="radiogroup" aria-labelledby="lib-vx-modele"></div>
+                  <span class="doux petit" id="vx-modele-note"></span>
+                </div>
+                <div class="champ">
+                  <label class="champ__libelle" for="vx-style"><span data-fr="Consigne donnée au modèle">What the model is told</span></label>
+                  <textarea class="entree entree--zone vx-style" id="vx-style" rows="4" maxlength="2000"></textarea>
+                  <span class="doux petit" data-fr="Dite une fois, au début d&#x27;une conversation à voix haute.">Said once, where a conversation turns spoken.</span>
+                  <div id="vx-style-ligne" hidden><button class="btn btn--doux btn--petit" id="vx-style-defaut" type="button" data-fr-texte="Reprendre celle d&#x27;origine"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-regenerer"/></svg>Back to the original</button></div>
+                </div>
+                <div class="champ">
+                  <span class="champ__libelle" data-fr="Fichiers sur ce serveur">Files on this server</span>
+                  <div class="vx-fichiers" id="vx-fichiers"></div>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
       </div>

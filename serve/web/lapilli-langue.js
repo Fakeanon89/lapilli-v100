@@ -8,6 +8,18 @@
  */
 "use strict";
 
+/* (v0.14) This same page by https, opened from its http address for the microphone (lapilli-voix.js): for the browser it is another
+ * site, which has kept nothing yet; the language and the theme come with the link. */
+(() => {
+  const m = /^#sure\/(en|fr)\/(light|dark)$/.exec(location.hash);
+  if (!m) return;
+  try {
+    if (!localStorage.getItem("lapilli-langue")) localStorage.setItem("lapilli-langue", m[1]);
+    if (!localStorage.getItem("lapilli.theme")) { localStorage.setItem("lapilli.theme", m[2]); document.documentElement.dataset.theme = m[2]; }
+  } catch (_) { /* private browsing: for this visit, the defaults */ }
+  history.replaceState(null, "", location.pathname + location.search);
+})();
+
 const LANGUE = (() => {
   try {
     const l = localStorage.getItem("lapilli-langue");

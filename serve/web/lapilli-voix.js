@@ -1,0 +1,455 @@
+// Lapilli (v0.14): talk to the model and hear it answer (Chat's microphone button).
+//
+// The server listens and speaks (GET api/voice/ws, serve/voice_session.py says what goes through it); this page leads. What was
+// said becomes a message of the conversation like a typed one, the answer is asked and streamed as always, and its words go back
+// to the server as they are written, to be said: read and heard at once. Here: the microphone and the loudspeaker (their work is
+// on the audio thread, lapilli-voix-son.js), who speaks, and the orb.
+//
+// Two things make it a conversation:
+//  - who speaks is heard at once: the voice is held the moment someone speaks; it goes on if it was a noise, and is dropped with
+//    what was still being written if it was words;
+//  - a sentence that goes on is one message: someone who speaks again before they heard the answer (or just its first second) had
+//    not finished; their words join their message and the answer starts again.
+"use strict";
+
+const Voix = (() => {
+  const RATE = 24000;
+  const REPRISE_S = 1.0;                             // an answer heard for less than this was not listened to: the sentence goes on
+  let serveur = null;                                // what /metrics says: {on, rev, sessions}; null: this server has no voice
+  let choix = {thinking: false, style: null, hands_free: true, language: "auto"};   // its settings, read when a conversation opens
+  let s = null;                                      // the conversation under way
+
+  // ---------------------------------------------------------------------------------------------------- what the page shows
+  const ETATS = {
+    prepare: ["Getting ready…", "Je me prépare…"],
+    ecoute: ["I'm listening", "Je t'écoute"],
+    appuie: ["Hold the orb, or the space bar, to talk", "Garde l'orbe appuyé, ou la barre d'espace, pour parler"],
+    appuieDoigt: ["Hold the orb to talk", "Garde l'orbe appuyé pour parler"],
+    entend: ["I hear you", "Je t'entends"],
+    comprend: ["One moment…", "Un instant…"],
+    reflechit: ["Thinking…", "Je réfléchis…"],
+    parle: ["Tap the orb to interrupt", "Touche l'orbe pour m'interrompre"],
+    coupe: ["Microphone off", "Micro coupé"],
+  };
+  function poser(etat) {
+    if (!s) return;
+    s.etat = etat;
+    $("voix").dataset.etat = etat;
+    const t = tr(...(ETATS[etat === "appuie" && estTactile() ? "appuieDoigt" : etat]));
+    if ($("voix-etat").textContent !== t) $("voix-etat").textContent = t;
+  }
+  function repos() {                                 // the state when nobody speaks
+    if (!s) return;
+    const r = s.rep;
+    poser(!s.pret ? "prepare" : s.parole ? "entend" : r && r.debute && !r.finie ? "parle" : r ? "reflechit" : s.coupe ? "coupe" : s.tient ? "appuie" : "ecoute");
+  }
+
+  // ------------------------------------------------------------------------------------------------------ the connection
+  const dire = (type, x = {}) => { if (s && s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({type, ...x})); };
+
+  /** Why this page cannot have the microphone, or null: browsers give it to a secure page only. */
+  function empechement() {
+    if (window.isSecureContext && navigator.mediaDevices && window.AudioWorkletNode) return null;
+    if (window.isSecureContext) return {titre: tr("No microphone here", "Pas de micro ici"), texte: tr("This browser cannot record sound.", "Ce navigateur ne sait pas enregistrer le son.")};
+    return {titre: tr("The microphone needs a secure page", "Le micro demande une page sécurisée"),
+            texte: tr("One click opens the same page by https. Your browser warns once: that is expected.", "Un clic ouvre la même page en https. Ton navigateur avertira une fois\u00a0: c'est normal."),
+            detail: tr("Browsers give the microphone to https pages only. This button opens the same page by https; your browser warns once, because this server made its certificate itself.",
+                       "Les navigateurs ne donnent le micro qu'aux pages en https. Ce bouton ouvre la même page en https\u00a0; ton navigateur avertira une fois, car ce serveur a fait son certificat lui-même.") +
+              (Partage.actif() ? "" : " " + tr("The conversations kept in this browser stay at the http address.", "Les conversations gardées dans ce navigateur restent à l'adresse en http.")),
+            action: {libelle: tr("Open it by https", "Ouvrir en https"), faire: versHttps}};
+  }
+  /** This page by https, at the same address; the server is asked to answer it when it does not yet. */
+  async function versHttps() {
+    try {
+      if (!(serveur && serveur.https)) {
+        const r = await fetch("api/voice", {method: "POST", headers: entetes(true), body: JSON.stringify({https: true})});
+        if (!r.ok) throw await refus(r);
+      }
+      location.href = `https://${location.host}/#sure/${LANGUE}/${document.documentElement.dataset.theme === "dark" ? "dark" : "light"}`;
+    } catch (e) { annonce("erreur", tr("https could not be turned on", "Impossible d'allumer https"), trServeur(String(e.message || e)), 9000); }
+  }
+
+  function refusMicro(e) {
+    if (e.name === "NotAllowedError" || e.name === "SecurityError")
+      return tr("The browser refused the microphone: allow it for this page, beside its address.", "Le navigateur a refusé le micro\u00a0: autorise-le pour cette page, à côté de son adresse.");
+    if (e.name === "NotFoundError" || e.name === "OverconstrainedError") return tr("No microphone was found on this device.", "Aucun micro n'a été trouvé sur cet appareil.");
+    if (e.name === "NotReadableError") return tr("Another program is using the microphone.", "Un autre programme se sert du micro.");
+    return String(e.message || e);
+  }
+
+  async function ouvrir() {
+    if (s) return;
+    const non = empechement();
+    if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
+    const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
+                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: [], veille: null};
+    $("saisie-form").hidden = true;
+    $("voix").hidden = false;
+    $("voix-micro").setAttribute("aria-pressed", "false");
+    $("voix-micro-ic").setAttribute("href", `${ICONES}#i-micro`);
+    repos();
+    Orbe.tourner();
+    try {
+      // the two audio contexts first, while this is still the user's click (a browser starts sound on a gesture only)
+      const haut = new AudioContext({sampleRate: RATE, latencyHint: "interactive"}), bas = new AudioContext({latencyHint: "interactive"});
+      moi.ctx = [haut, bas];
+      haut.resume(); bas.resume();
+      const modules = Promise.all([haut, bas].map((x) => x.audioWorklet.addModule("web/lapilli-voix-son.js")));
+      modules.catch(() => {});
+      const r = await fetch("api/voice", {headers: entetes()});
+      if (!r.ok) throw await refus(r);
+      choix = {...choix, ...((await r.json()).settings || {})};
+      moi.tient = choix.hands_free === false;
+      moi.flux = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
+      await modules;
+      if (s !== moi) { lacher(moi); return; }       // closed meanwhile
+      moi.voix = new AudioWorkletNode(haut, "lapilli-voix", {numberOfInputs: 0, outputChannelCount: [1]});
+      moi.voix.port.onmessage = ({data}) => { if (s === moi) joue(data); };
+      moi.voix.connect(haut.destination);
+      moi.micro = new AudioWorkletNode(bas, "lapilli-micro", {outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit"});
+      moi.micro.port.onmessage = ({data}) => { if (s === moi) entendu(data); };
+      bas.createMediaStreamSource(moi.flux).connect(moi.micro);
+      moi.micro.connect(bas.destination);           // it plays nothing: connected, so that every browser runs it
+      for (const p of moi.flux.getAudioTracks()) p.onended = () => { if (s === moi) fermer(tr("The microphone was unplugged.", "Le micro a été débranché.")); };
+      brancher(moi);
+      if (navigator.wakeLock) navigator.wakeLock.request("screen").then((v) => { if (s === moi) moi.veille = v; else v.release(); }).catch(() => {});
+    } catch (e) {
+      if (s === moi) fermer(refusMicro(e)); else lacher(moi);
+    }
+  }
+
+  function brancher(moi) {
+    const u = new URL("api/voice/ws", location.href);
+    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+    u.hash = "";
+    const ws = moi.ws = new WebSocket(u.href);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => ws.send(JSON.stringify({type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient}));
+    ws.onmessage = ({data}) => {
+      if (s !== moi) return;
+      if (typeof data === "string") recu(JSON.parse(data));
+      else {
+        const id = new DataView(data).getUint32(0, true);
+        if (moi.rep && id === moi.rep.id) { const son = data.slice(8); moi.voix.port.postMessage({id, son}, [son]); }
+      }
+    };
+    ws.onclose = (e) => {
+      if (s !== moi) return;
+      fermer(moi.adieu || (e.code === 1008 ? tr("The server refused: check the API key (About > Page settings).", "Le serveur a refusé\u00a0: vérifie la clé d'API (À propos › Réglages de la page).")
+        : tr("The connection to the server was lost.", "La connexion avec le serveur a été perdue.")));
+    };
+  }
+
+  function lacher(x) {
+    if (x.flux) for (const p of x.flux.getTracks()) { p.onended = null; p.stop(); }
+    if (x.ws) { x.ws.onclose = null; try { x.ws.close(); } catch (e) { /* closed already */ } }
+    for (const c of x.ctx) c.close().catch(() => {});
+    if (x.veille) x.veille.release().catch(() => {});
+  }
+
+  /** End the conversation by voice and give the keyboard back; what was being written goes on. pourquoi: said when it was not asked. */
+  function fermer(pourquoi = "") {
+    if (!s) return;
+    const x = s;
+    s = null;
+    lacher(x);
+    Orbe.arreter();
+    $("voix").hidden = true;
+    $("saisie-form").hidden = false;
+    ajusterSaisie();
+    if (vue === "discussion" && !estTactile()) $("saisie").focus();
+    if (pourquoi) annonce("erreur", tr("The voice conversation ended", "La conversation à voix haute s'est arrêtée"), pourquoi, 9000);
+  }
+
+  // --------------------------------------------------------------------------------------------------- what the server says
+  const CODES = {
+    off: () => tr("The voice mode is off: turn it on in About > Voice.", "Le mode vocal est éteint\u00a0: allume-le dans À propos › Voix."),
+    busy: () => tr("Too many voice conversations are open on this server already.", "Trop de conversations à voix haute sont déjà ouvertes sur ce serveur."),
+    missing: () => tr("Some of the voice's files are not here yet: download them in About > Voice.", "Il manque des fichiers pour la voix\u00a0: télécharge-les dans À propos › Voix."),
+    no_ram: () => tr("This machine is short of memory for the voice.", "Cette machine manque de mémoire pour la voix."),
+    no_room: () => tr("The card set for the ear has no room left.", "La carte choisie pour l'oreille n'a plus assez de place."),
+    https: () => tr("This server cannot answer https.", "Ce serveur ne sait pas répondre en https."),
+    no_free_card: () => tr("Every card holds the model: choose the processor for the ear in About > Voice.", "Toutes les cartes tiennent le modèle\u00a0: choisis le processeur pour l'oreille dans À propos › Voix."),
+  };
+  const phrase = (m) => (CODES[m.code] ? CODES[m.code]() : trServeur(m.message));
+
+  function recu(m) {
+    if (m.type === "ready") {
+      s.pret = true; s.langue = m.tongue; s.oreille = m.ear; s.nom = m.voice;
+      repos();
+    } else if (m.type === "speech") {
+      s.parole = true;
+      if (s.rep && !s.tenu) { s.tenu = true; s.voix.port.postMessage({ordre: "tenir"}); }
+      repos();
+    } else if (m.type === "silence") {
+      s.parole = false;
+      reprendre();
+    } else if (m.type === "turn") {
+      s.parole = false;
+      poser("comprend");
+    } else if (m.type === "heard") {
+      s.parole = false;
+      if (m.lang) s.langue = m.lang;
+      s.mesures = {oreille: m.ms, parole: m.seconds, fin: performance.now() - 1000 * (m.quiet || 0)};      // fin: their last word
+      if (m.text.trim()) tour(m.text.trim()); else reprendre();
+    } else if (m.type === "spoken") {
+      if (s.rep && s.rep.id === m.id) { s.rep.dite = true; s.rep.total = m.s; finReponse(); }
+    } else if (m.type === "error") {
+      if (m.what === "start" || m.what === "listen") s.adieu = phrase(m);      // the connection closes next
+      else if (m.what === "voice") {
+        annonce("alerte", tr("This answer is not said aloud", "Cette réponse n'est pas dite à voix haute"), phrase(m), 9000);
+        if (s.rep) { s.rep.dite = true; finReponse(); }
+      } else if (m.what === "ear") {
+        annonce("alerte", tr("That sentence was not understood", "Cette phrase n'a pas été comprise"), phrase(m), 9000);
+        reprendre();
+      }
+    } else if (m.type === "bye" && !s.adieu) {
+      s.adieu = m.why === "off" ? tr("The voice mode was turned off.", "Le mode vocal a été éteint.") : tr("The server is stopping.", "Le serveur s'arrête.");
+    }
+  }
+
+  /** It was a noise, or no words: the voice goes on where it was. */
+  function reprendre() {
+    if (s.tenu) { s.tenu = false; s.voix.port.postMessage({ordre: "reprendre"}); }
+    repos();
+  }
+
+  // ------------------------------------------------------------------------------------------------------------- a turn
+  /** What was said becomes a message: a new one, or the rest of the last one when its answer was not listened to. */
+  async function tour(texte) {
+    const moi = s, r = s.rep, c = convCourante();
+    dire("hush");
+    s.voix.port.postMessage({ordre: "vider"});
+    s.tenu = false; s.rep = null;
+    poser("reflechit");
+    const i = r && c === r.c ? c.messages.indexOf(r.m) : -1;
+    const avant = i > 0 && i === c.messages.length - 1 && r.entendu < REPRISE_S ? c.messages[i - 1] : null;
+    if (enCours) enCours.controleur.abort();
+    while (enCours || compactage) await new Promise((f) => setTimeout(f, 15));
+    if (s !== moi) return;                           // closed meanwhile: what was said is not sent without its speaker
+    if (avant && avant.parle) {
+      const k = c.messages.indexOf(avant);
+      c.messages.splice(k + 1);
+      avant.texte = `${avant.texte} ${texte}`;
+      demander(c);
+    } else envoyer({texte});
+  }
+
+  // called by lapilli.js: an answer begins, its words, its end
+  function commence(en) {
+    if (!s || !s.pret) return;
+    if (s.rep) { dire("hush"); s.voix.port.postMessage({ordre: "vider"}); }
+    s.rep = {id: ++s.id, m: en.m, c: en.c, entendu: 0, debute: false, dite: false, finie: false, joue: false};
+    repos();
+  }
+  function ecrit(texte) { if (s && s.rep) dire("say", {id: s.rep.id, text: texte}); }
+  function finit(m) {
+    if (!s || !s.rep || s.rep.m !== m) return;
+    if (m.arretee) { taire(); return; }              // stopped by hand: the voice too
+    dire("said", {id: s.rep.id});
+  }
+  /** The request of a spoken answer: without thinking unless the settings say so (it starts sooner). */
+  function corps(x) { if (s && !choix.thinking) x.reasoning_effort = "none"; }
+
+  function taire() {
+    if (!s || !s.rep) return;
+    dire("hush");
+    s.voix.port.postMessage({ordre: "vider"});
+    s.tenu = false; s.rep = null;
+    repos();
+  }
+  function finReponse() {
+    const r = s.rep;
+    if (!r || !r.dite || r.joue || s.tenu) return;   // its last words are still being played
+    if (r.debute || !r.total) { r.finie = true; s.rep = null; repos(); }
+  }
+
+  /** What the loudspeaker says: an answer starts, how much of it was heard, nothing more to play. */
+  function joue(d) {
+    const r = s.rep;
+    if (d.debut != null) {
+      dire("playing", {on: true});
+      if (r && d.debut === r.id) {
+        r.joue = true;
+        if (!r.debute) {
+          r.debute = true;
+          if (s.mesures.fin) s.mesures.premierSon = performance.now() - s.mesures.fin;      // from their last word
+        }
+      }
+      if (!s.parole) repos();
+      return;
+    }
+    if (d.niveau != null) Orbe.niveau(d.niveau, false);
+    for (const [id, sec] of d.joue || []) {
+      if (r && id === r.id && sec !== r.entendu) { r.entendu = sec; dire("played", {id, s: Math.round(sec * 100) / 100}); }
+    }
+    if (d.fin) {
+      dire("playing", {on: false});
+      if (r) { r.joue = false; if (!d.tenu) finReponse(); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------- the microphone
+  function entendu(d) {
+    if (s.coupe) return;
+    if (!s.tient || s.appui) {
+      if (s.etat !== "parle" || s.parole) Orbe.niveau(d.niveau, true);
+      if (s.pret && s.ws.readyState === 1) s.ws.send(d.son);
+    }
+  }
+  function couper() {
+    if (!s) return;
+    s.coupe = !s.coupe;
+    if (s.flux) for (const p of s.flux.getAudioTracks()) p.enabled = !s.coupe;
+    if (s.coupe && s.parole) dire("commit");         // what was being said ends there
+    $("voix-micro").setAttribute("aria-pressed", String(s.coupe));
+    $("voix-micro-ic").setAttribute("href", `${ICONES}#i-micro${s.coupe ? "-coupe" : ""}`);
+    $("voix-micro").title = s.coupe ? tr("Turn the microphone on", "Rallumer le micro") : tr("Turn the microphone off", "Couper le micro");
+    $("voix-micro").setAttribute("aria-label", $("voix-micro").title);
+    repos();
+  }
+  // the orb: an interruption, or "I am done"; held down, push to talk
+  function appuyer() {
+    if (!s || !s.pret || s.appui) return;
+    if (!s.tient) return;
+    if (s.rep) { if (enCours) enCours.controleur.abort(); taire(); }
+    s.appui = true;
+    $("voix").dataset.appui = "true";
+  }
+  function relacher() {
+    if (!s || !s.appui) return;
+    const moi = s;
+    setTimeout(() => {                                // the last syllable is still on its way
+      if (s !== moi) return;
+      moi.appui = false;
+      $("voix").dataset.appui = "false";
+      dire("commit");
+    }, 180);
+  }
+  function toucher() {
+    if (!s || !s.pret || s.tient) return;
+    if (s.rep) { if (enCours) enCours.controleur.abort(); taire(); }
+    else if (s.parole) dire("commit");
+  }
+
+  // ------------------------------------------------------------------------------------------------ what the model is told
+  /** Said once, where a conversation turns spoken: the answers are heard, not read. */
+  const consigne = () => (choix.style != null ? choix.style : consigneDe(s && s.langue));
+  function consigneDe(langue) {
+    return langue === "fr"
+      ? "Je te parle à voix haute et ta réponse me sera lue à voix haute : réponds comme dans une conversation, en quelques phrases courtes, sans mise en forme, ni liste, ni tableau, ni code, sauf si je te le demande. Mes mots viennent d'une transcription : s'il y a une erreur évidente, comprends ce que je voulais dire."
+      : "I am speaking to you and your answer will be read aloud to me: answer as in a conversation, in a few short sentences, without formatting, lists, tables or code, unless I ask for them. My words come from a transcription: if one is obviously wrong, take what I meant.";
+  }
+  /** And once where it turns typed again. */
+  const finConsigne = () => ((choix.style == null ? (LANGUE === "fr" ? "J'écris de nouveau au clavier : réponds par écrit, comme d'habitude." : "I am typing again: answer in writing, as usual.") : ""));
+
+  // ------------------------------------------------------------------------------------------------------------- the page
+  function releve(m) {                                // each reading of /metrics
+    serveur = (m && m.voice) || null;
+    $("btn-voix").hidden = !(serveur && serveur.on);
+  }
+  function brancherPage() {
+    $("btn-voix").onclick = ouvrir;
+    $("voix-fermer").onclick = () => fermer();
+    $("voix-micro").onclick = couper;
+    const o = $("voix-orbe");
+    o.onclick = toucher;
+    o.onpointerdown = (e) => { if (s && s.tient) { o.setPointerCapture(e.pointerId); appuyer(); } };
+    o.onpointerup = o.onpointercancel = relacher;
+    o.oncontextmenu = (e) => { if (s && s.tient) e.preventDefault(); };      // a long press on a phone
+    const ailleurs = (e) => vue !== "discussion" || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target || {}).tagName || "");
+    addEventListener("keydown", (e) => {
+      if (!s || ailleurs(e)) return;
+      if (e.key === "Escape" && $("tiroir").dataset.ouvert !== "true") { e.preventDefault(); fermer(); }
+      else if (e.key === " " && s.tient) { e.preventDefault(); if (!e.repeat) appuyer(); }
+    });
+    addEventListener("keyup", (e) => { if (s && s.tient && e.key === " ") { e.preventDefault(); relacher(); } });
+    addEventListener("blur", relacher);
+    addEventListener("pagehide", () => { if (s) { const x = s; s = null; lacher(x); } });
+  }
+
+  return {ouvrir, fermer, releve, brancherPage, commence, ecrit, finit, corps, consigne, consigneDe, finConsigne, empechement,
+          active: () => !!s, etat: () => (s ? s.etat : null), mesures: () => (s ? {...s.mesures} : null), serveur: () => serveur};
+})();
+
+// ------------------------------------------------------------------------------------------------------------------ the orb
+/** A drop of lava: still when it waits, it swells with the voice it hears, turns while it thinks, beats with the voice it says. */
+const Orbe = (() => {
+  let tourne = 0, n = 0, cible = 0, t0 = 0, phase = 0, teinte = null, clair = 0;
+  const calme = matchMedia("(prefers-reduced-motion: reduce)");
+  // each state: its colors (from the page's own), how fast it turns, how much the sound moves it
+  const FORMES = {
+    prepare: {c: ["--encre-douce", "--surface-3"], v: 0.5, s: 0}, ecoute: {c: ["--accent-vif", "--accent"], v: 0.35, s: 1},
+    appuie: {c: ["--encre-douce", "--surface-3"], v: 0.2, s: 0.6}, entend: {c: ["--accent-vif", "--accent"], v: 0.9, s: 1.5},
+    comprend: {c: ["--reflexion", "--reflexion"], v: 2.2, s: 0}, reflechit: {c: ["--reflexion", "--reflexion"], v: 1.7, s: 0},
+    parle: {c: ["--accent-vif", "--accent"], v: 0.8, s: 1.6, clair: 0.3}, coupe: {c: ["--encre-douce", "--surface-3"], v: 0.1, s: 0},
+  };
+  const lire = (nom) => {                             // a CSS color as [r, g, b]
+    const p = document.createElement("canvas").getContext("2d");
+    p.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(nom).trim();
+    p.fillRect(0, 0, 1, 1);
+    return [...p.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  let cache = {theme: null};
+  const couleur = (nom) => {
+    const theme = document.documentElement.dataset.theme;
+    if (cache.theme !== theme) cache = {theme};
+    return cache[nom] || (cache[nom] = lire(nom));
+  };
+  const rgba = (c, a) => `rgba(${c.map(Math.round).join(", ")}, ${a})`;
+  const mele = (a, b, k) => a.map((x, i) => x + (b[i] - x) * k);
+
+  function niveau(rms) {                              // 0 to 1, on the scale an ear has: -55 dB is silence, -15 dB a loud voice
+    cible = Math.max(0, Math.min(1, (20 * Math.log10(Math.max(rms, 1e-5)) + 55) / 40));
+  }
+  function dessiner(t) {
+    tourne = requestAnimationFrame(dessiner);
+    const cv = $("voix-canevas"), cote = cv.clientWidth;
+    if (!cote || document.hidden) return;
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    if (cv.width !== Math.round(cote * dpr)) cv.width = cv.height = Math.round(cote * dpr);
+    const dt = Math.min(0.05, (t - t0) / 1000 || 0);
+    t0 = t;
+    const f = FORMES[$("voix").dataset.etat] || FORMES.ecoute;
+    n += (cible * f.s - n) * (1 - Math.exp(-dt * (cible * f.s > n ? 22 : 7)));      // quick to rise, slower to fall
+    cible *= Math.exp(-dt * 6);                       // a level not said again dies away
+    phase += dt * f.v * (calme.matches ? 0.15 : 1);
+    const voulu = f.c.map(couleur);
+    teinte = teinte ? teinte.map((c, i) => mele(c, voulu[i], 1 - Math.exp(-dt * 6))) : voulu;
+    clair += ((f.clair || 0) - clair) * (1 - Math.exp(-dt * 6));
+    const g = cv.getContext("2d"), r = cote * 0.29, m = cote / 2;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, cote, cote);
+    const amp = calme.matches ? n * 0.3 : n, sombre = document.documentElement.dataset.theme === "dark";
+    const R = r * (1 + 0.16 * amp + (calme.matches ? 0 : 0.02 * Math.sin(phase * 2.1)));
+    // its glow: gone before the canvas's edge, whatever the sound (it was cut in a square when the voice rose)
+    const h = g.createRadialGradient(m, m, R * 0.7, m, m, m), force = (sombre ? 0.3 : 0.2) + 0.34 * amp;
+    h.addColorStop(0, rgba(teinte[0], force)); h.addColorStop(0.45, rgba(teinte[0], force * 0.42));
+    h.addColorStop(0.75, rgba(teinte[0], force * 0.1)); h.addColorStop(1, rgba(teinte[0], 0));
+    g.fillStyle = h; g.fillRect(0, 0, cote, cote);
+    // its outline: a circle the sound pushes, never the same twice
+    const bord = (k) => R * (1 + (0.012 + 0.085 * amp) * (Math.sin(k * 3 + phase * 2.3) * 0.5 + Math.sin(k * 2 - phase * 1.7) * 0.35 + Math.sin(k * 5 + phase * 3.1) * 0.25));
+    g.beginPath();
+    for (let i = 0; i <= 72; i++) { const a = i / 72 * 2 * Math.PI, q = bord(a); g.lineTo(m + q * Math.cos(a), m + q * Math.sin(a)); }
+    g.closePath();
+    g.save(); g.clip();
+    g.fillStyle = rgba(mele(teinte[1], [20, 12, 10], sombre ? 0.45 : 0.18), 1); g.fillRect(0, 0, cote, cote);
+    // the light that moves inside
+    for (let i = 0; i < 4; i++) {
+      const a = phase * (0.7 + i * 0.23) * (i % 2 ? -1 : 1) + i * 1.9, d = R * (0.34 + 0.16 * Math.sin(phase * 0.9 + i * 2));
+      const x = m + d * Math.cos(a), y = m + d * Math.sin(a), q = R * (0.62 + 0.3 * amp + 0.08 * i);
+      const b = g.createRadialGradient(x, y, 0, x, y, q), c = mele(teinte[0], [255, 236, 200], (i === 0 ? 0.45 : 0.12 * i) + clair);
+      b.addColorStop(0, rgba(c, 0.78)); b.addColorStop(0.55, rgba(c, 0.26)); b.addColorStop(1, rgba(c, 0));
+      g.fillStyle = b; g.fillRect(0, 0, cote, cote);
+    }
+    const e = g.createRadialGradient(m - R * 0.34, m - R * 0.42, 0, m - R * 0.34, m - R * 0.42, R * 0.9);
+    e.addColorStop(0, "rgba(255, 255, 255, .42)"); e.addColorStop(0.5, "rgba(255, 255, 255, .07)"); e.addColorStop(1, "rgba(255, 255, 255, 0)");
+    g.fillStyle = e; g.fillRect(0, 0, cote, cote);
+    g.restore();
+  }
+  return {
+    niveau,
+    tourner() { if (!tourne) { n = cible = 0; teinte = null; t0 = 0; tourne = requestAnimationFrame(dessiner); } },
+    arreter() { cancelAnimationFrame(tourne); tourne = 0; },
+  };
+})();

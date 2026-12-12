@@ -125,7 +125,7 @@ function montrerVue(nom) {
   if (vue === "discussion" && !estTactile()) $("saisie").focus();
   if (mesures) dessinerMesures(mesures);
   if (vue === "experts" && mesures && !mesures.experts_map) relever();   // its map now, not at the next reading
-  if (vue === "apropos") { lireReglagesMoteur(); Catalogue.montrer(); }
+  if (vue === "apropos") { lireReglagesMoteur(); Catalogue.montrer(); VoixCarte.montrer(); } else VoixCarte.taire();
   if (vue === "images") Imagier.montrer();
 }
 for (const b of document.querySelectorAll(".onglet")) b.onclick = () => montrerVue(b.dataset.vue);
@@ -934,6 +934,8 @@ async function relever() {
       if (reglagesMoteur && (vue === "apropos" || (reglagesMoteur.state || {}).status === "applying")) dessinerReglagesMoteur();
       if (echecs >= 3) annonce("succes", tr("Server reachable again", "Serveur de nouveau joignable"), "", 3000);
       echecs = 0;
+      Voix.releve(mesures);                          // (v0.14) the microphone's button, when the voice mode is on
+      VoixCarte.releve(mesures);
       dessinerMesures(mesures);
       if (enCours) dessinerJauge();                  // the gauge follows the response being written
     }
@@ -2230,7 +2232,7 @@ function elementMessage(m, i) {
     }
     const meta = document.createElement("div");
     meta.className = "msg__meta";
-    meta.innerHTML = `<span class="meta-texte">${morceaux([tr("You", "Toi"), quand(m.temps)])}</span><span class="meta-actions">` +
+    meta.innerHTML = `<span class="meta-texte"${m.parle ? ` title="${tr("Spoken", "Dit à voix haute")}"` : ""}>${m.parle ? ic("micro", "ic ic--dit") : ""}${morceaux([tr("You", "Toi"), quand(m.temps)])}</span><span class="meta-actions">` +
       `<button type="button" class="btn btn--icone" data-copier-msg title="${tr("Copy message", "Copier le message")}" aria-label="${tr("Copy message", "Copier le message")}">${ic("copier")}</button></span>`;
     el.appendChild(meta);
     return el;
@@ -2814,7 +2816,8 @@ function messagesDe(liste, sansReflexion = false) {
   for (const m of liste) {
     if (estNoeud(m)) { out.push({role: "user", content: COMPACTION.GABARIT + m.texte}); continue; }   // the summary, framed
     if (m.role === "user") {
-      const texteMsg = [m.texte, ...(m.fichiers || []).map(blocFichier)].filter((s) => s).join("\n\n");
+      // (v0.14) a message that turns the conversation spoken, or typed again, tells the model so (Voix.consigne)
+      const texteMsg = [m.consigne ? `[${m.consigne}]` : "", m.texte, ...(m.fichiers || []).map(blocFichier)].filter((s) => s).join("\n\n");
       // its images as bytes, after its text; an image this browser no longer keeps (storage full) is mentioned
       // to the model instead of vanishing
       const imgs = m.images || [];
@@ -2838,8 +2841,8 @@ function messagesDe(liste, sansReflexion = false) {
   }
   return out;
 }
-async function envoyer() {
-  const texte = $("saisie").value.trim();
+async function envoyer(dit = null) {                 // dit: {texte}, what was said in a voice conversation; else the input's text
+  const texte = dit ? dit.texte : $("saisie").value.trim();
   if ((!texte && !pieces.length) || enCours || compactage) return;
   let c = convCourante();
   if (!c) {
@@ -2850,18 +2853,21 @@ async function envoyer() {
   const message = {role: "user", texte, fichiers: pieces.filter((p) => !p.image).map((p) => ({nom: p.nom, texte: p.texte})),
                    images: pieces.filter((p) => p.image).map((p) => ({nom: p.nom, image: p.image, l: p.l, h: p.h})),
                    temps: Date.now()};
+  const precedent = c.messages.filter((m) => m.role === "user" && !estNoeud(m)).pop();
+  if (dit) message.parle = true;
+  if (!!dit !== !!(precedent && precedent.parle)) { const k = dit ? Voix.consigne() : Voix.finConsigne(); if (k) message.consigne = k; }
   // (our llama.cpp interface) near the end of the context, compact first: the message waits, then goes on the reduced context
   const car = texte.length + pieces.reduce((n, p) => n + (p.image ? 0 : String(p.texte || "").length), 0);
   const plan = reglages.compactionAuto ? planCompaction(c, "auto", Math.ceil(car / COMPACTION.CAR_PAR_JETON)) : null;
   const piecesAvant = pieces;
   pieces = []; dessinerPieces();
-  $("saisie").value = ""; ajusterSaisie();
+  if (!dit) { $("saisie").value = ""; ajusterSaisie(); }       // what is typed and not sent waits for the keyboard
   if (plan) {
     const fait = await compacter(c, message, plan);
     if (fait === "arrete") {                       // stopped by hand: the message goes back to the input, unsent
       const k = c.messages.indexOf(message);
       if (k >= 0) c.messages.splice(k, 1);
-      $("saisie").value = texte; pieces = piecesAvant; dessinerPieces(); ajusterSaisie();
+      $("saisie").value = [dit ? $("saisie").value : "", texte].filter((x) => x).join(" "); pieces = piecesAvant; dessinerPieces(); ajusterSaisie();
       garderConvs(); dessinerFil();
       return;
     }
@@ -2987,6 +2993,7 @@ async function demander(c, rattrapage = false, suite = null) {
   enCours = {controleur, c, m, el, suite: !!suite, idClient: `lapilli-${nouvelId()}`, debut: performance.now(), premier: null, debutRefl: null, finRefl: null,
              morceaux: 0, pensees: 0, phase: "envoi", maintenantDemande: false, jauge: null, plancher: 0};
   enCours.plancher = contexteUtilise(c) || 0;       // what the conversation held before this request: the gauge starts from it
+  Voix.commence(enCours);                           // (v0.14) in a voice conversation, this answer will be said
   suivre = true;
   occupe(true);
   majLapilli(el, m, true);
@@ -2997,6 +3004,7 @@ async function demander(c, rattrapage = false, suite = null) {
 
   const corps = {model: (mesures && mesures.engine && mesures.engine.model) || sante.model || "flash-next",
                  messages: suite ? messagesDe(vueModele(c.messages)) : messagesApi(c, m), stream: true, reasoning_effort: reglages.reflexion};
+  Voix.corps(corps);
   if (suite) corps.continue_final_message = true;  // llama.cpp's request field: this response goes on
   if (reglages.longueur > 0) {   // a cap the server fits to the room the conversation leaves (fit_max_tokens), never a refusal
     corps.max_tokens = reglages.longueur;
@@ -3046,6 +3054,7 @@ async function demander(c, rattrapage = false, suite = null) {
         m.texte += d.content;
         enCours.morceaux++;
         enCours.phase = "ecriture";
+        Voix.ecrit(d.content);
       }
       if (Array.isArray(d.tool_calls) && d.tool_calls.length) {   // sent separately
         if (!enCours.premier) enCours.premier = t;
@@ -3092,6 +3101,7 @@ async function demander(c, rattrapage = false, suite = null) {
       }
     }
   }
+  Voix.finit(m);
   clearInterval(minuterie);
   clearInterval(garde);
   clearTimeout(peintureDemandee); peintureDemandee = 0;
@@ -3221,6 +3231,8 @@ function exporter() {
   lireReglagesMoteur();
   compterPensees(convCourante());
   verifierPage();                                   // the reference: the page this tab was given
+  Voix.brancherPage();
+  VoixCarte.brancherPage();
   window.addEventListener("resize", () => { ajusterSaisie(); majVersBas(); });
   // marked arrives with "defer" just before this script; if it is missing, the text stays readable as is
   if (!window.marked) annonce("alerte", tr("Formatting unavailable", "Mise en forme indisponible"), tr("Text is shown raw (marked could not be loaded).", "Le texte s'affiche brut (marked n'a pas pu être chargé)."), 8000);

@@ -330,6 +330,67 @@ div.outil__cle { margin: 0 0 6px; }
                 border: 1px solid var(--ligne); background: var(--surface-2); color: var(--encre-2); font: 500 13px/1.35 var(--police); cursor: pointer;
                 white-space: nowrap; overflow: hidden; }
 .reglage-puce span { overflow: hidden; text-overflow: ellipsis; }
+/* a conversation by voice (v0.14): the orb between the microphone's button and the keyboard's, in the input's place */
+.btn--voix { width: 40px; height: 40px; border-radius: 12px; color: var(--accent-texte); }
+.voix { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 12px; padding: 4px 14px 14px;
+        background: var(--surface); border: 1px solid var(--ligne); border-radius: 20px; box-shadow: var(--ombre-barre); }
+.voix__centre { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.voix__orbe { width: 148px; height: 148px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; display: block;
+              -webkit-tap-highlight-color: transparent; touch-action: none; user-select: none; -webkit-user-select: none; transition: transform var(--duree) var(--courbe); }
+.voix__orbe canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+.voix__orbe:active, .voix[data-appui="true"] .voix__orbe { transform: scale(.96); }
+.voix:is([data-etat="ecoute"], [data-etat="prepare"], [data-etat="coupe"]) .voix__orbe { cursor: default; }
+.voix__etat { margin-top: -2px; max-width: 100%; text-align: center; font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--encre-douce); text-wrap: balance; }
+.voix__cote { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--ligne); background: var(--surface-2); color: var(--encre-2); }
+.voix__cote:hover:not(:disabled) { background: var(--surface-3); color: var(--encre); }
+.voix__cote[aria-pressed="true"] { background: var(--danger-teinte); border-color: color-mix(in srgb, var(--danger) 35%, transparent); color: var(--danger-texte); }
+/* About > Voice (lapilli-voix-carte.js) */
+.vx-corps, .vx-reglages { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.vx-echec { color: var(--danger-texte); }
+#carte-voix .champ > .petit:empty { display: none; }          /* a note with nothing to say keeps no room */
+.vx-installer { margin-top: 0; }
+.vx-pret { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.vx-pret p { flex: 1 1 260px; min-width: 0; text-wrap: pretty; }
+.vx-groupes { display: flex; flex-direction: column; gap: 20px; }
+.segments--trois { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vx-voix { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.vx-une { display: flex; align-items: center; gap: 8px; height: 38px; min-width: 0; padding: 0 12px; border: 1px solid var(--ligne); border-radius: var(--r-m);
+          background: var(--surface); color: var(--encre-2); font: 500 13.5px/1.2 var(--police); text-align: left; cursor: pointer;
+          transition: background var(--duree), border-color var(--duree), color var(--duree); }
+.vx-une:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 40%, var(--ligne)); color: var(--encre); }
+.vx-une:disabled { opacity: .55; cursor: not-allowed; }
+.vx-une[aria-checked="true"] { background: var(--accent-teinte); border-color: var(--accent); box-shadow: inset 0 0 0 .5px var(--accent); color: var(--accent-texte); font-weight: 650; }
+.vx-une__nom { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vx-une__jouer { width: 15px; height: 15px; opacity: .6; }
+.vx-une:hover .vx-une__jouer, .vx-une[aria-checked="true"] .vx-une__jouer { opacity: 1; }
+/* while a voice is heard, three bars in the place of its arrow; while it is made, the arrow breathes */
+.vx-une__onde { display: none; width: 15px; height: 15px; flex: none; align-items: center; justify-content: space-between; }
+.vx-une__onde i { width: 3px; height: 100%; border-radius: 2px; background: currentColor; transform: scaleY(.35); animation: vx-onde .9s ease-in-out infinite; }
+.vx-une__onde i:nth-child(2) { animation-delay: -.55s; }
+.vx-une__onde i:nth-child(3) { animation-delay: -.28s; }
+.vx-une[data-son="joue"] .vx-une__onde { display: flex; }
+.vx-une[data-son="joue"] .vx-une__jouer { display: none; }
+.vx-une[data-son="attend"] .vx-une__jouer { animation: vx-souffle 1s ease-in-out infinite; }
+@keyframes vx-onde { 50% { transform: scaleY(1); } }
+@keyframes vx-souffle { 50% { opacity: .2; } }
+.vx-details { row-gap: 2px; font-size: 13px; color: var(--encre-douce); }
+.vx-toutes { display: none; align-self: flex-start; }
+.vx-deux { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.vx-https { display: flex; flex-direction: column; gap: 8px; }
+.vx-https:not(:has(> :not([hidden]))) { display: none; }
+.vx-adresses { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.vx-adresse { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.vx-adresse code { font: 500 13px var(--police-mono); padding: 3px 8px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--ligne-douce); overflow-wrap: anywhere; }
+.vx-style { min-height: 108px; }
+.vx-fichiers { display: flex; flex-direction: column; }
+.faits.vx-ou dd { flex-direction: column; align-items: flex-start; gap: 2px; }
+.vx-fichier { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 46px; padding: 6px 0; border-top: 1px solid var(--ligne-douce); font-size: 14px; }
+.vx-fichier:first-child { border-top: 0; }
+.vx-fichier__nom { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--encre-2); min-width: 0; overflow-wrap: anywhere; }
+.vx-fichier__nom .doux { white-space: nowrap; }
+.vx-fichier__actions { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.vx-fichier__sur { font-size: 13.5px; color: var(--encre-2); white-space: nowrap; }
+.meta-texte .ic--dit { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2.5px; }
 /* the context gauge and the conversation compaction, after llama.cpp's own (ui/apps/chat) */
 .jauge-puce { gap: 6px; padding: 0 10px; }
 .jauge-anneau { width: 16px; height: 16px; flex: none; transform: rotate(-90deg); }
@@ -1235,7 +1296,17 @@ div.outil__cle { margin: 0 0 6px; }
   /* on a phone, the status pill gives way: it ends with "..." rather than pushing the header off screen */
   .pastille { flex: 0 1 auto; min-width: 0; max-width: none; }
 }
+@media (max-width: 560px) {
+  .vx-deux, .vx-fichier[data-sur] { grid-template-columns: minmax(0, 1fr); }
+  .vx-fichier[data-sur] .vx-fichier__actions { justify-content: flex-start; padding-bottom: 6px; }
+  .vx-voix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* on a phone, the first eight voices; the others come with the button under them */
+  .champ:not([data-tout]) > .vx-voix > :nth-child(n+9) { display: none; }
+  .champ:not([data-tout]) > .vx-toutes { display: inline-flex; }
+}
 @media (max-width: 480px) {
+  .voix { padding: 4px 10px 12px; gap: 8px; }
+  .voix__orbe { width: 136px; height: 136px; }
   /* on a phone, "Stop" and the settings summary keep only their icon (their name stays in the tooltip) */
   #btn-arreter { width: 40px; padding: 0; }
   #btn-arreter .btn__texte { display: none; }
