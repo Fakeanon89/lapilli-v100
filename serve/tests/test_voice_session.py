@@ -15,7 +15,7 @@ from serve.handler import serve
 from serve.router import Router
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
-from serve.tests.voice_fakes import AROUND, EVERYTHING, LEFT_IN_THE_AIR, SPEECH, Client, a_voice, sound
+from serve.tests.voice_fakes import AROUND, CUT, EVERYTHING, HUM, LEFT_IN_THE_AIR, SPEECH, Client, a_voice, sound
 from serve.util import websocket
 from serve.util.text import ByteTokenizer
 
@@ -59,8 +59,9 @@ class Talk(Case):
         self.assertEqual(c.kinds(), ["ready", "speech", "turn", "heard"])
         # 1.6 s of speech, the 0.4 s before it and the 0.2 s of silence that ended it
         self.assertAlmostEqual(heard["seconds"], 2.2, delta=0.06)
-        self.assertEqual((heard["text"], heard["lang"]), (f"{heard['seconds']:.1f} s fr", "fr"))
-        self.assertEqual(c.got[-2]["why"], "smart")
+        self.assertEqual((heard["text"], heard["lang"]), (f"{heard['seconds']:.1f} s fr.", "fr"))
+        self.assertEqual(c.got[-2]["why"], "over")
+        self.assertAlmostEqual(heard["quiet"], 0.6, delta=0.06)                                      # all that came after the words
         for piece in ("Bonjour ! Il est", " 14 h 30.", "\n```\nco", "de\n```\n", "**Voilà** 🙂"):
             c.tell("say", id=1, text=piece)
         c.tell("said", id=1)
@@ -82,17 +83,53 @@ class Talk(Case):
         second = c.until("heard")
         self.assertAlmostEqual(second["seconds"] - first["seconds"], 2.0, delta=0.1)                  # its own sound, no more
 
-    def test_a_sentence_left_in_the_air(self):
+    def test_words_left_in_the_air(self):
         self.voice.change({"patience": 1.0})
         c = self.client()
-        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(1.5))
-        c.until("heard")
-        self.assertEqual(next(m["why"] for m in c.got if isinstance(m, dict) and m["type"] == "turn"), "patience")
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, CUT), sound(0.7))
+        c.until("speech")
+        c.ws.sock.settimeout(1.0)
+        self.assertIsNone(c.ws.receive())                                                             # the voice fell, the words did not
+        c = self.client()
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, CUT), sound(1.5))
+        heard = c.until("heard")
+        self.assertEqual((c.got[-2]["why"], heard["text"][-3:]), ("patience", "..."))
         c.got.clear()
-        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(0.6), sound(1.0, SPEECH), sound(0.5))
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, CUT), sound(0.6), sound(1.2, SPEECH), sound(0.5))
         heard = c.until("heard")                                                                      # it went on: one turn
         self.assertEqual(c.kinds(), ["speech", "speech", "turn", "heard"])
-        self.assertAlmostEqual(heard["seconds"], 0.4 + 1.0 + 0.3 + 0.6 + 1.0 + 0.2, delta=0.1)
+        self.assertAlmostEqual(heard["seconds"], 0.4 + 1.0 + 0.3 + 0.6 + 1.2 + 0.2, delta=0.1)
+
+    def test_a_voice_left_in_the_air(self):
+        self.voice.change({"patience": 2.0})
+        c = self.client()
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(0.8))
+        c.until("speech")
+        c.hear(sound(0.4))                                                                            # half the patience: its words are whole
+        c.until("heard")
+        self.assertEqual(c.got[-2]["why"], "over")
+
+    def test_a_long_turn_is_written_a_part_at_a_time(self):
+        c = self.client()
+        heard, hear = [], self.voice.hear
+        self.voice.hear = lambda pcm, lang: heard.append(round(len(pcm) / 32000, 1)) or hear(pcm, lang)
+        c.hear(sound(0.5), sound(9.0, SPEECH), sound(0.3), sound(2.0, SPEECH), sound(0.3), sound(2.0, CUT), sound(0.3), sound(1.2, SPEECH), sound(0.5))
+        out = c.until("heard")
+        self.assertEqual(c.kinds(), ["ready", "speech", "speech", "speech", "speech", "turn", "heard"])
+        self.assertEqual(heard, [9.6, 2.4, 4.7, 6.2])                                                 # the 9 s once; what follows with what precedes it
+        self.assertEqual(out["text"], "9.6 s fr. 6.2 s fr.")
+        self.assertAlmostEqual(out["seconds"], 15.7, delta=0.1)
+
+    def test_a_listener_s_hum(self):
+        c = self.client()
+        c.hear(sound(0.5), sound(0.6, HUM), sound(0.4))
+        c.until("silence")                                                                            # at the pause: the voice goes on
+        self.assertEqual(c.kinds(), ["ready", "speech", "silence"])
+        c.hear(sound(2.5))
+        self.assertEqual(c.until("heard")["text"], "")
+        self.assertNotIn("turn", c.kinds())
+        c.hear(sound(0.6, HUM), sound(0.5), sound(1.0, SPEECH), sound(0.5))                           # « hum… oui, voilà. »: one turn
+        self.assertTrue(c.until("heard")["text"].endswith("s fr."))
 
     def test_a_noise(self):
         c = self.client()

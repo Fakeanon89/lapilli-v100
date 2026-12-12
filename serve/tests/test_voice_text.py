@@ -132,5 +132,20 @@ class TheStream(unittest.TestCase):
         self.assertEqual(vt.spoken("```python\nprint(1)\n```\nFin.", "fr"), "Fin.")
 
 
+class Heard(unittest.TestCase):
+    """Words as the ears wrote them of real spoken requests (MInDS-14, CC BY 4.0), up to a pause."""
+
+    def test_words_left_in_the_air(self):
+        for s in ("Bonjour, j'appelle car j'aimerais...", "Est-ce que ma carte me permet de faire des...", "Bonjour. J'appelle pour demander si ma carte",
+                  "Combien je peux retirer maximum au", "l'argent qui est disponible pour mes futurs achats,", "Le montant de la facture est…",
+                  "Can you tell me if my", "Ich möchte wissen, ob"):
+            self.assertTrue(vt.unfinished(s), s)
+
+    def test_whole_sentences(self):
+        for s in ("Oui.", "Je souhaite changer mon adresse.", "Quelle heure est-il ?", "Merci beaucoup !", "Il a dit « non ».", "Elle a dit : « Non. »", "(Oui.)",
+                  "Je voudrais en annuler un.", "Where are you from?", "你好。", ""):
+            self.assertFalse(vt.unfinished(s), s)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ Two processes rather than one: an ear can be changed, or work for half a second,
     PLAYING  one byte: 1 while the voice speaks, 0 when it is silent (it takes more to interrupt it)
     COMMIT   the person says their turn is over (push to talk)
     CLOSE    the microphone is gone
+    SETTLE   the position of a pause (8 bytes) and the seconds of silence that end the turn there (a 4-byte float)
     HEAR     id of a request; a JSON line ({"lang": "fr"}), then the sound to write down (the ear on the processor)
 To the server:
     READY    JSON: what was loaded and how long it took
@@ -30,7 +31,8 @@ import threading
 import time
 
 HEAD = struct.Struct("<IBI")
-OPEN, SOUND, PLAYING, COMMIT, CLOSE, HEAR = 1, 2, 3, 4, 5, 6
+SETTLED = struct.Struct("<Qf")
+OPEN, SOUND, PLAYING, COMMIT, CLOSE, HEAR, SETTLE = 1, 2, 3, 4, 5, 6, 7
 READY, EVENT, HEARD = 10, 11, 12
 PAYLOAD_MAX = 1 << 24
 
@@ -117,6 +119,9 @@ class Microphones:
             turns.playing = data[:1] == b"\1"
         elif kind == COMMIT:
             for e in turns.commit():
+                self.say(ident, e)
+        elif kind == SETTLE:
+            for e in turns.settle(*SETTLED.unpack(data)):
                 self.say(ident, e)
         elif kind == CLOSE:
             del self.open[ident]

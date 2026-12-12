@@ -63,9 +63,12 @@ class Listening(Case):
         ma, mb = li.microphone(a.append), li.microphone(b.append, patience=0.5)
         ma.sound(sound(0.5) + sound(1.0, 5000) + sound(0.5))
         mb.sound(sound(1.0, 5000) + sound(0.3, 9000) + sound(1.0))          # left in the air: its patience ends it
-        self.wait(lambda: a and a[-1]["e"] == "end" and b and b[-1]["e"] == "end")
+        self.wait(lambda: len(a) == 2 and b and b[-1]["e"] == "end")
+        ma.settle(a[-1]["to"] + 1, 0.0)                                     # another pause: nothing
+        ma.settle(a[-1]["to"], 0.0)                                         # this one is the end of a sentence
+        self.wait(lambda: a[-1]["e"] == "end")
         self.assertEqual([e["e"] for e in a], ["start", "pause", "end"])
-        self.assertEqual((a[-1]["why"], a[-1]["p"]), ("smart", 0.97))
+        self.assertEqual((a[-1]["why"], a[-1]["p"]), ("over", 0.97))
         self.assertEqual((b[-1]["why"], b[-1]["p"]), ("patience", 0.05))
         self.assertEqual(b[-1]["from"], 0)
         ma.close()
@@ -89,16 +92,16 @@ class Listening(Case):
         li = self.started(self.ear())
         self.assertEqual(li.about["ear"], "canary-1b-v2")
         out = li.hear(sound(2.0, 1000), "fr")
-        self.assertEqual(out["text"], "2.0 s fr")
+        self.assertEqual(out["text"], "2.0 s fr.")
         self.assertIsInstance(out["ms"], int)
         for bad, lang, why in ((sound(0.5), "fr", "cannot read"), (sound(1.0), "auto", "told the language")):
             with self.assertRaisesRegex(K.CompanionError, why):
                 li.hear(bad, lang)
-        self.assertEqual(li.hear(sound(1.0), "en")["text"], "1.0 s en")     # it is still there
+        self.assertEqual(li.hear(sound(1.0), "en")["text"], "1.0 s en.")    # it is still there
 
     def test_an_ear_that_guesses(self):
         li = self.started(self.ear("parakeet-v3"))
-        self.assertEqual({k: v for k, v in li.hear(sound(1.0), "auto").items() if k != "ms"}, {"text": "1.0 s None"})
+        self.assertEqual({k: v for k, v in li.hear(sound(1.0), "auto").items() if k != "ms"}, {"text": "1.0 s None."})
 
     def test_the_ear_dies_while_someone_waits(self):
         li = self.started(self.ear())
@@ -147,9 +150,10 @@ class Whisper(Case):
         self.assertGreater(len(w.path), 30)
 
     def test_the_environment(self):
+        w = self.server()                                    # first: it changes the environment too, and gives it back last
         with mock.patch.dict(os.environ, {"GGML_CUDA_P2P": "1", "PYTHONHOME": "/nowhere", "HF_HOME": "/x"}), \
                 mock.patch.object(K.Process, "_spawn") as spawn, mock.patch.object(K.HttpProcess, "_wait_ready"):
-            self.server().start(1)
+            w.start(1)
         env = spawn.call_args[0][1]
         self.assertEqual((env["CUDA_VISIBLE_DEVICES"], env["CUDA_DEVICE_ORDER"]), ("1", "PCI_BUS_ID"))
         for name in ("GGML_CUDA_P2P", "PYTHONHOME", "HF_HOME"):

@@ -14,8 +14,8 @@ def secs(samples):
 class Mic:
     """A microphone made of (seconds, probability) stretches; each frame's samples say their position, so cuts can be read."""
 
-    def __init__(self, over=lambda sound: 1.0, **timing):
-        self.calls = []
+    def __init__(self, over=lambda sound: 1.0, wait=lambda p: 0.0 if p >= 0.5 else 9.0, **timing):
+        self.calls, self.wait = [], wait                     # wait: what is settled at each pause, from its p
 
         def complete(sound):
             self.calls.append(len(sound))
@@ -30,6 +30,8 @@ class Mic:
                 frame = np.full(FRAME, self.n % 30000, dtype=np.int16)
                 self.n += 1
                 events = self.turns.feed(frame, prob)
+                if events and events[-1]["e"] == "pause":
+                    events += self.turns.settle(events[-1]["to"], self.wait(events[-1]["p"]))
                 out += [(round(secs(self.turns.pos), 3), e) for e in events]
         return out
 
@@ -47,7 +49,7 @@ class Turn(unittest.TestCase):
         self.assertAlmostEqual(at["start"], 1.0 + 3 * FRAME / RATE, delta=0.04)
         self.assertAlmostEqual(at["end"], 3.0 + 0.2, delta=0.05)              # 200 ms after the last word
         end = ev[-1][1]
-        self.assertEqual(end["why"], "smart")
+        self.assertEqual(end["why"], "over")
         self.assertAlmostEqual(secs(end["from"]), 1.0 - 0.4, delta=0.04)      # the pre-roll
         self.assertEqual(m.calls, [end["to"] - end["from"]])                  # Smart Turn heard the turn, once
 
@@ -56,7 +58,7 @@ class Turn(unittest.TestCase):
         ev = m.play((0.5, 0.0), (1.0, 0.9), (0.8, 0.0), (1.5, 0.9), (0.5, 0.0))
         self.assertEqual(names(ev), ["start", "pause", "resume", "pause", "end"])
         end = ev[-1][1]
-        self.assertEqual((end["why"], end["p"]), ("smart", 0.9))
+        self.assertEqual((end["why"], end["p"]), ("over", 0.9))
         self.assertAlmostEqual(secs(end["from"]), 0.1, delta=0.04)            # one turn, its pause inside
 
     def test_patience_has_an_end(self):
@@ -66,6 +68,24 @@ class Turn(unittest.TestCase):
         self.assertEqual(ev[-1][1]["why"], "patience")
         self.assertAlmostEqual(ev[-1][0], 1.5 + 2.0, delta=0.08)
         self.assertEqual(len(m.calls), 1)
+
+    def test_a_wait_of_its_own(self):
+        m = Mic(wait=lambda p: 0.8)
+        ev = m.play((0.5, 0.0), (1.0, 0.9), (0.6, 0.0), (1.0, 0.9), (2.0, 0.0))
+        self.assertEqual(names(ev), ["start", "pause", "resume", "pause", "end"])
+        self.assertAlmostEqual(ev[-1][0], 3.1 + 0.8, delta=0.08)
+        self.assertEqual(ev[-1][1]["why"], "over")
+
+    def test_settled_too_late(self):
+        m = Mic(wait=lambda p: 9.0)
+        at = m.play((0.5, 0.0), (1.0, 0.9), (0.5, 0.0))[-1][1]["to"]
+        m.play((0.3, 0.9))
+        self.assertEqual(m.turns.settle(at, 0.0), [])                         # they went on: the turn does
+        m.play((0.4, 0.0))
+        self.assertEqual(m.turns.settle(at, 0.0), [])                         # and its next pause is another
+        (end,) = m.turns.settle(m.turns.paused, 0.0)
+        self.assertEqual((end["e"], end["why"], end["to"]), ("end", "over", m.turns.pos))
+        self.assertEqual(m.turns.settle(at, 0.0), [])
 
     def test_a_click_is_not_a_turn(self):
         m = Mic()

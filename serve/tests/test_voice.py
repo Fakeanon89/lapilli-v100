@@ -96,7 +96,7 @@ class Running(Case):
         self.svc.gpu_indices = [0, 1]
         v.leave([0, 1])                                                      # before it loads (Service.ensure_loaded)
         self.assertFalse(proc.alive())
-        self.assertEqual(v.hear(sound(2.0, 1000), "fr")["text"], "2.0 s fr")     # the next sentence: the processor's ear
+        self.assertEqual(v.hear(sound(2.0, 1000), "fr")["text"], "2.0 s fr.")    # the next sentence: the processor's ear
         self.assertEqual((v.ear_now[1].engine, v.ear_now[1].where), ("canary-1b-v2", "cpu"))
         self.svc.gpu_indices = [0]                                           # and back, when the model shown changes again
         v.hear(sound(1.0), "fr")
@@ -105,10 +105,10 @@ class Running(Case):
     def test_a_setting_changes_the_ear(self):
         v = self.voice(0, here=EVERYTHING - {"ear:whisper"})
         v.change({"on": True, "language": "fr"})
-        self.assertEqual(v.hear(sound(1.0), "fr")["text"], "1.0 s fr")
+        self.assertEqual(v.hear(sound(1.0), "fr")["text"], "1.0 s fr.")
         proc = v.ear_now[2]
         v.change({"ear": "parakeet-v3"})
-        self.assertEqual(v.hear(sound(1.0), "fr")["text"], "1.0 s None")
+        self.assertEqual(v.hear(sound(1.0), "fr")["text"], "1.0 s None.")
         self.assertFalse(proc.alive())
         v.change({"ear": "auto", "patience": 1.0})
         v.ear("auto")
@@ -126,6 +126,18 @@ class Running(Case):
         v = self.voice(0, here=EVERYTHING - {"ear:whisper"})
         with mock.patch.object(v, "ear", lambda lang: types.SimpleNamespace(hear=lambda p, g: {"text": " ... ", "ms": 1})):
             self.assertEqual(v.hear(b"", "fr")["text"], "")
+
+    def test_a_listener_s_hum_is_not_a_message(self):
+        v = self.voice()
+        said = {"text": ""}
+        with mock.patch.object(v, "ear", lambda lang: types.SimpleNamespace(hear=lambda p, g: {**said, "ms": 1})):
+            for hum in ("Hum.", "Hmm…", "Mmh, mmh.", "Mm-hmm.", "Uh-huh.", "Euh...", "Heu, euh.", "Ah !", "Oh.", "Um, uh."):
+                said["text"] = hum
+                self.assertEqual(v.hear(b"", "fr")["text"], "", hum)
+            for words in ("Oui.", "Non.", "Ok.", "Hein ?", "Euh, non.", "Ah bon ?", "Eh bien, oui.", "Un.", "Hume.", "Huh, why?", "Aha, on y va.",
+                          "Ohm.", "Hé !", "Me."):
+                said["text"] = words
+                self.assertEqual(v.hear(b"", "fr")["text"], words)
 
     def test_voices(self):
         v = self.voice(0)

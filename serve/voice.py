@@ -14,6 +14,7 @@ import collections
 import contextlib
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -44,6 +45,12 @@ DEFAULTS = {
     "thinking": False,                       # whether the model thinks before a spoken answer
     "style": None,                           # what the model is told for a spoken answer; None: the page's own sentence
 }
+
+
+# the sounds people make while they listen or look for a word (hum, mmh, mm-hmm, uh-huh, euh, heu, ah, oh, um): no message, and no
+# reason to stop the voice
+_HUM, _GAP = r"(?:h+u*m+|m+h*m*|h*e+u+h*|h*u+h+|u+m+|[aeo]+h+)", r"[\s.,;:!?…-]"
+HUMS = re.compile(rf"{_HUM}(?:{_GAP}+{_HUM})*{_GAP}*", re.IGNORECASE)
 
 
 class VoiceError(ValueError):
@@ -336,7 +343,9 @@ class Voice:
         ear = self.ear(lang)
         self.used = time.monotonic()
         out = ear.hear(pcm, lang)
-        text = out["text"] if any(c.isalnum() for c in out["text"]) else ""    # « ... » on a noise
+        text = out["text"].strip()
+        if not any(c.isalnum() for c in text) or HUMS.fullmatch(text):         # « ... » on a noise, « Hum. » from a listener
+            text = ""
         heard = out.get("lang") or (lang if lang != "auto" else None)
         return {"text": text, "lang": heard if heard in C.LANGUAGES else None, "ms": out["ms"]}
 

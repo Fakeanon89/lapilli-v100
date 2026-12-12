@@ -27,7 +27,8 @@ from pathlib import Path
 
 from serve import ROOT
 from serve.engine import lifeline
-from serve.voice_listen import CLOSE, COMMIT, EVENT, HEAR, HEARD, OPEN, PLAYING, READY, SOUND, read_message, write_message
+from serve.voice_listen import (CLOSE, COMMIT, EVENT, HEAR, HEARD, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND, read_message,
+                                write_message)
 
 RATE_IN, RATE_OUT = 16000, 24000             # what the microphones send and what the voices give: 16-bit mono
 
@@ -110,6 +111,10 @@ class Microphone:
 
     def commit(self) -> None:
         self.listener.send(COMMIT, self.ident)
+
+    def settle(self, at: int, silence: float) -> None:
+        """The silence that ends the turn at the pause said at this position (serve.voice_turn.Turns.settle)."""
+        self.listener.send(SETTLE, self.ident, SETTLED.pack(at, silence))
 
     def close(self) -> None:
         self.listener.mics.pop(self.ident, None)

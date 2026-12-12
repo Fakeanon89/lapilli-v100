@@ -81,7 +81,8 @@ def sound(seconds, level=0):
     return np.full(round(seconds * 16000), level, dtype="<i2").tobytes()
 
 
-SPEECH, LEFT_IN_THE_AIR = 5000, 9000         # what the stand-in detectors take for speech, and for a sentence not over
+SPEECH = 5000                                # what the stand-ins take for a sentence said whole
+LEFT_IN_THE_AIR, CUT, HUM = 9000, 7000, 3000 # a voice that does not sound finished; words that stop in the middle; « hum, hum »
 AROUND = (BEFORE + AFTER) * STEP / RATE      # what is kept of the silences around a sentence said
 
 

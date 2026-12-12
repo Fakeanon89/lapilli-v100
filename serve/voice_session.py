@@ -17,8 +17,9 @@ To the client:
     {"type": "ready", "rate": 24000, "ear": {...}, "voice": ...}   it listens
     {"type": "speech"}                                         someone speaks (again): hold the voice
     {"type": "silence"}                                        it was not speech after all: the voice may go on
-    {"type": "turn", "why": "smart"}                           their turn is over, it is being written down
-    {"type": "heard", "text": "...", "lang": "fr", ...}        what they said; an empty text: no word was heard
+    {"type": "turn", "why": "over"}                            their turn is over: what they said follows
+    {"type": "heard", "text": "...", "lang": "fr", ...}        what they said; "quiet": the seconds since their last word; an
+                                                               empty text: no word was heard
     {"type": "saying", "id": 3, "k": 0, "text": "..."}         the sentence whose sound follows
     binary: id and k (4 bytes each, little-endian), then 16-bit mono samples at `rate`
     {"type": "spoken", "id": 3}                                answer 3 has been said whole (its sound is all sent)
@@ -36,14 +37,28 @@ import threading
 from serve.voice import VoiceError
 from serve.voice_companions import RATE_IN, RATE_OUT, CompanionError
 from serve.voice_sound import pause_after
-from serve.voice_text import Sentences, spoken
+from serve.voice_text import Sentences, spoken, unfinished
+from serve.voice_turn import Timing
 
 SILENT_S = 45.0                              # a client that says nothing for this long, pings included, has left
 BEAT_S = 15.0                                # between two pings
 KEPT_S = 70                                  # seconds of sound kept: the longest turn and what precedes it
 AHEAD_S = 12.0                               # how far the voice goes ahead of what was heard: an interruption wastes no more
 TEXT_MAX = 1 << 16                           # characters of one "say"
+PAUSE_S = Timing.pause                       # the silence a pause is said after
+SOUNDS_OVER = 0.5                            # Smart Turn's probability from which a voice sounds finished
+WRITTEN_S = 8.0                              # a turn longer than this is written down a part at a time, at its pauses
 FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
+
+
+def silence_to_wait(p: float, text: str, patience: float) -> float:
+    """The seconds of silence that end a turn, from how its voice sounds at the pause and from its words. Both finished: none.
+    Only the words: half the patience. Words left in the air: all of it. Measured on 539 requests spoken in French (MInDS-14):
+    the voice alone (Smart Turn) makes one true end in ten wait, half as long this way, and takes 23 sentences cut in
+    their middle for whole ones, which the words hold."""
+    if unfinished(text):
+        return patience
+    return 0.0 if p >= SOUNDS_OVER else patience / 2
 
 
 class Session:
@@ -189,38 +204,59 @@ class Session:
 
     def _listen(self) -> None:
         """The detectors' events, one after the other: what the client must know, and what was said."""
-        ahead = None                                         # (where the turn starts, what was said up to its pause)
+        parts: list = []                                     # of a long turn, what is written down already: (its end, its text)
+        ahead, said = None, None                             # what was said up to the pause under way; where that pause was said
         while (e := self.events.get()) is not None and not self.over.is_set():
             kind = e["e"]
             if kind in ("start", "resume"):
-                ahead = None
+                ahead = said = None
+                if kind == "start":
+                    parts = []
                 self.tell("speech")
             elif kind == "drop":
-                ahead = None
                 self.tell("silence")
             elif kind == "pause":
-                # a sentence left in the air: written down while its patience runs, so that it is ready if nothing follows
-                # (a pause that ends the turn is followed by its end at once: nothing to do ahead)
-                if not e["over"]:
-                    ahead = (e["from"], self._written(e))
+                # written down at each pause: ready if nothing follows, and it is the words that say how long to wait for more
+                ahead, said = self._written(e, parts), e["to"]
+                wait = 0.0                                   # it could not be written (said): the next sentence is listened to
+                if ahead is not None:
+                    if not ahead["text"]:                    # « hum »: the voice goes on; they may still say something
+                        self.tell("silence")
+                    wait = silence_to_wait(e["p"], ahead["text"], self.voice.settings["patience"])
+                try:
+                    self.mic.settle(e["to"], wait)
+                except CompanionError:                       # "lost" follows
+                    pass
             elif kind == "end":
-                self.tell("turn", why=e["why"])
-                heard = ahead[1] if ahead and ahead[0] == e["from"] else self._written(e)
-                ahead = None
-                if heard is not None:
-                    if heard["lang"]:
-                        self.tongue = heard["lang"]
-                    self.tell("heard", **heard, seconds=round((e["to"] - e["from"]) / RATE_IN, 2))
+                if ahead is None and e["why"] in ("commit", "longest"):      # no pause was asked, or they had gone on
+                    self.tell("turn", why=e["why"])
+                    ahead = self._written(e, parts)
+                elif ahead is not None and ahead["text"]:
+                    self.tell("turn", why=e["why"])
+                if ahead is not None:
+                    if ahead["lang"]:
+                        self.tongue = ahead["lang"]
+                    to = said if said is not None else e["to"]
+                    quiet = (self._base + len(self._sound) // 2 - to) / RATE_IN + (PAUSE_S if said is not None else 0.0)
+                    self.tell("heard", **ahead, seconds=round((to - e["from"]) / RATE_IN, 2), quiet=round(max(0.0, quiet), 2))
+                ahead, said, parts = None, None, []
             elif kind == "lost":
-                ahead = None
+                ahead, said, parts = None, None, []
                 self._again()
 
-    def _written(self, e: dict) -> dict | None:
+    def _written(self, e: dict, parts: list) -> dict | None:
+        """What was said from the start of the turn to here; None when the ear failed, which is told. A long turn is written a
+        part at a time: the whole sentences of its past pauses are kept, only what follows them is heard again."""
+        start = parts[-1][0] if parts else e["from"]
         try:
-            return self.voice.hear(self.cut(e["from"], e["to"]), self.lang)
+            heard = self.voice.hear(self.cut(start, e["to"]), self.lang)
         except (VoiceError, CompanionError, OSError) as err:
             self.fail("ear", err)
             return None
+        text = " ".join([t for _, t in parts] + [heard["text"]]).strip()
+        if e["e"] == "pause" and e["to"] - start > WRITTEN_S * RATE_IN and heard["text"] and not unfinished(heard["text"]):
+            parts.append((e["to"] - int(0.1 * RATE_IN), heard["text"]))
+        return {**heard, "text": text}
 
     def _again(self) -> None:
         """The detectors stopped: started again, once; a second failure ends the conversation."""

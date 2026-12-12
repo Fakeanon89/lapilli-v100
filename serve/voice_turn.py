@@ -3,9 +3,10 @@
 Two small models hear it, both on the processor, both fed by serve/voice_listen.py:
   - Silero VAD (MIT): is this 32 ms frame speech? a probability;
   - Smart Turn v3.2 (BSD 2-clause, 23 languages): from the last 8 seconds, is the sentence OVER, or is the person thinking?
-Turns puts them together. A silence of 200 ms after speech asks Smart Turn: over, the turn ends at once, so the answer starts
-early; not over (« je voudrais… »), it waits for the rest, up to `patience`. A cough or a click is not a turn. While the voice
-is speaking, it takes a longer speech to count as an interruption: what is left of the echo must not cut the answer.
+Turns puts them together. A silence of 200 ms after speech is a pause: Smart Turn says whether the voice sounds finished, and
+whoever writes down the words says how long a silence ends the turn (settle(): at once for a whole sentence, longer for « je
+voudrais… »); without a word from them, `patience` does. A cough or a click is not a turn. While the voice is speaking, it takes
+a longer speech to count as an interruption: what is left of the echo must not cut the answer.
 
 Nothing here loads a model: Turns gets the probabilities and a function; smart_turn_features() is the input Smart Turn expects
 (Whisper's log-mel, in numpy). So it is all tested without them."""
@@ -33,17 +34,15 @@ class Timing:
     patience: float = 2.0                    # silence that ends the turn anyway
     least: float = 0.16                      # less speech than this in all: a click, not a turn
     longest: float = 60.0                    # a turn's bound
-    over: float = 0.5                        # Smart Turn's probability that the sentence is over
 
 
 class Turns:
     """One microphone's turns. feed() takes each frame and its speech probability, and gives what happened, in order:
       {"e": "start", "from"}                       someone speaks (the page stops the voice here)
-      {"e": "pause", "from", "to", "p", "over"}    200 ms of silence; p: Smart Turn's probability that the sentence is over, and
-                                                   whether that ends the turn (its end follows); else what was said may be
-                                                   written down ahead
-      {"e": "resume"}                              they went on: what was transcribed ahead is worth nothing
-      {"e": "end", "from", "to", "why", "p"}       the turn is over: "smart", "patience", "longest" or "commit"
+      {"e": "pause", "from", "to", "p"}            200 ms of silence; p: Smart Turn's probability that the sentence is over.
+                                                   settle() says what silence ends the turn here
+      {"e": "resume"}                              they went on
+      {"e": "end", "from", "to", "why", "p"}       the turn is over: "over" (as settled), "patience", "longest" or "commit"
       {"e": "drop"}                                it was not speech after all
     Positions are in samples since the microphone opened, so that whoever keeps the sound can cut it."""
 
@@ -64,6 +63,7 @@ class Turns:
         self.voiced = 0                      # frames of speech in the turn
         self.begin = self.last = self.pos    # the turn's first sample; the end of its last frame of speech
         self.p = None
+        self.paused, self.limit = 0, self.t.patience         # where the pause under way was said; the silence that ends it
 
     def feed(self, frame: np.ndarray, prob: float) -> list[dict]:
         t = self.t
@@ -97,14 +97,11 @@ class Turns:
                 out.append({"e": "drop"})
                 self._idle(self.pos)
                 return out
-            self.state = "pause"
+            self.state, self.paused, self.limit = "pause", self.pos, t.patience
             self.p = float(self.complete(self.sound()))
-            over = self.p >= t.over
-            out.append({"e": "pause", "from": self.begin, "to": self.pos, "p": round(self.p, 3), "over": over})
-            if over:
-                return out + self._end("smart")
-        if self.state == "pause" and silence >= t.patience:
-            return out + self._end("patience")
+            out.append({"e": "pause", "from": self.begin, "to": self.pos, "p": round(self.p, 3)})
+        if self.state == "pause" and silence >= self.limit:
+            return out + self._end("over" if self.limit < t.patience else "patience")
         if self.pos - self.begin >= t.longest * RATE:
             return out + self._end("longest")
         return out
@@ -113,6 +110,15 @@ class Turns:
         """The turn so far as Smart Turn reads it: float, its last 8 seconds."""
         n = min(self.pos - self.begin, WINDOW, len(self.kept))
         return self.kept[len(self.kept) - n:].astype(np.float32) / 32768.0
+
+    def settle(self, at: int, silence: float) -> list[dict]:
+        """This many seconds of silence end the turn at the pause said at this position (its "to"); nothing if they have gone
+        on since."""
+        if self.state != "pause" or self.paused != at:
+            return []
+        self.limit = min(silence, self.t.patience)
+        due = (self.pos - self.last) / RATE >= self.limit
+        return self._end("over" if self.limit < self.t.patience else "patience") if due else []
 
     def commit(self) -> list[dict]:
         """The person says they are done (push to talk): end the turn now, or say that there was none."""
