@@ -48,8 +48,8 @@ class Choice(NamedTuple):
 
 
 CHOICES = {
-    # the conversation's cache. INT8 takes a little over half the memory of fp16. Measured on a V100 in both: Inkling 2 (v0.13: as fast, a mean
-    # KLD of 0.0034 against 0.0029)
+    # the conversation's cache. INT8 takes a little over half the memory of fp16. Measured on a V100 in both: Inkling 2 (v0.13: read as
+    # fast, written 0 to 8% slower, a mean KLD of 0.0034 against 0.0029; v0.14: 524,288 tokens of context on one card of 32 GB, against 262,144)
     "cache": Choice("--kv", {"inkling2": ("fp16", "int8")}),
     # the experts that come and go while it writes, at fixed points: the same text run after run, 2 to 3.4% slower on two V100s
     "steady": Choice("--adapt-fixed", {"qwen4exp": ("off", "on")}, bare=True),

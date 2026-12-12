@@ -729,10 +729,11 @@ le cache avant celui du tour de l'utilisateur.
   9,8 s avec elle. Sans elle : l'ordre d'arrivée, les mêmes réponses et les mêmes vitesses. Voir
   [docs/running.md](docs/running.md#concurrent-requests) (en anglais).
 - **Trois réglages de plus dans la page** (About, **Engine settings**), chacun pour les modèles qui l'ont : la mémoire du
-  contexte d'Inkling 2 en 16 ou 8 bits (en 8 bits, un peu plus de la moitié de la place sur la carte ; messages lus aussi
-  vite, KLD moyenne 0,0034 contre 0,0029) ; le même texte à chaque fois pour le Flash-Next, Tinfield-1 et le Qwen4
-  (`--adapt-fixed`, 2 à 3 % plus lent) ; sous Linux, la table du modèle en RAM (`--ple-io ram`), pour un disque lent. Et dans
-  **Model and engine**, un interrupteur pour la recherche quotidienne d'une version plus récente.
+  contexte d'Inkling 2 en 16 ou 8 bits (en 8 bits, un contexte de 524 288 jetons tient sur une V100 de 32 Go, contre 262
+  144 ; messages lus aussi vite, écriture jusqu'à 8 % plus lente, KLD moyenne 0,0034 contre 0,0029) ; le même texte à chaque
+  fois pour le Flash-Next, Tinfield-1 et le Qwen4 (`--adapt-fixed`, 2 à 3 % plus lent) ; sous Linux, la table du modèle en
+  RAM (`--ple-io ram`), pour un disque lent. Et dans **Model and engine**, un interrupteur pour la recherche quotidienne
+  d'une version plus récente.
 - **speech.cpp pour la V100** est dans l'archive Windows (`bin\speech.exe`), et l'image Docker le construit dans une étape à
   part (`--build-arg SPEECH_CPP=` s'en passe). Deux choix de ggml l'arrêtent sur une V100 : le serveur corrige le premier en
   le lançant, et le second est une option de compilation, dans [docs/voice.md](docs/voice.md#speechcpp-on-a-v100) (en

@@ -286,8 +286,8 @@ function bitsCache(f) {
 // (v0.14) the settings only some models have (serve/engine/settings.py CHOICES): the flag, the line that shows it, its note once free to change
 const CHOIX_MOTEUR = {
   cache: {drapeau: "--kv", ligne: "m-cache-champ", note: "m-cache-note",
-    dire: () => tr("In 8-bit it takes a little over half the room on the card, so a longer context fits. Prompts are read as fast, and the answers are almost as exact (measured on a V100).",
-      "En 8\u00a0bits, elle prend un peu plus de la moitié de la place sur la carte\u00a0: un contexte plus long tient. La lecture est aussi rapide, et les réponses presque aussi exactes (mesuré sur une V100).")},
+    dire: () => tr("In 8-bit it takes a little over half the room on the card: the context can be twice as long. Prompts are read as fast; writing is up to 8% slower, and the answers are almost as exact (measured on a V100).",
+      "En 8\u00a0bits, elle prend un peu plus de la moitié de la place sur la carte\u00a0: le contexte peut être deux fois plus long. La lecture est aussi rapide\u00a0; l'écriture est jusqu'à 8\u00a0% plus lente, et les réponses sont presque aussi exactes (mesuré sur une V100).")},
   steady: {drapeau: "--adapt-fixed", ligne: "m-fixe-ligne", note: "m-fixe-note",
     dire: () => tr("At temperature 0 or with a seed, the same requests in the same order give the same text after each start. The experts then change places at fixed moments: writing is 2 to 3% slower.",
       "À température 0 ou avec une graine, les mêmes demandes dans le même ordre donnent le même texte après chaque démarrage. Les experts changent alors de place à des moments fixes\u00a0: l'écriture est 2 à 3\u00a0% plus lente.")},

@@ -705,10 +705,10 @@ the checkpoint of the user's own turn.
   Behind three 33,000-token prompts on the Qwen4, a small question waited 9.8 s instead of 30.8. Without it, the order of
   arrival, the same answers and the same speeds. See [docs/running.md](docs/running.md#concurrent-requests).
 - **Three more settings in the page** (About, **Engine settings**), each for the models it is for: the context memory of
-  Inkling 2 in 16 or 8 bits (8-bit takes a little over half the room on the card; prompts are read as fast, mean KLD 0.0034
-  against 0.0029); the same text every time for the Flash-Next, Tinfield-1 and the Qwen4 (`--adapt-fixed`, 2 to 3% slower);
-  under Linux, the model's table in RAM (`--ple-io ram`), for a slow drive. And in **Model and engine**, a switch for the
-  daily look for a newer version.
+  Inkling 2 in 16 or 8 bits (in 8 bits a 524,288-token context fits on one 32 GB V100, against 262,144; prompts are read as
+  fast, writing is up to 8% slower, mean KLD 0.0034 against 0.0029); the same text every time for the Flash-Next, Tinfield-1
+  and the Qwen4 (`--adapt-fixed`, 2 to 3% slower); under Linux, the model's table in RAM (`--ple-io ram`), for a slow drive.
+  And in **Model and engine**, a switch for the daily look for a newer version.
 - **speech.cpp for the V100** comes in the Windows archive (`bin\speech.exe`), and the Docker image builds it in a stage of its
   own (`--build-arg SPEECH_CPP=` leaves it out). Two choices of ggml stop it on a V100: the server sets the first one right
   when it starts it, and the second is an option of the build, in [docs/voice.md](docs/voice.md#speechcpp-on-a-v100).
