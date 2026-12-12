@@ -23,7 +23,7 @@ def sound(seconds, level=0):
 
 class Case(unittest.TestCase):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)      # Windows: a companion just stopped holds its log a moment more
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
 
@@ -254,7 +254,7 @@ class Pocket(Case):
         t = time.monotonic()
         self.assertEqual(len(b"".join(p.say("un deux"))), (3 + 2 + 8) * 3840)
         self.assertLess(time.monotonic() - t, 2.0)                           # it did not finish the forty words first
-        self.assertIn("the client left", (self.dir / "p.log").read_text())
+        self.assertIn("the client left", (self.dir / "p.log").read_text(encoding="utf-8", errors="replace"))      # Windows words its errors in its own code
 
     def test_it_dies(self):
         p = self.started(self.server(), "estelle")

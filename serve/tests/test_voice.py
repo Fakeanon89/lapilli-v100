@@ -27,7 +27,7 @@ from serve.voice_place import Card
 
 class Case(unittest.TestCase):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)      # Windows: a companion just stopped holds its log a moment more
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
 
@@ -357,6 +357,7 @@ class Running(Case):
             self.assertIn("the voice: no card is free", str(e.exception))
             v.here.discard("voice:fr")
 
+    @unittest.skipIf(os.name == "nt", "a stand-in of its program, with a shebang")
     def test_its_published_program(self):
         v = self.voice(0, here=set())
         v.cfg.speech = ""                                                    # no build of ours: speech.cpp's release, on the processor

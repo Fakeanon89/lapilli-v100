@@ -36,7 +36,7 @@ NAMES = ("localhost", "127.0.0.1", "192.168.1.20", "fe80::1", "my-pc.local")
 
 class Case(unittest.TestCase):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)      # Windows: a companion just stopped holds its log a moment more
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
         self.door = tls.Door(self.dir / "https", lambda: NAMES)

@@ -2,6 +2,7 @@
 whole, what two items share kept, a damaged or hostile archive refused, Remove."""
 import hashlib
 import io
+import os
 import tarfile
 import tempfile
 import time
@@ -95,7 +96,8 @@ class Case(unittest.TestCase):
         self.assertEqual(seen, [1])
         self.assertTrue(self.i.installed("fr"))
         self.assertEqual((self.dir / "fr/model").read_bytes(), MODEL)
-        self.assertTrue((self.dir / "programs/p/prog/run").stat().st_mode & 0o100)     # still a program
+        if os.name != "nt":
+            self.assertTrue((self.dir / "programs/p/prog/run").stat().st_mode & 0o100)     # still a program
         self.assertFalse((self.dir / ".install").exists())                             # nothing left behind
         self.assertEqual(self.i.plan("fr")["files"], 0)
         with self.assertRaises(InstallError):

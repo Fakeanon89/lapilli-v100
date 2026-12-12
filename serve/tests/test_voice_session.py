@@ -28,7 +28,7 @@ class Case(unittest.TestCase):
     key = ""
 
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)      # Windows: a companion just stopped holds its log a moment more
         self.addCleanup(d.cleanup)
         tok = ByteTokenizer()
         self.svc = Service(ResidentEngine(tok), tok, ChatTemplate.from_file(QWEN), model_name="chat")
