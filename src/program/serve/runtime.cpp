@@ -27,7 +27,7 @@ void Runtime::start_guard() {
     disk_floor = guard_floor + (1ull << 30);
     // what a stop's error compares against, to tell the engine's own growth from other programs'
     ready_avail = basalt::platform::available_memory();
-    ready_rss = (uint64_t) basalt::platform::process_memory().rss_mib << 20;
+    ready_footprint = (uint64_t) basalt::platform::process_memory().footprint_mib << 20;
     shed_drop = 0;
 }
 
