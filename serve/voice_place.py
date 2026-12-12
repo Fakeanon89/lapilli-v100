@@ -31,10 +31,10 @@ class Engine:
 
 ENGINES = {e.name: e for e in (
     Engine("cohere-nano", 1000, 750, True, 0.14),   # on the processor: 0.15 s for 3 s of speech, 0.4 s for 11
-    Engine("cohere", 2900, 2600, True, 0.14),       # on the processor: 0.5 s for 3 s
+    Engine("cohere", 2900, 2600, True, 0.14),       # on the processor: 0.5 s for 3 s; on a V100: 0.07 s
     Engine("pocket", None, 650, True),              # 8x real time, its first sound in 0.05 s
     Engine("pocket-24l", None, 1300, True),         # 2.6x real time
-    Engine("qwen3", 1800, 1500, False, 0.37),       # on the processor: 1.2x real time with ten threads, a chat beside it and it stops and starts
+    Engine("qwen3", 1800, 1500, False, 0.37),       # a V100: 5x real time (the 1.7B: 4x); on the processor: 1.2x with ten threads, a chat beside it and it stops and starts
     Engine("qwen3-1.7b", 2900, 2600, False, 0.37),
 )}
 

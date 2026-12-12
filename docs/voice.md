@@ -60,13 +60,14 @@ says what a choice costs the model.
 
 ### The ear
 
-It writes 14 languages, and hears which one is spoken. Measured on recordings in French, the words wrong and the time one takes on an
-i9-14900K (6 threads, 10 for the large one):
+It writes 14 languages, and hears which one is spoken. Measured on recordings in French, the words wrong and the time one takes on a V100,
+or on an i9-14900K (6 threads, 10 for the large one):
 
 | Ear | A short sentence (3 s) | A long one (11 s) | Memory |
 |---|---|---|---|
 | Cohere Transcribe 2.0 nano, on the processor | 3.0%, in 0.15 s | 4.4%, in 0.43 s | 0.6 GB |
 | Cohere Transcribe 2.0, on the processor | 2.9%, in 0.56 s | 3.0%, in 1.43 s | 2.3 GB |
+| Cohere Transcribe 2.0, on a V100 | 3.0%, in 0.07 s | 3.0%, in 0.17 s | 2.7 GB of the card |
 
 The sentences are people's, from FLEURS; the short ones are cut at their first pause, as the ear gets them in a conversation.
 
@@ -81,6 +82,10 @@ sentence when every core is taken), elsewhere it goes on with one thread (0.9 s)
 A touch on a voice plays it, and chooses it. Each has its license, beside its name: some of Pocket TTS's were recorded under a license that
 forbids a commercial use, and the card says so. Pocket TTS also has a larger model for some languages, which its authors give as a preview.
 **Qwen3 1.7B** follows an instruction on how to speak (*Calmly, with warmth*).
+
+On a V100, Qwen3-TTS speaks five times faster than one listens (four times for the 1.7B), its first sound comes in 0.05 to 0.2 s, and it takes
+1.6 GB of the card (2.6 GB). It draws its sounds at random, and a sentence in a hundred or so comes out garbled. Pocket TTS does not: on the
+processor it speaks seven times faster than one listens, its first sound in 0.05 s.
 
 Numbers, times, dates, units and amounts are said in words, in French and in English. Code, tables and links are shown and not read.
 
