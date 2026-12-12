@@ -1,54 +1,58 @@
-"""(Lapilli, v0.14, the voice) Where the ear and the voice run: chosen from what is free, measured, every time.
+"""(Lapilli, v0.14, the voice) Which ear listens, and where the ear and the voice run: chosen from what is here and what is free,
+measured, every time.
 
 Measured on two V100s (2026-12-11/12, the Qwen3.6-35B-A3B on card 0 with its drafts, a voice working without a pause beside
 it): a voice on the chat model's own card costs the model a lot (Qwen3-TTS 0.6B -37%, Whisper -14%), on the other card or on
 the processor nothing measurable. Hence the one rule that matters: by default, NEVER on a card the chat model holds.
 
-place() takes what was measured (each card's free memory, the cards the chat engine holds) and the user's setting, and gives
-where to run, or None with the reason. Pure: the caller measures, starts the process, and tells the page. Reasons are codes
-(the page says them in the user's language), with the figures beside them."""
+place() and place_ear() take what was measured (each card's free memory, the cards this server's engines hold), what is
+installed and the user's settings, and give what runs and where, or nothing with the reason. Pure: the caller measures, starts the
+processes, and tells the page. Reasons are codes (the page says them in the user's language), with the figures beside them."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from serve.voice_catalog import EARS
+
 MARGIN_MIB = 1024                                   # kept free on a card after the component is in
+
 
 # What each engine needs, as measured on the V100s (card memory at its highest, the CUDA context included) or on the processor.
 # "cost" is what it took from the chat model when it shared its card (the A3B bench, the voice working without a pause).
 @dataclass(frozen=True)
 class Engine:
     name: str
-    kind: str                                       # "ear" or "voice"
     card_mib: int | None                            # None: never on a card (its program is processor-only)
     cpu: bool                                       # runs well enough on the processor
     chat_cost: float | None = None                  # on the chat model's card, the part of its speed it takes (0.14 = -14%)
 
 
-ENGINES = {
-    "whisper": Engine("whisper", "ear", 2600, False, 0.14),     # on the processor: ~6 s a sentence, too slow to talk
-    "parakeet": Engine("parakeet", "ear", None, True),          # ~0.3 s a sentence on the processor
-    "pocket": Engine("pocket", "voice", None, True),            # 8x real time on the processor
-    "qwen3-tts-0.6b": Engine("qwen3-tts-0.6b", "voice", 5600, False, 0.37),
-    "qwen3-tts-1.7b": Engine("qwen3-tts-1.7b", "voice", 9800, False),     # float32; its cost on the chat's card not measured
-}
+ENGINES = {e.name: e for e in (
+    Engine("whisper", 2600, False, 0.14),           # on the processor: ~6 s a sentence, too slow to talk
+    Engine("canary-1b-v2", None, True),             # ~0.3 s for 3 s of speech on the processor
+    Engine("parakeet-v3", None, True),              # ~0.1 s
+    Engine("pocket", None, True),                   # 8x real time on the processor, its first sound in 0.05 s
+    Engine("pocket-24l", None, True),               # 2.6x real time
+)}
 
 
 @dataclass(frozen=True)
 class Card:
     index: int
     free_mib: int
-    chat: bool = False                              # the chat engine holds memory there
+    chat: bool = False                              # an engine of this server holds it: the chat model, or the images
 
 
 @dataclass
 class Place:
-    engine: str | None                              # what runs (the "auto" ear picks its engine), None: nothing can
+    engine: str | None                              # what runs; None: nothing can
     where: str | None                               # "cpu", "card:0"…, None
     reason: str                                     # a code: see REASONS
     card: int | None = None
     need_mib: int | None = None
     free_mib: int | None = None
     chat_cost: float | None = None                  # the speed the chat model loses there, when measured
+    guesses: bool | None = None                     # an ear that cannot be told the language, although one is set
     extra: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -66,6 +70,8 @@ REASONS = {
     "no_room": "not enough free memory on the card",
     "no_card": "that card does not exist",
     "no_free_card": "every card holds the chat model, or has no room; this engine needs a free card",
+    "language": "this ear does not know the language set, or must be told one",
+    "missing": "its files are not here yet",
 }
 
 
@@ -100,18 +106,45 @@ def place(engine_name: str, cards: list[Card], setting: str = "auto") -> Place:
     return _card_choice(engine, cards, setting)
 
 
-def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto") -> Place:
-    """The ear. engine "auto": Whisper where a card has room for it (it keeps the language set and is the more exact: 5.7%
-    against 7.0% word errors on the same 30 French sentences), Parakeet on the processor otherwise."""
-    if engine != "auto":
-        return place(engine, cards, setting)
-    if setting == "cpu":
-        return place("parakeet", cards, "cpu")
-    w = place("whisper", cards, setting)
-    if w.where is not None:
-        return w
-    if setting.startswith("card:"):                 # the card set cannot take Whisper: say so, and fall back
-        p = place("parakeet", cards, "auto")
-        p.extra = {"card_refused": w.reason, "card": w.card}
+def knows(ear: str, lang: str) -> bool:
+    """Whether this ear can listen with this language setting: one it knows, or "auto" when it guesses."""
+    e = EARS[ear]
+    if lang == "auto":
+        return e.guesses
+    return e.languages is None or lang in e.languages
+
+
+def wanted_ear(lang: str) -> str:
+    """The ear of the processor for a language setting: the one that is told it, else the one that guesses."""
+    return "canary-1b-v2" if lang != "auto" and knows("canary-1b-v2", lang) else "parakeet-v3"
+
+
+def place_ear(cards: list[Card], setting: str = "auto", engine: str = "auto", lang: str = "auto", has=frozenset(EARS)) -> Place:
+    """Which ear, and where. engine "auto", among those installed (has): Whisper where a card has room for it (it answers in the
+    same time whatever the sentence's length, knows a hundred languages, and leaves the processor alone); else the processor's
+    ear for this language; else whichever is here and knows it. Nothing here: the one to download."""
+    def told(p: Place) -> Place:
+        if p.where is not None and lang != "auto" and not EARS[p.engine].told:
+            p.guesses = True
         return p
-    return place("parakeet", cards, "auto")
+
+    if engine != "auto":
+        if not knows(engine, lang):
+            return Place(engine, None, "language")
+        if engine not in has:
+            return Place(engine, None, "missing")
+        return told(place(engine, cards, setting))
+    refused = None
+    if setting != "cpu" and "whisper" in has and knows("whisper", lang):
+        w = place("whisper", cards, setting)
+        if w.where is not None:
+            return w
+        if setting.startswith("card:"):             # the card set cannot take it: said, beside the ear that replaces it
+            refused = {"card_refused": w.reason, "card": w.card}
+    best = wanted_ear(lang)
+    for ear in (best, "canary-1b-v2", "parakeet-v3"):
+        if ear in has and knows(ear, lang):
+            p = told(place(ear, cards, "cpu" if setting == "cpu" else "auto"))
+            p.extra = refused or {}
+            return p
+    return Place(best, None, "missing", extra=refused or {})
