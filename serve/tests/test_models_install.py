@@ -442,8 +442,11 @@ class InstallTest(unittest.TestCase):
                                 {"what": "drafter", "args": ["--dspark", "{src:drafter/dspark.gguf}", "--into", "{pack}",
                                                              "--undo-dir", "{undo}"]}]},
             "needs": {"gpus": 2, "ram_gib": 90}, "settings": {"gpu": "0,1"}, "licenses": ["mit"]}
+        # (v0.14) neither the cards nor the disk of the machine that runs the tests: a model that asks for two cards is not added on one that
+        # shows fewer, and an install wants 8 GB free
         self.patches = [mock.patch.object(C, "MODELS", self.catalog), mock.patch.object(C, "HF", self.base + "/{repo}/{rev}/{path}"),
-                        mock.patch("serve.images_install.CHUNK", 16384)]
+                        mock.patch("serve.images_install.CHUNK", 16384), mock.patch.object(M, "_machine", self.NOT_READ),
+                        mock.patch("serve.models_install.shutil.disk_usage", return_value=Usage(1 << 40, 0, 1 << 39))]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
