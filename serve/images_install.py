@@ -202,7 +202,8 @@ class Installer:
         section of a newer pack, without the rest of it."""
         url = url or HF.format(**e)
         at = e.get("offset")                               # None: the whole file
-        part = self.parts / (name + ".part")
+        # (v0.14) e["part"]: the part's own name, where several files share theirs (the voice: one config.json per ear)
+        part = self.parts / (e.get("part", name) + ".part")
         self._set(state="downloading", file=name, step=step)
         base = self.job["done"]
         if dest.is_file() and dest.stat().st_size == e["size"]:      # already here (a source an earlier install finished)
