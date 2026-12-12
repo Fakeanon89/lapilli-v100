@@ -82,6 +82,10 @@ def speak(m):
     if not m["text"].strip():
         return refuse(m["id"], "invalid_argument", "text", "the text is empty")
     levels = [0] * 3 + [3000 + 10 * i for i in range(len(m["text"].split()))] + [0] * 8
+    if "for ever" in m["text"]:                              # what the real one does once in a while
+        levels = [3000] * 8192
+    most = int(m.get("max_seconds", 655.36) / 0.08)
+    stop, levels = "complete" if len(levels) <= most else "max_seconds", levels[:most]
     for n, level in enumerate(levels):
         if m["id"] in gone:
             print("cancelled", m["id"], file=sys.stderr, flush=True)
@@ -89,7 +93,7 @@ def speak(m):
         out({"type": "chunk", "id": m["id"], "seq": n, "pcm": base64.b64encode(struct.pack("<h", level) * 1920).decode()})
         time.sleep(0.01 if "slowly" not in m["text"] else 0.1)
     print("said", m["voice"], m["language"], m.get("instructions"), file=sys.stderr, flush=True)
-    out({"type": "end", "id": m["id"], "seed": 1, "samples": len(levels) * 1920, "stop": "complete"})
+    out({"type": "end", "id": m["id"], "seed": 1, "samples": len(levels) * 1920, "stop": stop})
 
 
 def work():

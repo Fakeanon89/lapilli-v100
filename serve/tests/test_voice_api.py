@@ -151,6 +151,9 @@ class Routes(Case):
         self.assertEqual((code, kind), (200, "audio/pcm;rate=24000"))
         self.assertAlmostEqual(len(pcm), len(raw) - 44, delta=1000)
         self.assertEqual([k for k in self.voice.mouths], [("fr", "pocket:estelle"), ("fr", "pocket:lola")])
+        code, _, pcm = self.post("/v1/audio/speech", {"input": "Bonjour !", "voice": "Ryan", "response_format": "pcm"})
+        self.assertEqual((code, round(len(pcm) / 48000, 2)), (200, round(0.16 + AROUND, 2)))      # « Bonjour », « ! »
+        self.assertIn(("*", "qwen3"), self.voice.mouths)                                           # its name alone finds its engine
         self.voice.change({"language": "auto"})
         self.assertEqual(self.post("/v1/audio/speech", {"input": "What is the time, and where are you?", "response_format": "pcm"})[0], 200)
         self.assertIn(("en", "pocket:alba"), self.voice.mouths)
@@ -161,6 +164,9 @@ class Routes(Case):
                           ({"input": "x", "language": "xx"}, "language"), ({"input": "x", "stream_format": "sse"}, "stream_format"), ({"input": "x" * 70000}, "input")):
             status, _, raw = self.post("/v1/audio/speech", {"response_format": "wav", **req})
             self.assertEqual((status, json.loads(raw)["error"]["code"]), (400, code), req if len(str(req)) < 200 else "long")
+        self.svc.gpu_indices = [0, 1]                        # a voice that needs a card, and none is free: not this server's fault for ever
+        code, _, raw = self.post("/v1/audio/speech", {"input": "x", "voice": "qwen3-1.7b:ryan", "response_format": "wav"})
+        self.assertEqual((code, json.loads(raw)["error"]["code"]), (503, "no_free_card"))
         self.voice.here = self.voice.here - {"voice:fr"}
         self.voice.here = set()
         self.voice.installer.installed = lambda key: False

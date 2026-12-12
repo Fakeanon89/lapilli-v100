@@ -153,6 +153,20 @@ keeps its files, and they come back if it is turned on again. About shows what t
 off by default. On, anyone who can open the page (with the API key, when the server has one) can read them: leave it off on a
 server other people reach. The page's settings and its API key always stay in each browser.
 
+## The voice
+
+Talk to the model and hear it answer, all on this machine: [the voice](voice.md). Off, the default, it runs nothing.
+
+## https on the same address: `--https`
+
+`--https` makes the server answer `https://` at the same address and port as `http://`: it tells the two apart by the first byte of each
+connection. Browsers give a page the microphone over https only (and on `localhost`), so a phone needs it to talk to the model. The page's
+switch is **Microphone of other devices**, in About > Voice.
+
+The server makes its own certificate (P-256, for this machine's names and addresses), keeps it in its cache and makes another before its
+825 days are over, so a browser warns once. `--https-cert FILE` and `--https-key FILE` give yours instead, in PEM (mkcert's, or `tailscale cert`'s); the first one alone turns
+https on. `http://` goes on answering: https adds nothing to it and takes nothing from it.
+
 ## Sleep: `--idle-sleep`
 
 After the given seconds without requests, the engine frees its VRAM (the driver moves the GPU state to host memory). The process and its

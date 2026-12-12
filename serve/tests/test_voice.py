@@ -322,6 +322,41 @@ class State(Case):
         self.assertFalse(m.alive())
 
 
+class CommandLine(Case):
+    def asked(self, *words):
+        """The voice a server started with these options has."""
+        from serve.config import build_parser
+        from serve.server import voice_of
+        a = build_parser().parse_args(["--voice-dir", str(self.dir), *words])
+        v = voice_of(a, OneRouter(Svc([0])))
+        if v is not None:
+            self.addCleanup(v.close)
+        return v
+
+    def test_its_options(self):
+        self.assertEqual(self.asked().cfg.fixed, {})
+        self.assertIsNone(self.asked("--voice-dir", "none"))
+        v = self.asked("--voice", "on", "--voice-language", "fr", "--voice-name", "Lola", "--voice-ear", "cohere", "--voice-ear-place", "1",
+                       "--no-voice-hands-free", "--voice-patience", "1.5", "--voice-thinking", "--voice-style", "", "--voice-speech", "/x/speech")
+        self.assertEqual(v.cfg.fixed, {"on": True, "language": "fr", "voice": {"fr": "pocket:lola"}, "ear": "cohere", "ear_place": "card:1",
+                                       "hands_free": False, "patience": 1.5, "thinking": True, "style": ""})
+        self.assertEqual((v.cfg.speech, v.installer.items["ear:cohere"].files[0].name), ("/x/speech", "cohere-transcribe-2.1B-v2.0-Q8_0.gguf"))
+        v = self.asked("--voice-name", "ryan", "--voice-place", "0", "--voice-tone", "calmly", "--voice-speech", "off")
+        self.assertEqual(v.cfg.fixed, {"voice": {"fr": "qwen3:ryan", "en": "qwen3:ryan"}, "voice_place": "card:0", "voice_style": "calmly"})
+        self.assertEqual(v.cfg.speech, "")
+        self.assertIn("speech.cpp", v.installer.items["ear:cohere"].files[0].url)            # its own program then comes with it
+        self.assertEqual(self.asked("--voice-name", "pocket-24l:estelle").cfg.fixed["voice"], {"fr": "pocket-24l:estelle"})      # where it speaks
+
+    def test_a_wrong_one_is_said_with_its_name(self):
+        for words, said in ((("--voice-language", "xx"), "--voice-language: auto, fr"), (("--voice-name", "nobody"), "--voice-name: 'pocket:nobody'"),
+                            (("--voice-ear", "canary"), "--voice-ear: auto, cohere-nano"), (("--voice-ear-place", "x"), "--voice-ear-place: auto, cpu"),
+                            (("--voice-place", "-1"), "--voice-place: auto, cpu"), (("--voice-patience", "9"), "--voice-patience: from 0.5"),
+                            (("--voice-tone", "x" * 3000), "--voice-tone: at most")):
+            with self.assertRaises(SystemExit) as e:
+                self.asked(*words)
+            self.assertIn(said, str(e.exception))
+
+
 class Cards(Case):
     def test_the_cards_as_measured(self):
         svc = Svc([0])

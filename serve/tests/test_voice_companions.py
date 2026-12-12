@@ -157,6 +157,7 @@ class Speech(Case):
         self.assertIn("said ryan en softly", self.log())
         with self.assertRaisesRegex(K.CompanionError, "give one of aiden"):
             list(s.say("un", "estelle", "fr"))
+        self.assertAlmostEqual(len(b"".join(s.say("for ever", "ryan", "fr"))) / 48000, 3 + 8 / 4, delta=0.09)      # it would not stop by itself
 
     def test_a_listener_who_leaves_stops_it(self):
         s = self.started(self.speech("qwen3"), None)

@@ -662,20 +662,19 @@ def voice_of(a, router):
         return None
     from serve.engine.modelfile import cache_root
     from serve.voice import Voice, VoiceConfig, VoiceError, check
-    from serve.voice_catalog import LANGUAGES, voice_item
+    from serve.voice_catalog import LANGUAGES, full_name, voice_item
     fixed = {}
     try:
         for key, value in (("on", None if a.voice is None else a.voice == "on"), ("language", a.voice_language),
                            ("ear", a.voice_ear), ("hands_free", a.voice_hands_free), ("patience", a.voice_patience),
-                           ("thinking", a.voice_thinking), ("style", a.voice_style), ("https", https_asked(a))):
+                           ("thinking", a.voice_thinking), ("style", a.voice_style), ("voice_style", a.voice_tone), ("https", https_asked(a))):
             if value is not None:
                 fixed[key] = check(key, value)
-        if a.voice_ear_place is not None:
-            where = a.voice_ear_place
-            fixed["ear_place"] = check("ear_place", f"card:{where}" if where.isdecimal() else where)
+        for key, where in (("ear_place", a.voice_ear_place), ("voice_place", a.voice_place)):
+            if where is not None:
+                fixed[key] = check(key, f"card:{where}" if where.isdecimal() else where)
         if a.voice_name is not None:
-            name = a.voice_name if ":" in a.voice_name else f"pocket:{a.voice_name}"
-            speaks = []
+            name, speaks = full_name(a.voice_name), []
             for lang in [a.voice_language] if a.voice_language in LANGUAGES else LANGUAGES:
                 try:
                     voice_item(name, lang)
@@ -687,7 +686,7 @@ def voice_of(a, router):
             fixed["voice"] = check("voice", {lang: name for lang in speaks})
     except VoiceError as e:
         key, _, why = str(e).partition(":")
-        flag = {"voice": "name", "ear_place": "ear-place"}.get(key, key)
+        flag = {"voice": "name", "voice_place": "place", "voice_style": "tone"}.get(key, key.replace("_", "-"))
         raise SystemExit(f"[server] error: --voice-{flag}:{why}") from None
     speech = a.voice_speech
     if speech == "off":

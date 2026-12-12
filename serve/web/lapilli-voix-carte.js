@@ -316,10 +316,9 @@ const VoixCarte = (() => {
     const choixOreille = $v("oreille"), aRefaire = JSON.stringify([etat.ears, etat.items]);
     if (choixOreille._cle !== aRefaire) {
       choixOreille._cle = aRefaire;
-      choixOreille.replaceChildren(option("auto", tr("Automatic", "Automatique")), ...etat.ears.map((e) => {
-        const i = etat.items[`ear:${e.id}`];
-        return option(e.id, `${e.label}${i.installed ? "" : ` (${tr(`${mille(i.plan.download)} to download`, `${mille(i.plan.download)} à télécharger`)})`}`);
-      }));
+      choixOreille.replaceChildren(option("auto", tr("Automatic", "Automatique")), ...etat.ears.map((e) => option(e.id, e.label)));
+      const absentes = etat.ears.map((e) => [e, etat.items[`ear:${e.id}`]]).filter(([, i]) => !i.installed);      // under the list: inside, it is cut
+      $v("oreille-note").innerHTML = morceaux(absentes.map(([e, i]) => tr(`${e.label}: ${mille(i.plan.download)} to download`, `${e.label}\u00a0: ${mille(i.plan.download)} à télécharger`)));
     }
     choixOreille.value = r.ear; choixOreille.disabled = fixe("ear");
     const moteur = moteurDe(r.voice[langues()[0]]);
@@ -349,7 +348,9 @@ const VoixCarte = (() => {
   }
 
   function dessinerFichiers() {
-    const liste = Object.entries(etat.items), j = etat.job && !etat.job.finished ? etat.job : null;
+    // the voices of a card are not offered to a server that has none for them
+    const liste = Object.entries(etat.items).filter(([k, i]) => i.installed || etat.cards.length || !surCarte(k.slice(6)) || !k.startsWith("voice:"));
+    const j = etat.job && !etat.job.finished ? etat.job : null;
     $v("fichiers").innerHTML = liste.map(([k, i]) => {
       const ici = i.installed;
       const bouton = effacer === k ? `<span class="vx-fichier__sur">${tr("Remove it?", "L'effacer\u00a0?")}</span><button type="button" class="btn btn--doux btn--petit" data-garder>${tr("Cancel", "Annuler")}</button>` +

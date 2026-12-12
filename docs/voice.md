@@ -1,0 +1,135 @@
+# The voice: talk to the model, and hear it answer
+
+The Lapilli page has a voice mode: you speak, the model answers aloud, and you can interrupt it. The microphone is in the chat, beside
+the Send button. A spoken conversation is a conversation like the others: what you said and what was answered are written in the chat as
+they are said, and you can go on typing in it.
+
+Everything runs on your machine. What you say is written down there, by a model of yours, and no sound leaves it.
+
+The chat model does not change: what you said reaches it as a typed message does. Its engine, its speed and its answers are the same. Off,
+the default, the voice runs nothing and loads nothing.
+
+Back to the [README](../README.md).
+
+## Turn it on
+
+In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 0.9 GB (what hears
+that someone speaks, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and its SHA-256. Then
+click the microphone in the chat, or **Talk now** in the card.
+
+- **Hands free** (the default): it hears when you have finished, and answers. Speak while it talks and it stops to listen.
+- **Push to talk**: hold the orb, or the space bar, while you speak.
+- The microphone can be muted, and Esc gives the keyboard back.
+
+### From a phone or another PC
+
+Browsers give the microphone to `https` pages only, and to `localhost`. Turn on **Microphone of other devices** in the card (or start the
+server with `--https`): the server then answers `https://` too, at the same address and the same port. It makes its own certificate, so
+the browser warns you once. With a certificate of your own (mkcert's, Tailscale's), give it with `--https-cert` and `--https-key`, and
+there is no warning.
+
+## What listens, and what speaks
+
+Three small programs run beside the chat model, each a process of its own. They start with a conversation and stop ten minutes after the
+last one.
+
+| Part | What it is | Where |
+|---|---|---|
+| Hearing that someone speaks, and when they have finished | [Silero VAD](https://github.com/snakers4/silero-vad) 6.3 (MIT), [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) 3.2 (BSD 2-Clause) | processor |
+| The ear: what was said | [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (Apache 2.0), through [speech.cpp](https://github.com/nyosegawa/speech.cpp) (MIT) | the small one on the processor, the large one on a card |
+| The voice | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (MIT; Kyutai), 27 voices | processor |
+| or | [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) (Apache 2.0), 9 voices, through speech.cpp | a card |
+
+### On which card, or on the processor
+
+By default, never on a card the chat model uses: a voice working there would take up to a third of its speed. On a machine with two V100s
+and a model on one of them, the large ear goes to the other; with a model on both, or a single card, everything runs on the processor.
+When the chat model loads on a card an ear or a voice sits on, they leave it first, and go on elsewhere: one of Qwen3-TTS's voices, which
+needs a card, then gives its place to Pocket TTS's until a card is free again.
+
+The card's **More settings** says what runs where, and why. You can choose the ear, where it listens and where the voice speaks; the card
+says what a choice costs the model.
+
+### The ear
+
+It writes 14 languages, and hears which one is spoken. Measured on recordings in French, the words wrong and the time one takes on an
+i9-14900K (6 threads, 10 for the large one):
+
+| Ear | A short sentence (3 s) | A long one (11 s) | Memory |
+|---|---|---|---|
+| Cohere Transcribe 2.0 nano, on the processor | 3.0%, in 0.15 s | 4.4%, in 0.43 s | 0.6 GB |
+| Cohere Transcribe 2.0, on the processor | 2.9%, in 0.56 s | 3.0%, in 1.43 s | 2.3 GB |
+
+The sentences are people's, from FLEURS; the short ones are cut at their first pause, as the ear gets them in a conversation.
+
+### The voices
+
+A touch on a voice plays it, and chooses it. Each has its license, beside its name: some of Pocket TTS's were recorded under a license that
+forbids a commercial use, and the card says so. Pocket TTS also has a larger model for some languages, which its authors give as a preview.
+**Qwen3 1.7B** follows an instruction on how to speak (*Calmly, with warmth*).
+
+Numbers, times, dates, units and amounts are said in words, in French and in English. Code, tables and links are shown and not read.
+
+### The language
+
+Français, English, or **either one**: it then hears which language you speak, and each sentence of an answer is read by the voice of its own
+language.
+
+## When you have finished
+
+A silence is not the end of a sentence. At each pause, two things are looked at: how the voice sounds, and what the words say. Both
+finished, it answers at once. Words left in the air (*I would like…*, or a last « um »): it waits, two seconds by default (**Patience**).
+If you go on after it has started to answer, it stops, and what you add joins the same message.
+
+Noises are no messages: of 2,000 everyday noises (ESC-50: coughs, sneezes, doors, dogs, keyboards), 18 ended in words. Neither are « mm-hmm »
+nor a laugh: the voice goes on.
+
+## With OpenAI's API
+
+While the voice mode is on, the server answers OpenAI's audio routes, for any client that speaks that API:
+
+- `POST /v1/audio/transcriptions`: a recording, as `json`, `text`, `verbose_json`, `srt` or `vtt`;
+- `POST /v1/audio/speech`: a text, as `wav` or `pcm`, and with ffmpeg (the Images tab's, or the system's) as `mp3`, `opus`, `aac` or `flac`.
+  `voice` is a voice of the card (`estelle`, `ryan`, `qwen3-1.7b:serena`); OpenAI's own names give the one that is set.
+
+```bash
+curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
+  -d '{"input": "Bonjour, il est 14 h 30.", "voice": "estelle", "response_format": "wav"}' -o hello.wav
+```
+
+## Options
+
+The page's card sets all of this, and the server keeps it. What is given on the command line, or in `--config`, wins, and the card says so.
+
+| Option | |
+|---|---|
+| `--voice on\|off` | the voice mode (default: the card's switch, off at first) |
+| `--voice-language fr\|en\|auto` | the language listened to and spoken; `auto`: either one |
+| `--voice-name NAME` | the voice: `estelle`, `pocket-24l:estelle`, `ryan`, `qwen3-1.7b:ryan` |
+| `--voice-place auto\|N` | the card Qwen3-TTS's voices speak on (default: one the chat model does not use) |
+| `--voice-tone TEXT` | how to speak, in words, for `qwen3-1.7b` |
+| `--voice-ear auto\|cohere-nano\|cohere` | what listens |
+| `--voice-ear-place auto\|cpu\|N` | where it listens |
+| `--no-voice-hands-free` | push to talk |
+| `--voice-patience SECONDS` | the silence that ends a sentence left in the air, 0.5 to 5 (default 2) |
+| `--voice-thinking` | let the model think before a spoken answer (default: no, it starts sooner) |
+| `--voice-style TEXT` | what the model is told of a spoken conversation, once, with the first message said (default: the page's own sentence) |
+| `--voice-dir DIR` | where the files go (default `models/voice`); `none`: no voice, no card |
+| `--voice-speech EXE` | speech.cpp built for the cards (default: `bin/speech` when it is there); `off`: its release, on the processor only |
+| `--https`, `--https-cert FILE`, `--https-key FILE` | https on the same address |
+
+## speech.cpp on a V100
+
+The Windows archive and the Docker image hold `bin/speech`, speech.cpp 0.17.0 as its author publishes the source, built for sm_70. Without it,
+the Voice card downloads speech.cpp's own release, which listens on the processor. To build it, with the same CUDA Toolkit as Lapilli
+(12.6 to 12.9):
+
+```bash
+git clone --recurse-submodules --branch v0.17.0 https://github.com/nyosegawa/speech.cpp && cd speech.cpp
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=70 -DGGML_CUDA_NO_PEER_COPY=ON -DGGML_NATIVE=OFF
+cmake --build build --target speech-cli
+```
+
+and put `build/speech` (`speech.exe`) in `bin/`.
+
+Back to the [README](../README.md).

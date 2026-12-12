@@ -1187,10 +1187,13 @@ def make_handler(target: Service | Router):
             served = path in ("/v1/audio/transcriptions", "/v1/audio/speech")
             if not served or v is None or not v.on:          # as a family this server does not serve (501), with what turns it on
                 self._body()
-                why = "answers while the voice mode is on (the page: About > Voice, or --voice on)" if served else "is not implemented"
-                return self._json(501, {"error": {"type": "unsupported", "param": None, "code": "unsupported_endpoint", "message": f"{path} {why}"}})
+                why = (f"{path} answers while the voice mode is on (the page: About > Voice, or --voice on)" if served and v is not None
+                       else "/v1/audio is not implemented: the voice is not set up on this server (--voice-dir)" if served
+                       else f"{path} is not implemented")
+                return self._json(501, {"error": {"type": "unsupported", "param": None, "code": "unsupported_endpoint", "message": why}})
             from serve.voice_api import ffmpeg_of, read_form, speech, transcribe
             from serve.voice_companions import CompanionError
+            from serve.voice_place import REASONS
             body = self._body()
             try:
                 if path == "/v1/audio/transcriptions":
@@ -1204,7 +1207,7 @@ def make_handler(target: Service | Router):
                 return self._json(503, {"error": {"type": "server_error", "message": str(e)}})
             except ValueError as e:
                 code = getattr(e, "code", "") or None
-                return self._json(503 if code in ("missing", "no_ram", "listen") else 400, {"error": {
+                return self._json(503 if code in REASONS or code == "listen" else 400, {"error": {
                     "type": "invalid_request_error", "param": code, "code": code, "message": str(e)}})
             if isinstance(out, bytes):
                 return self._bytes(out, kind)

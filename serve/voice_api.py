@@ -187,14 +187,15 @@ def transcribe(voice, form: dict, ffmpeg: str | None) -> tuple[str, object]:
 
 # ------------------------------------------------------------------------------------------------------------ what goes out
 def speaker(voice, name, lang: str) -> str:
-    """The voice a request names: one of the catalog (« estelle », « pocket-24l:estelle »); none, or one of OpenAI's: the one set."""
+    """The voice a request names: one of the catalog (« estelle », « ryan », « pocket-24l:estelle »); none, or one of OpenAI's: the one
+    set, or the one that speaks in its place now."""
     if isinstance(name, dict):
         name = name.get("id")
     if name is None or name == "" or (isinstance(name, str) and name.lower() in OPENAI_VOICES):
-        return voice.settings["voice"][lang]
+        return voice.voice_now(lang)[0]
     if not isinstance(name, str):
         raise VoiceError("voice: a name", "voice")
-    ident = name if ":" in name else "pocket:" + name.strip().lower().replace(" ", "_")
+    ident = C.full_name(name)
     try:
         C.voice_item(ident, lang)
     except ValueError as e:

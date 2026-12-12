@@ -739,9 +739,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--voice-dir", default="", metavar="DIR",
                     help="where the page's Voice card downloads its files (default: models/voice; none: no voice)")
     ap.add_argument("--voice-language", default=None, metavar="LANG",
-                    help="the language listened to and spoken: fr, en, or auto (an ear that is told the language hears it better)")
+                    help="the language listened to and spoken: fr, en, or auto (either one, sentence by sentence)")
     ap.add_argument("--voice-name", default=None, metavar="NAME",
-                    help="the voice, like estelle or pocket-24l:estelle (for --voice-language, else for every language)")
+                    help="the voice, like estelle, ryan or qwen3-1.7b:ryan (for --voice-language, else for every language)")
+    ap.add_argument("--voice-place", default=None, metavar="auto|N",
+                    help="where Qwen3-TTS's voices speak: auto (a card the chat model does not use) or a card's number; the others speak "
+                         "on the processor")
+    ap.add_argument("--voice-tone", default=None, metavar="TEXT",
+                    help="how to speak, in words, for the voices that take it (qwen3-1.7b), like \"calmly, with warmth\"")
     ap.add_argument("--voice-ear", default=None, metavar="NAME",
                     help="what listens: auto, cohere-nano (made for the processor) or cohere (finer, made for a card)")
     ap.add_argument("--voice-ear-place", default=None, metavar="auto|cpu|N",

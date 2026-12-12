@@ -272,8 +272,10 @@ class Speech(Process):
         return {"text": " ".join(text.split()), "ms": round((time.perf_counter() - t0) * 1000)}
 
     def say(self, text: str, voice: str, lang: str, instructions: str = "", timeout: float = 60.0):
-        """The text spoken: 16-bit mono samples at RATE_OUT, in pieces as they are made. Closing the generator stops it."""
-        for m in self._ask(timeout, {"type": "synthesize", "text": text, "voice": voice, "language": lang,
+        """The text spoken: 16-bit mono samples at RATE_OUT, in pieces as they are made. Closing the generator stops it. It draws its
+        sounds at random and once in a while does not stop, up to eleven minutes: it is given a quarter of a second a character, twice
+        what the slowest of its voices takes."""
+        for m in self._ask(timeout, {"type": "synthesize", "text": text, "voice": voice, "language": lang, "max_seconds": round(3 + len(text) / 4, 2),
                                      **({"instructions": instructions} if instructions else {})}):
             if m["type"] == "chunk":
                 yield base64.b64decode(m["pcm"])

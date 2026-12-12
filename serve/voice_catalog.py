@@ -198,6 +198,14 @@ def voice_item(voice: str, lang: str) -> str:
     return f"voice:{key}"
 
 
+def full_name(name: str) -> str:
+    """A voice as it is written here, from its name alone (« Ono Anna ») or whole already (« qwen3-1.7b:ryan »)."""
+    if ":" in name:
+        return name
+    name = name.strip().lower().replace(" ", "_")
+    return f"{'qwen3' if name in QWEN3 else 'pocket'}:{name}"
+
+
 def gain(voice: str) -> float:
     """What a voice's samples are multiplied by."""
     engine, _, name = voice.partition(":")
