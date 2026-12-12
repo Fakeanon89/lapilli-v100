@@ -114,7 +114,7 @@ def en_number(n: int) -> str:
     if n == 0:
         return "zero"
     parts = []
-    for size, name in ((10 ** 9, "billion"), (10 ** 6, "million"), (1000, "thousand")):
+    for size, name in ((10 ** 12, "trillion"), (10 ** 9, "billion"), (10 ** 6, "million"), (1000, "thousand")):
         q, n = divmod(n, size)
         if q:
             parts.append(_en_below_1000(q) + " " + name)
@@ -241,6 +241,8 @@ def normalize(text: str, lang: str) -> str:
 
     t = _dates(t, lang)
     t = _names(t)
+    # more than fifteen digits (a serial number, 2^64 written out) are said one by one: nobody hears quintillions
+    t = re.sub(rf"(?<!\d)\d{{1,3}}(?:{f'[ {_NBSP}]' if lang == 'fr' else ','}\d{{3}}){{5,}}(?!\d)|\d{{16,}}", lambda m: " ".join(re.sub(r"\D", "", m.group(0))), t)
     if lang == "fr":        # a French phone number, read pair by pair: « zéro six, douze, trente-quatre… »
         t = re.sub(rf"(?<!\d)0\d(?:[ .{_NBSP}]?\d{{2}}){{4}}(?!\d)", _fr_phone, t)
     t = re.sub(rf"\b[nN]°[ {_NBSP}]?(?=\d)", "numéro " if lang == "fr" else "number ", t)
@@ -393,27 +395,49 @@ _ABBREV_EN = ("Mr.", "Mrs.", "Ms.", "Dr.", "St.", "e.g.", "i.e.", "etc.", "vs.",
 _END = re.compile(r"[.!?…]+[\"'»”)\]]*(?=\s)|\n{2,}|\n(?=[ \t]*(?:[-*+•]|\d{1,3}[.)])[ \t])")
 
 
+_OPENS = re.compile(r"(?:^|\n)[ \t]*(?=```|~~~)")           # a code block, at the start of a line
+_MARKS = re.compile(r"`{3,}|~{3,}")
+_MAY_CLOSE = re.compile(r"\n[ \t]*[`~]*[ \t]*$")
+LONG, NEAR = 300, 400                        # characters: past the first, a sentence is cut; its end is looked for up to the second
+
+
 class Sentences:
     """The model's text as it comes, cut into what the voice can say. feed(delta) gives the sentences that are complete;
     flush() gives the rest at the end. The FIRST piece leaves as soon as a sentence ends, or, past 60 characters with no end
     yet, at a comma: the voice starts early. The next pieces are whole sentences, short ones kept together up to ~220
-    characters, a long one cut at its last comma or space past 300. Code blocks are held until they close (and then are not
-    said). The pieces are the raw text: speakable() and normalize() come after."""
+    characters, a long one cut at its last comma or space past 300. Code blocks are dropped as they come: they are not said.
+    The pieces are the raw text: speakable() and normalize() come after. Each piece costs the same, however long the text."""
 
     def __init__(self, lang: str = "fr"):
         self.lang = lang
         self.buf = ""
         self.first = True
+        self.fence: str | None = None                        # the marks of the code block that is open; "": its first line is not whole yet
 
-    def _open_fence(self) -> int | None:
-        """Where an unclosed code block starts in the buffer, or None. The text before it can be said now."""
-        fences = [m.start(2) for m in re.finditer(r"(^|\n)[ \t]*(```|~~~)", self.buf)]
-        return fences[-1] if len(fences) % 2 == 1 else None
+    def _in_code(self) -> bool:
+        """Drop what has come of the open code block. True: it goes on."""
+        if not self.fence:
+            first, line, rest = self.buf.partition("\n")
+            if not line:
+                return True
+            marks = _MARKS.match(first)[0]
+            if marks[0] == "`" and "`" in first[len(marks):]:          # « ```npm install``` »: opened and closed on its line
+                self.buf, self.fence = line + rest, None
+                return False
+            self.buf, self.fence = line + rest, marks
+        m = re.search(rf"\n[ \t]*{self.fence}{self.fence[0]}*[ \t]*(?=\n)", self.buf)        # as many marks, or more
+        if m is None:
+            m = _MAY_CLOSE.search(self.buf)                  # of the last line, only what may still be its end
+            self.buf = m[0] if m else ""
+            return True
+        self.buf, self.fence = self.buf[m.end():], None
+        return False
 
     def _cuts(self) -> list[int]:
+        """Where the next sentences end, among those near enough to go in one piece."""
         cuts = []
         abbrev = _ABBREV_FR if self.lang == "fr" else _ABBREV_EN
-        for m in _END.finditer(self.buf):
+        for m in _END.finditer(self.buf, 0, NEAR):
             end = m.end()
             before = self.buf[:end].rstrip()
             word = before.split()[-1] if before.split() else ""
@@ -424,18 +448,20 @@ class Sentences:
 
     def feed(self, delta: str) -> list[str]:
         self.buf += delta
-        fence = self._open_fence()
-        if fence is not None:
-            # the code waits for its end (it is not said); the sentences before it go now, the last one even unfinished
-            held, self.buf = self.buf[fence:], self.buf[:fence]
-            out = self._pieces()
+        out: list[str] = []
+        while self.fence is None or not self._in_code():
+            m = _OPENS.search(self.buf)
+            if m is None:
+                return out + self._pieces()
+            # the sentences before the code go now, the last one even unfinished
+            code, self.buf = self.buf[m.end():], self.buf[: m.end()]
+            out += self._pieces()
             rest = self.buf.strip()
             if rest:
                 out.append(rest)
                 self.first = False
-            self.buf = held
-            return out
-        return self._pieces()
+            self.buf, self.fence = code, ""
+        return out
 
     def _pieces(self) -> list[str]:
         out = []
@@ -449,12 +475,12 @@ class Sentences:
                         self.buf = self.buf[i + 1:]
                         self.first = False
                         continue
-                if len(self.buf) > 300:
-                    i = max(self.buf.rfind(", ", 0, 300), self.buf.rfind(" ", 0, 300))
-                    if i > 0:
-                        out.append(self.buf[: i + 1].strip())
-                        self.buf = self.buf[i + 1:]
-                        continue
+                if len(self.buf) > LONG:
+                    i = max(self.buf.rfind(", ", 0, LONG), self.buf.rfind(" ", 0, LONG))
+                    i = i if i > 0 else LONG - 1             # as many letters in a row: a key, an address
+                    out.append(self.buf[: i + 1].strip())
+                    self.buf = self.buf[i + 1:]
+                    continue
                 break
             if self.first:
                 piece, self.buf = self.buf[: cuts[0]], self.buf[cuts[0]:]
@@ -472,18 +498,25 @@ class Sentences:
         return [p for p in out if p]
 
     def flush(self) -> list[str]:
-        rest, self.buf = self.buf.strip(), ""
+        rest, self.buf = "" if self.fence is not None else self.buf.strip(), ""
+        self.fence = None
         return [rest] if rest else []
 
 
 def spoken(piece: str, lang: str) -> str:
-    """One piece of the answer, as the voice says it."""
-    return normalize(speakable(piece), lang)
+    """One piece of the answer, as the voice says it. A sentence that a rule here cannot read is said as it is written: it does not end
+    the conversation."""
+    words = speakable(piece)
+    try:
+        return normalize(words, lang)
+    except Exception as e:
+        print(f"[server] warn: voice: a sentence is said as it is written ({type(e).__name__}: {e})", flush=True)
+        return words
 
 
 # --------------------------------------------------------------------------------------------- what was heard: a whole sentence?
 # the sounds of someone who looks for a word
-_FILLER = r"(?:e+u+h+|h+e+u+|h+u*m+|m+h*m+|u+h+m*|u+m+|ä+h+m*|e+h+m+)"
+_FILLER = r"(?:e+u+h+|h+e+u+|h+u*m+|mm+|m+h+m+|u+h+m*|u+m+|ä+h+m*|e+h+m+)"          # each can be matched in one way only: see voice.hums
 _FILLERS = rf"(?<![\w'’-]){_FILLER}(?:[\s,.…]+{_FILLER})*(?![\w'’-])"
 _LAST_FILLER = re.compile(rf"(?:^|[\s,.…]){_FILLER}[\s.,…?!]*$", re.IGNORECASE)
 _A_FILLER = re.compile(rf"([,;.?!]|^)?\s*{_FILLERS}\s*([,;]|\.\.\.|…)?\s*(\w?)", re.IGNORECASE)

@@ -129,6 +129,10 @@ class Session:
                     self._told(m)
         except (VoiceError, CompanionError, OSError) as e:
             self.fail("start", e)
+        except Exception as e:                               # what nothing here expects ends it, and is said (as in _work)
+            traceback.print_exc()
+            self.fail("message", e)
+            self.end("broken")
         finally:
             self.over.set()
             self.events.put(None)

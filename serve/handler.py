@@ -1189,6 +1189,7 @@ def make_handler(target: Service | Router):
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self._cors()
             self.end_headers()
             self.wfile.write(data)
 
@@ -1205,15 +1206,16 @@ def make_handler(target: Service | Router):
             from serve.voice_api import ffmpeg_of, read_form, speech, transcribe
             from serve.voice_companions import CompanionError
             from serve.voice_place import REASONS
-            body = self._body()
+            body, gone = self._body(), self._client_cancel()
             try:
-                if path == "/v1/audio/transcriptions":
-                    kind, out = transcribe(v, read_form(body, self.headers.get("Content-Type") or ""), ffmpeg_of(router))
-                    return self._json(200, out) if kind == "json" else self._bytes(out.encode(), "text/plain; charset=utf-8")
-                req = json.loads(body or b"{}")
-                if not isinstance(req, dict):
-                    raise ValueError("send a JSON object")
-                kind, out = speech(v, req, ffmpeg_of(router))
+                with v.at_work():
+                    if path == "/v1/audio/transcriptions":
+                        kind, out = transcribe(v, read_form(body, self.headers.get("Content-Type") or ""), ffmpeg_of(router), gone)
+                        return self._json(200, out) if kind == "json" else self._bytes(out.encode(), "text/plain; charset=utf-8")
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError("send a JSON object")
+                    kind, out = speech(v, req, ffmpeg_of(router), gone)
             except (CompanionError, OSError) as e:
                 v.log_failure(e)
                 return self._json(503, {"error": {"type": "server_error", "message": str(e)}})
@@ -1221,16 +1223,20 @@ def make_handler(target: Service | Router):
                 code = getattr(e, "code", "") or None
                 return self._json(503 if code in REASONS or code == "listen" else 400, {"error": {
                     "type": "invalid_request_error", "param": code, "code": code, "message": str(e)}})
+            if gone.is_set():
+                raise ClientGone
             if isinstance(out, bytes):
                 return self._bytes(out, kind)
             self.send_response(200)                          # raw samples, sent as they are made: the connection's end is theirs
             self.send_header("Content-Type", kind)
             self.send_header("Cache-Control", "no-store")
+            self._cors()
             self.end_headers()
             try:
-                for piece in out:
-                    self.wfile.write(piece)
-                    self.wfile.flush()
+                with v.at_work():
+                    for piece in out:
+                        self.wfile.write(piece)
+                        self.wfile.flush()
             except (CompanionError, ValueError) as e:        # what was said is said: the rest is missing, and the log says why
                 v.log_failure(e)
             finally:

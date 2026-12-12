@@ -12,6 +12,7 @@ the page. One install at a time, in its own thread; the page follows it through 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import shutil
 import subprocess
@@ -249,7 +250,7 @@ class Installer:
                     if 400 <= err.code < 500 and err.code not in (408, 429):     # refused, not cut: no use trying again
                         raise InstallError(f"{name}: the server refused it (HTTP {err.code}).") from None
                     tries = self._again(name, have, tries, err)
-                except (urllib.error.URLError, OSError, TimeoutError) as err:
+                except (urllib.error.URLError, OSError, http.client.HTTPException) as err:       # cut on the way: from where it stopped
                     tries = self._again(name, have, tries, err)
                 if have > e["size"]:
                     break

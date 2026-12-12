@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -180,6 +181,13 @@ class Running(Case):
             self.ear_that_says(v, words)
             self.assertEqual(v.hear(b"", "fr", live=True)["text"], "Non." if words == "Euh, non." else words)
 
+    def test_a_long_hum_does_not_hold_the_server(self):
+        t0 = time.perf_counter()
+        for hum in ("Mmm, ", "Ha ha, ", "Mm-hmm. ", "Ah ! "):
+            self.assertFalse(V.worded(hum * 400), hum)
+            self.assertTrue(V.worded(hum * 400 + "d'accord."), hum)
+        self.assertLess(time.perf_counter() - t0, 0.5)                       # fourteen « mmm » and a word froze every thread for 5 s
+
     def test_a_few_words_are_heard_again(self):
         v = self.voice(0, here=SMALL_EAR)
         pcm = sound(1.0, 900)
@@ -228,6 +236,44 @@ class Running(Case):
         self.assertEqual([x["voice"] for x in v.running()["voices"]], ["pocket:alba", "pocket:lola"])
         with self.assertRaises(ValueError):
             v.sample("pocket:nobody", "fr")
+
+    def test_three_voices_at_once(self):
+        """A dialogue asked for in three requests: a third voice waits for the end of a sentence, it does not take its place."""
+        v, said, most = self.voice(0), {}, []
+
+        def say(name):
+            said[name] = len(b"".join(v.say("slowly un deux trois", "fr", name)))
+            most.append(len(v.mouths))
+        ts = [threading.Thread(target=say, args=(f"pocket:{n}",)) for n in ("estelle", "alba", "lola")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        self.assertEqual(len(said), 3)
+        self.assertEqual(len(set(said.values())), 1, said)                   # each one whole
+        self.assertLessEqual(max(most), V.MOUTHS_MAX)
+        self.assertEqual({m[2].speaking for m in v.mouths.values()}, {0})
+
+    def test_a_voice_too_many(self):
+        v = self.voice(0)
+        two = [v.say("slowly un deux trois quatre cinq six", "fr", f"pocket:{n}") for n in ("estelle", "alba")]
+        for x in two:
+            next(x)
+        with mock.patch.object(V, "BUSY_S", 0.2), self.assertRaises(VoiceError) as e:
+            b"".join(v.say("un", "fr", "pocket:lola"))
+        self.assertEqual(e.exception.code, "busy")
+        two[1].close()                                                       # left halfway: its place is free at once
+        self.assertGreater(len(b"".join(v.say("un", "fr", "pocket:lola"))), 4000)
+        self.assertGreater(len(b"".join(two[0])), 4000)                      # the one that went on speaking lost nothing
+
+    def test_a_conversation_keeps_its_voice(self):
+        v = self.voice(0)
+        v.sessions.add(type("Talk", (), {"tongue": "fr", "end": lambda self, why: None})())
+        b"".join(v.say("un", "fr"))                                          # the conversation's, used longest ago
+        b"".join(v.say("un", "fr", "pocket:alba"))
+        b"".join(v.say("un", "fr", "pocket:lola"))
+        self.assertEqual([x["voice"] for x in v.running()["voices"]], ["pocket:estelle", "pocket:lola"])
+        v.sessions.clear()
 
     def test_the_voices_of_a_card(self):
         v = self.voice(0)
@@ -398,6 +444,19 @@ class Running(Case):
         self.assertTrue(all(p.alive() for p in procs))
         v.change({"on": False})
         self.assertFalse(any(p.alive() for p in procs))
+
+    def test_not_idle_while_it_writes_a_recording_down(self):
+        with mock.patch.object(V, "IDLE_S", 0.2), mock.patch.object(V, "WATCH_S", 0.05):
+            v = self.voice(0)
+            with v.at_work():
+                d = v.listening()
+                v.used = 0.0
+                time.sleep(0.6)
+                self.assertTrue(d.alive())
+            end = time.monotonic() + 15
+            while d.alive() and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertFalse(d.alive())
 
     def test_idle(self):
         with mock.patch.object(V, "IDLE_S", 0.2):

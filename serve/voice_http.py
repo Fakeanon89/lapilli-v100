@@ -12,14 +12,14 @@ V pushes the others: a browser may keep the end of an answer's last piece until 
 seconds late, with the next sign of life)."""
 from __future__ import annotations
 
-import queue
+import collections
 import secrets
 import struct
 import threading
 
 HEAD = struct.Struct("<cI")
 TALK_MAX = 1 << 20                           # bytes of one request's messages
-WAITING_MAX = 2048                           # messages nobody has read yet: a minute of sound
+WAITING_MAX, WAITING_BYTES = 2048, 4 << 20   # messages nobody has read yet, and their bytes: two minutes of sound
 PUSH_S, PUSH = 0.03, bytes(1024)             # how long after the last message it is pushed, and with what
 
 
@@ -38,6 +38,35 @@ def messages(body: bytes) -> list[tuple[bytes, bytes]]:
     return out
 
 
+class Box:
+    """What the client has said and nobody has read yet."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.waiting: collections.deque = collections.deque()
+        self.bytes = 0
+
+    def put(self, message, size: int = 0, timeout: float = 0.0) -> bool:
+        """False: there was no room for it in this time. A message alone always has some."""
+        with self.cv:
+            if not self.cv.wait_for(lambda: not self.waiting or (len(self.waiting) < WAITING_MAX and self.bytes + size <= WAITING_BYTES), timeout):
+                return False
+            self.waiting.append((message, size))
+            self.bytes += size
+            self.cv.notify_all()
+            return True
+
+    def get(self, timeout: float):
+        """The next one, in a tuple; None: nothing came in this time."""
+        with self.cv:
+            if not self.cv.wait_for(lambda: self.waiting, timeout):
+                return None
+            message, size = self.waiting.popleft()
+            self.bytes -= size
+            self.cv.notify_all()
+            return (message,)
+
+
 class Talk:
     """What a conversation needs of a WebSocket (serve/util/websocket.py), under the same names."""
 
@@ -45,7 +74,7 @@ class Talk:
         self.id = secrets.token_urlsafe(24)
         self.write, self.timeout = write, timeout            # write: into the endless answer
         self.lock = threading.Lock()
-        self.box: queue.Queue = queue.Queue(WAITING_MAX)
+        self.box = Box()
         self.over = False
         self.fresh = threading.Event()                       # a message went out, and nothing after it yet
         threading.Thread(target=self._push, daemon=True, name="voice-push").start()
@@ -53,20 +82,17 @@ class Talk:
     def take(self, body: bytes) -> None:
         """A request of the client's."""
         for kind, data in messages(body):
-            try:
-                self.box.put(None if kind == b"C" else data.decode("utf-8") if kind == b"T" else data if kind == b"B" else b"", timeout=5)
-            except queue.Full:
-                raise ValueError("more than this conversation can read") from None
+            if not self.box.put(None if kind == b"C" else data.decode("utf-8") if kind == b"T" else data if kind == b"B" else b"", len(data), 5.0):
+                raise ValueError("more than this conversation can read")
 
     def receive(self) -> str | bytes | None:
         """The next message; None once it is over, or the client silent for too long."""
         while not self.over:
-            try:
-                m = self.box.get(timeout=self.timeout)
-            except queue.Empty:
+            got = self.box.get(self.timeout)
+            if got is None:
                 return None
-            if m != b"":                                     # a sign of life
-                return m
+            if got[0] != b"":                                # a sign of life
+                return got[0]
         return None
 
     def _send(self, kind: bytes, data: bytes) -> None:
@@ -97,10 +123,7 @@ class Talk:
                 return
 
     def _wake(self) -> None:
-        try:
-            self.box.put_nowait(None)
-        except queue.Full:                                   # it is reading, and sees that it is over
-            pass
+        self.box.put(None)                                   # no room: it is reading, and sees that it is over
 
     def send_text(self, text: str) -> None:
         self._send(b"T", text.encode("utf-8"))

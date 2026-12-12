@@ -24,6 +24,9 @@ from serve.voice_text import Sentences, guess_language, spoken
 
 PART_S = 25.0                                # a long recording is written a part at a time, cut at its silences:
 SILENCE_S = 0.5                              # from this long
+LONGEST_S = 2 * 3600                         # a recording's length at most: 230 MB of memory once it is read
+HEAD_MAX = 1 << 13                           # the bytes before a form field's value
+READ = "wav,w64,mp3,ogg,flac,mov,matroska,aac,aiff,asf,amr,caf,au,wv,ac3,eac3,mpeg,mpegts,avi,flv"           # ffmpeg's names of what is read
 INPUT_MAX = 1 << 16                          # characters of one speech request (OpenAI: 4,096)
 OPENAI_VOICES = {"alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage", "shimmer", "verse"}
 SPEECH_FORMATS = {                           # ffmpeg's arguments and the type of each
@@ -40,89 +43,116 @@ def read_form(body: bytes, content_type: str) -> dict:
     if not (content_type or "").lower().startswith("multipart/form-data") or not m:
         raise ValueError("send multipart/form-data, with the recording in `file`")
     edge, out = b"--" + m.group(1).encode("latin-1"), {}
-    for part in (b"\r\n" + body).split(b"\r\n" + edge)[1:]:
-        if part[:2] == b"--":
+    at = 0 if body.startswith(edge) else body.find(b"\r\n" + edge)
+    while at >= 0:
+        at += 2 * (body[at:at + 2] == b"\r\n")
+        at += len(edge)
+        if body[at:at + 2] == b"--":
             return out
-        head, blank, data = part.partition(b"\r\n\r\n")
-        name = re.search(r'\bname="((?:[^"\\]|\\.)*)"', head.decode("utf-8", "replace"))
-        if not blank or not name:
+        blank = body.find(b"\r\n\r\n", at, at + HEAD_MAX)      # a part's header: a line or two
+        end = body.find(b"\r\n" + edge, blank + 4) if blank >= 0 else -1
+        if end < 0:
             break
-        file = re.search(r'\bfilename="((?:[^"\\]|\\.)*)"', head.decode("utf-8", "replace"))
-        out[name.group(1)] = (file.group(1), data) if file else data.decode("utf-8", "replace")
+        head = body[at:blank].decode("utf-8", "replace")
+        name, file = (re.search(rf'(?i)[;\s]{k}=(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+))', head) for k in ("name", "filename"))
+        if not name:
+            break
+        data = body[blank + 4:end]
+        out[name[1] if name[1] is not None else name[2]] = (
+            data.decode("utf-8", "replace") if not file else (file[1] if file[1] is not None else file[2], data))
+        at = end
     raise ValueError("the form ends before its last boundary")
 
 
-def read_wav(data: bytes):
-    """A WAV file as (samples in one channel, -1 to 1, float32; its rate): 8 to 32-bit integers, 32 and 64-bit floats.
-    ValueError for anything else."""
+class Wav:
+    """A WAV file: 8 to 32-bit integers, 32 and 64-bit floats. ValueError for anything else."""
+
+    def __init__(self, data: bytes):
+        if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+            raise ValueError("not a WAV file")
+        at, fmt = 12, None
+        while at + 8 <= len(data):
+            kind, size = data[at:at + 4], struct.unpack("<I", data[at + 4:at + 8])[0]
+            if kind == b"fmt " and size >= 16 and at + 24 <= len(data):
+                code, channels, rate, _, _, bits = struct.unpack("<HHIIHH", data[at + 8:at + 24])
+                fmt = (struct.unpack("<H", data[at + 32:at + 34])[0] if code == 0xFFFE and size >= 26 else code), bits
+                self.kind, self.channels, self.rate, self.width = fmt, channels, rate, bits // 8 * channels
+            elif kind == b"data" and fmt:
+                if not 1 <= self.channels <= 8 or not 4000 <= self.rate <= 384000 or fmt not in (
+                        (1, 8), (1, 16), (1, 24), (1, 32), (3, 32), (3, 64)):
+                    break
+                self.sound = memoryview(data)[at + 8:at + 8 + size]
+                self.frames = len(self.sound) // self.width
+                return
+            at += 8 + size + (size & 1)
+        raise ValueError("a WAV file this server cannot read")
+
+    def samples(self, a: int, b: int):
+        """Its frames from a to b in one channel: -1 to 1, float32."""
+        import numpy as np
+        raw, (code, bits) = self.sound[a * self.width:min(b, self.frames) * self.width], self.kind
+        if code == 3:
+            x = np.nan_to_num(np.frombuffer(raw, f"<f{bits // 8}").astype(np.float32))
+        elif bits == 8:
+            x = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
+        elif bits == 24:
+            y = np.frombuffer(raw, np.uint8).reshape(-1, 3).astype(np.int32)
+            x = ((y[:, 0] << 8 | y[:, 1] << 16 | y[:, 2] << 24) >> 8).astype(np.float32) / 2.0 ** 23
+        else:
+            x = np.frombuffer(raw, f"<i{bits // 8}").astype(np.float32) / 2.0 ** (bits - 1)
+        return x.reshape(-1, self.channels).mean(axis=1)
+
+
+def at_rate(read, n: int, rate: int, to: int = RATE_IN):
+    """The n samples that read(a, b) gives, at another rate, in pieces: by the spectrum, half a minute at a time with a second around
+    each piece."""
     import numpy as np
-    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        raise ValueError("not a WAV file")
-    at, fmt = 12, None
-    while at + 8 <= len(data):
-        kind, size = data[at:at + 4], struct.unpack("<I", data[at + 4:at + 8])[0]
-        piece = data[at + 8:at + 8 + size]
-        if kind == b"fmt " and len(piece) >= 16:
-            code, channels, rate, _, _, bits = struct.unpack("<HHIIHH", piece[:16])
-            fmt = (struct.unpack("<H", piece[24:26])[0] if code == 0xFFFE and len(piece) >= 26 else code), channels, rate, bits
-        elif kind == b"data" and fmt:
-            code, channels, rate, bits = fmt
-            if not 1 <= channels <= 8 or not 4000 <= rate <= 384000:
-                break
-            width = bits // 8 * channels
-            piece = piece[: len(piece) // width * width] if width else b""
-            if (code, bits) in ((3, 32), (3, 64)):
-                x = np.frombuffer(piece, f"<f{bits // 8}").astype(np.float32)
-            elif (code, bits) == (1, 8):
-                x = (np.frombuffer(piece, np.uint8).astype(np.float32) - 128) / 128
-            elif (code, bits) in ((1, 16), (1, 32)):
-                x = np.frombuffer(piece, f"<i{bits // 8}").astype(np.float32) / 2.0 ** (bits - 1)
-            elif (code, bits) == (1, 24):
-                b = np.frombuffer(piece, np.uint8).reshape(-1, 3).astype(np.int32)
-                x = ((b[:, 0] << 8 | b[:, 1] << 16 | b[:, 2] << 24) >> 8).astype(np.float32) / 2.0 ** 23
-            else:
-                break
-            return x.reshape(-1, channels).mean(axis=1), rate
-        at += 8 + size + (size & 1)
-    raise ValueError("a WAV file this server cannot read")
+    step, edge = 30 * rate, rate
+    for at in range(0, n, step):
+        if rate == to:
+            yield read(at, min(n, at + step))
+            continue
+        a, b = max(0, at - edge), min(n, at + step + edge)
+        piece = read(a, b)
+        m = round(len(piece) * to / rate)
+        s = np.fft.rfft(piece)
+        t = np.zeros(m // 2 + 1, dtype=complex)
+        k = min(len(s), len(t))
+        t[:k] = s[:k]
+        y = np.fft.irfft(t, m) * m / len(piece)
+        first, last = round((at - a) * to / rate), round((min(n, at + step) - a) * to / rate)
+        yield y[first:last].astype(np.float32)
 
 
 def resampled(x, rate: int, to: int = RATE_IN):
-    """These samples at another rate, by the spectrum, half a minute at a time with a second around each piece."""
+    """These samples at another rate."""
     import numpy as np
-    if rate == to:
-        return x
-    out, step, edge = [], 30 * rate, rate
-    for at in range(0, len(x), step):
-        a, b = max(0, at - edge), min(len(x), at + step + edge)
-        piece = x[a:b]
-        n = round(len(piece) * to / rate)
-        s = np.fft.rfft(piece)
-        t = np.zeros(n // 2 + 1, dtype=complex)
-        k = min(len(s), len(t))
-        t[:k] = s[:k]
-        y = np.fft.irfft(t, n) * n / len(piece)
-        first, last = round((at - a) * to / rate), round((min(len(x), at + step) - a) * to / rate)
-        out.append(y[first:last].astype(np.float32))
-    return np.concatenate(out) if out else x
+    return np.concatenate([x[:0], *at_rate(lambda a, b: x[a:b], len(x), rate, to)])
 
 
 def recording(data: bytes, ffmpeg: str | None) -> bytes:
-    """A recording as the ears read it: 16 kHz, 16-bit, mono."""
+    """A recording as the ears read it: 16 kHz, 16-bit, mono. A small file can hold days of sound: what it makes is bounded as it is read."""
     import numpy as np
+    long = VoiceError(f"file: a recording of {LONGEST_S // 3600} hours at most", "file")
     try:
-        x, rate = read_wav(data)
-        return (np.clip(resampled(x, rate), -1, 1) * 32767).astype("<i2").tobytes()
+        w = Wav(data)
     except ValueError:
         if ffmpeg is None:
             raise VoiceError("send a WAV file: this server has no ffmpeg to read another format", "format") from None
+    else:
+        if w.frames > LONGEST_S * w.rate:
+            raise long
+        return b"".join((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes() for x in at_rate(w.samples, w.frames, w.rate))
     with tempfile.TemporaryDirectory() as d:                 # a file, not a pipe: an MP4 keeps its index at its end
         f = Path(d) / "sound"
         f.write_bytes(data)
-        r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(f), "-vn", "-ac", "1", "-ar", str(RATE_IN),
-                            "-f", "s16le", "-"], capture_output=True, timeout=600)
+        # only formats that hold their own sound: a playlist would have it read any file of this machine
+        r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-format_whitelist", READ, "-protocol_whitelist", "file", "-i", str(f),
+                            "-vn", "-ac", "1", "-ar", str(RATE_IN), "-t", str(LONGEST_S + 1), "-f", "s16le", "-"], capture_output=True, timeout=600)
     if r.returncode or not r.stdout:
         raise VoiceError("ffmpeg cannot read this file: " + (r.stderr.decode("utf-8", "replace").strip()[-200:] or "no sound in it"), "format")
+    if len(r.stdout) > LONGEST_S * RATE_IN * 2:
+        raise long
     return r.stdout
 
 
@@ -153,17 +183,22 @@ def parts(voice, pcm: bytes) -> list[tuple[int, int]]:
     return [(a, min(b, len(pcm) // 2)) for a, b in spans]
 
 
-def transcribe(voice, form: dict, ffmpeg: str | None) -> tuple[str, object]:
-    """POST /v1/audio/transcriptions: ("json" or "text", what is answered)."""
+def transcribe(voice, form: dict, ffmpeg: str | None, gone=None) -> tuple[str, object]:
+    """POST /v1/audio/transcriptions: ("json" or "text", what is answered). gone: an event, set when the client has left."""
     if not isinstance(form.get("file"), tuple) or not form["file"][1]:
         raise VoiceError("file: the recording is missing", "file")
-    shape = form.get("response_format") or "json"
-    if shape not in ("json", "text", "verbose_json", "srt", "vtt"):
+    shape, lang = form.get("response_format") or "json", form.get("language") or voice.settings["language"]
+    if not isinstance(shape, str) or shape not in ("json", "text", "verbose_json", "srt", "vtt"):
         raise VoiceError("response_format: json, text, verbose_json, srt or vtt", "response_format")
-    lang = (form.get("language") or voice.settings["language"]).lower()
+    lang = re.split(r"[-_]", lang)[0].lower() if isinstance(lang, str) else None             # « fr-FR » is « fr »
+    known = sorted({x for k in voice.ears_here() for x in C.EARS[k].languages})
+    if lang != "auto" and lang not in known:
+        raise VoiceError(f"language: auto, {', '.join(known)}", "language")
     pcm = recording(form["file"][1], ffmpeg)
     segments, heard = [], None
     for a, b in parts(voice, pcm):
+        if gone is not None and gone.is_set():               # nobody is there to read the rest
+            break
         out = voice.hear(pcm[a * 2:b * 2], lang)
         heard = heard or out["lang"]
         if out["text"]:
@@ -203,15 +238,15 @@ def speaker(voice, name, lang: str) -> str:
     return ident
 
 
-def speech(voice, req: dict, ffmpeg: str | None) -> tuple[str, object]:
-    """POST /v1/audio/speech: (its type, its bytes or, for pcm, the pieces as they are made)."""
+def speech(voice, req: dict, ffmpeg: str | None, gone=None) -> tuple[str, object]:
+    """POST /v1/audio/speech: (its type, its bytes or, for pcm, the pieces as they are made). gone: an event, set when the client has left."""
     text = req.get("input")
     if not isinstance(text, str) or not text.strip():
         raise VoiceError("input: the text to say", "input")
     if len(text) > INPUT_MAX:
         raise VoiceError(f"input: at most {INPUT_MAX} characters", "input")
     shape = req.get("response_format") or ("mp3" if ffmpeg else "wav")       # OpenAI's default, when it can be made
-    if shape not in SPEECH_FORMATS:
+    if not isinstance(shape, str) or shape not in SPEECH_FORMATS:
         raise VoiceError(f"response_format: {', '.join(SPEECH_FORMATS)}", "response_format")
     speed = req.get("speed", 1.0)
     if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0.25 <= speed <= 4.0:
@@ -223,10 +258,11 @@ def speech(voice, req: dict, ffmpeg: str | None) -> tuple[str, object]:
     lang = req.get("language") or voice.settings["language"]
     if lang == "auto":
         lang = guess_language(text) or next(iter(C.LANGUAGES))
+    lang = re.split(r"[-_]", lang)[0].lower() if isinstance(lang, str) else None
     if lang not in C.LANGUAGES:
         raise VoiceError(f"language: {', '.join(C.LANGUAGES)}", "language")
     who = speaker(voice, req.get("voice"), lang)
-    pieces = sound(voice, text, lang, who)
+    pieces = sound(voice, text, lang, who, gone)
     if shape == "pcm" and speed == 1:
         first = next(pieces, b"")                            # what cannot be said is said before the first byte goes out
         return f"audio/pcm;rate={RATE_OUT}", (p for part in ((first,), pieces) for p in part)
@@ -248,12 +284,14 @@ def speech(voice, req: dict, ffmpeg: str | None) -> tuple[str, object]:
     return kind, wav(r.stdout, RATE_OUT) if shape == "wav" else r.stdout
 
 
-def sound(voice, text: str, lang: str, who: str):
+def sound(voice, text: str, lang: str, who: str, gone=None):
     """A text said sentence by sentence, with a reader's pauses: 24 kHz, 16-bit, mono, in pieces."""
     from serve.voice_sound import pause_after
     cut = Sentences(lang)
     before = None
     for piece in [*cut.feed(text), *cut.flush()]:
+        if gone is not None and gone.is_set():               # nobody is there to hear the rest
+            return
         said = spoken(piece, lang)
         if any(c.isalnum() for c in said):
             yield from voice.say(said, lang, who, lead=pause_after(before) if before else 0.0)

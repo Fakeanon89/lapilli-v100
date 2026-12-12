@@ -71,13 +71,29 @@ class Talk(Case):
         c.tell("said", id=1)
         done = c.until("spoken")
         said = [m["text"] for m in c.got if isinstance(m, dict) and m["type"] == "saying"]
-        self.assertEqual(said, ["Bonjour !", "Il est 14 h 30.", "```\ncode\n```\n**Voilà** 🙂"])     # what the page shows
+        self.assertEqual(said, ["Bonjour !", "Il est 14 h 30.", "**Voilà** 🙂"])     # what the page shows
         # what the voice says, 80 ms a word by the stand-in: « Bonjour ! », « Il est quatorze heures trente. », « Voilà. », and
         # a reader's pause between two
         ks = [k for i, k, b in (m for m in c.got if isinstance(m, tuple))]
         self.assertEqual((sorted(ks), set(ks)), (ks, {0, 1, 2}))
         self.assertAlmostEqual(c.sounds(1), 8 * 0.08 + 3 * AROUND + 2 * 0.3, places=2)
         self.assertAlmostEqual(done["s"], c.sounds(1), places=2)
+
+    def test_no_text_ends_a_conversation(self):
+        c = self.client()
+        c.tell("say", id=1, text="Il y a 18 446 744 073 709 551 616 cas. And 37,000,000,000,000 cells, 3017620422003 of them. ")
+        c.tell("say", id=1, text="```\n2 ** 64. Oui. \n```\nVoilà. ")
+        c.tell("said", id=1)
+        c.until("spoken")
+        self.assertIn("Voilà.", [m["text"] for m in c.got if isinstance(m, dict) and m["type"] == "saying"])
+        with mock.patch("serve.voice_text.normalize", side_effect=IndexError("a rule with a fault")):
+            c.tell("say", id=2, text="Trois mots ici. ")
+            c.tell("said", id=2)
+            self.assertGreater(c.until("spoken")["s"], 0.2)                                          # said as it is written
+        with mock.patch.object(voice_session.Session, "_say", side_effect=RuntimeError("nobody expected it")):
+            c.tell("say", id=3, text="x")
+            self.assertEqual(c.until("error")["message"], "nobody expected it")                      # it says why before it closes
+            self.assertEqual(c.until("bye")["why"], "broken")
 
     def test_two_turns_in_the_same_conversation(self):
         c = self.client()

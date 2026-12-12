@@ -61,6 +61,7 @@ class Process:
     def __init__(self, log: Path):
         self.log = Path(log)
         self.proc: subprocess.Popen | None = None
+        self.speaking = 0                                    # a voice: the sentences it is saying (Voice.say)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -68,7 +69,8 @@ class Process:
     def _spawn(self, args: list[str], env: dict, cwd=None, pipes: bool = False) -> None:
         self.log.parent.mkdir(parents=True, exist_ok=True)
         if self.log.exists() and self.log.stat().st_size > 4 << 20:      # its last runs are enough
-            os.replace(self.log, self.log.with_suffix(".old.log"))
+            with contextlib.suppress(OSError):               # Windows: not while another voice writes in it
+                os.replace(self.log, self.log.with_suffix(".old.log"))
         with open(self.log, "ab") as out:
             out.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} {self.name}\n".encode())
             out.flush()

@@ -29,7 +29,9 @@ from serve.voice_install import VoiceInstaller
 from serve.voice_place import ENGINES, Card, Place, place, place_ear
 from serve.voice_text import guess_language, spoken, unfinished, without_fillers
 
-IDLE_S = 600.0                               # the companions stop after this long without a conversation
+IDLE_S = 600.0                               # the companions stop after this long without a conversation nor a request
+BUSY_S = 30.0                                # how long one more voice waits for one of those that speak to end its sentence
+WATCH_S = 5.0
 SESSIONS_MAX = 4                             # conversations at once: each microphone, the ear and the voice are shared
 MOUTHS_MAX = 2                               # voices kept started: the one in use, and the one before (or another language's); Qwen3-TTS's
                                              # speakers share one process
@@ -53,9 +55,11 @@ DEFAULTS = {
 
 
 # the sounds people make while they listen or look for a word (hum, mmh, mm-hmm, uh-huh, euh, heu, ah, oh, um), and a laugh (ha ha ha):
-# no message, and no reason to stop the voice
-_HUM, _GAP = r"(?:h+u*m+|m+h*m*|h*e+u+h*|h*u+h+|u+m+|[aeo]+h+|[aeo]?(?:h+[aeéo]+){2,}h*|h+[aeéo]+(?:[\s,!-]+h+[aeéo]+)+)", r"[\s.,;:!?…-]"
-HUMS = re.compile(rf"{_HUM}(?:{_GAP}+{_HUM})*{_GAP}*", re.IGNORECASE)
+# no message, and no reason to stop the voice. Read a word at a time: one pattern for a whole row of them can be matched in so many ways
+# that a person who hums for long held the server for seconds
+_HUM = re.compile(r"h+u*m+|m+(?:h+m*)?|h*e+u+h*|h*u+h+|u+m+|[aeo]+h+|[aeo]?(?:h+[aeéo]+){2,}h*", re.IGNORECASE)
+_HA = re.compile(r"h+[aeéo]+", re.IGNORECASE)                # one « ha » alone is a word; two in a row, a laugh
+_WORD_AND_GAP = re.compile(r"([^\s.,;:!?…-]+)([\s.,;:!?…-]*)")
 # An ear writes words for a noise that the detectors took for a voice: « Voilà. » for a sneeze. Heard again a quarter of a second later in
 # its sound, a word is the same word, an invention is another. And a short sentence that an ear hesitates on (« Quel oreille ? », then
 # « Quelle heure est-il ? ») is heard a third time: the two hearings that are closest give its words, and only what is never heard twice
@@ -79,9 +83,17 @@ def closest(heard: list[str]) -> tuple[float, str]:
     return share, text
 
 
+def hums(text: str) -> bool:
+    """Whether these are such sounds and nothing else."""
+    words = _WORD_AND_GAP.findall(text)
+    ha = [_HA.fullmatch(w) is not None for w, _ in words]
+    runs = [ha[i] and ha[i + 1] and not set(words[i][1]) & set(".;:?…") for i in range(len(words) - 1)]     # two « ha » in one breath
+    return bool(words) and all(_HUM.fullmatch(w) or (i > 0 and runs[i - 1]) or (i < len(runs) and runs[i]) for i, (w, _) in enumerate(words))
+
+
 def worded(text: str) -> bool:
     """Whether someone said something: not « ... », nor « Hum. »."""
-    return any(c.isalnum() for c in text) and not HUMS.fullmatch(text)
+    return any(c.isalnum() for c in text) and not hums(text)
 
 
 class VoiceError(ValueError):
@@ -106,7 +118,7 @@ def check(key: str, value, cards=None):
             raise VoiceError(f"{key}: true or false")
         return value
     if key == "language":
-        if value != "auto" and value not in C.LANGUAGES:
+        if value != "auto" and (not isinstance(value, str) or value not in C.LANGUAGES):
             raise VoiceError(f"language: auto, {', '.join(C.LANGUAGES)}")
         return value
     if key == "voice":
@@ -119,7 +131,7 @@ def check(key: str, value, cards=None):
                 raise VoiceError(str(e)) from None
         return dict(value)
     if key == "ear":
-        if value != "auto" and value not in C.EARS:
+        if value != "auto" and (not isinstance(value, str) or value not in C.EARS):
             raise VoiceError(f"ear: auto, {', '.join(C.EARS)}")
         return value
     if key in ("ear_place", "voice_place"):
@@ -159,6 +171,8 @@ class Voice:
         self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, engine, why}: it stopped there, no card is tried again
         self.sessions: set = set()
         self._sessions_lock = threading.Lock()
+        self._work = 0                                       # requests being answered outside a conversation (at_work)
+        self._silent = threading.Condition(self._locks["mouth"])               # a voice has ended its sentence
         self.used = time.monotonic()
         self._caps: dict[int, str | None] = {}
         self._closing = threading.Event()
@@ -463,11 +477,31 @@ class Voice:
                 raise
             return self._mouth(lang, other)
 
-    def _mouth(self, lang: str, voice: str):
-        """The process that speaks a voice in a language, started if it is not: a PocketServer, or the Speech of Qwen3-TTS."""
+    def _mouth(self, lang: str, voice: str, speak: bool = False):
+        """The process that speaks a voice in a language, started if it is not: a PocketServer, or the Speech of Qwen3-TTS. speak: it is
+        about to say a sentence (its `speaking`, which say() counts down), and no other voice takes its place until it has."""
+        with self._locks["mouth"]:
+            proc = self._started(lang, voice)
+            proc.speaking += speak
+            return proc
+
+    def _make_room(self) -> None:
+        """Stop the voice used longest ago, one that is silent, a conversation's last: never in the middle of a sentence. All speak:
+        wait for the first to end, the lock given back meanwhile."""
+        end = time.monotonic() + BUSY_S
+        while len(self.mouths) >= MOUTHS_MAX:
+            talking = {self._mouth_key(s.tongue, self._speaker(s.tongue)) for s in list(self.sessions) if s.tongue in C.LANGUAGES}
+            silent = sorted((k for k, m in self.mouths.items() if not m[2].speaking), key=lambda k: k in talking)
+            if silent:
+                self.mouths.pop(silent[0])[2].stop()
+            elif not self._silent.wait(timeout=max(0.0, end - time.monotonic())):
+                raise VoiceError(f"{MOUTHS_MAX} other voices are speaking already: ask again in a moment", "busy")
+
+    def _started(self, lang: str, voice: str):
+        """_mouth's process; the caller holds the lock."""
         engine, _, name = voice.partition(":")
         key, pocket = self._mouth_key(lang, voice), engine in C.ENGINES
-        with self._locks["mouth"]:
+        while True:
             basis = None if pocket else (self.settings["voice_place"], frozenset(self._held()))
             m = self.mouths.get(key)
             if m is not None and m[2].alive() and m[0] == basis:
@@ -483,8 +517,9 @@ class Voice:
                     self.mouths[key] = (basis, p, m[2])
                     return m[2]
                 self.mouths.pop(key)[2].stop()
-            while len(self.mouths) >= MOUTHS_MAX:
-                self.mouths.popitem(last=False)[1][2].stop()
+            if len(self.mouths) >= MOUTHS_MAX:
+                self._make_room()
+                continue                                     # it may have waited: look at everything again
             if pocket:
                 proc = PocketServer(self._pocket(item), self.folder / "pocket" / item.partition(":")[2], self._log("voice"))
                 proc.start(name)
@@ -551,26 +586,31 @@ class Voice:
     def say(self, text: str, lang: str, voice: str | None = None, lead: float = 0.0):
         """A sentence spoken: 24 kHz, 16-bit, mono, in pieces as they are made, without the silences the voice puts around it and
         at the level of the others; lead: the seconds of silence before it. When its voice stops on the way, the one that replaces
-        it says the sentence from its start, unless this voice was asked for by its name."""
+        it says the sentence from its start; a voice asked for by its name, only if nothing of it was heard yet."""
         from serve.voice_sound import Trim                   # numpy: not loaded by a server whose voice is off
-        self.used = time.monotonic()
+        self.used, begun = time.monotonic(), False
         for again in (False, True):
             if voice is None:
                 self.mouth(lang)                             # started: from here on, it is known which one speaks
             who = voice or self._speaker(lang)
             engine, _, name = who.partition(":")
-            proc, trim = self._mouth(lang, who), Trim(lead, C.gain(who))
-            style = self.settings["voice_style"] if engine == "qwen3-1.7b" else None
-            said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "", C.QWEN3_DRAWS.get(engine))
+            proc = self._mouth(lang, who, speak=True)
             try:
+                trim, style = Trim(lead, C.gain(who)), self.settings["voice_style"] if engine == "qwen3-1.7b" else None
+                said = proc.say(text) if engine in C.ENGINES else proc.say(text, name, lang, style or "", C.QWEN3_DRAWS.get(engine))
                 with contextlib.closing(said) as pieces:     # left halfway: the companion stops too
                     for pcm in pieces:
                         if out := trim.feed(pcm):
+                            begun = True
                             yield out
                 break
             except CompanionError as e:
-                if not self._gone("mouth", proc, e) or again or voice is not None:
+                if not self._gone("mouth", proc, e) or again or (voice is not None and begun):
                     raise
+            finally:
+                with self._silent:
+                    proc.speaking -= 1
+                    self._silent.notify_all()
         if out := trim.end():
             yield out
 
@@ -596,7 +636,8 @@ class Voice:
         """A voice presenting itself, as a WAV (the page's ▶)."""
         from serve.voice_companions import RATE_OUT, wav
         C.voice_item(voice, lang)                            # a ValueError for a voice that does not exist
-        return wav(b"".join(self.say(SAMPLES[lang], lang, voice)), RATE_OUT)
+        with self.at_work():
+            return wav(b"".join(self.say(SAMPLES[lang], lang, voice)), RATE_OUT)
 
     def warm(self, tongue: str) -> None:
         """Start what a conversation answered in this language needs, the three at once; the first failure is raised."""
@@ -651,14 +692,28 @@ class Voice:
                 "ear": ear[1].as_dict() if ear and ear[2].alive() else None,
                 "voices": [{"lang": k[0], "voice": k[1], "where": m[1].where} for k, m in list(self.mouths.items()) if m[2].alive()]}
 
-    def _watch(self) -> None:
-        while not self._closing.wait(5.0):
-            if self.sessions:
+    @contextlib.contextmanager
+    def at_work(self):
+        """Around a request answered outside a conversation, an hour of sound to write down for instance: its companions are not idle."""
+        with self._sessions_lock:
+            self._work += 1
+        try:
+            yield
+        finally:
+            with self._sessions_lock:
+                self._work -= 1
                 self.used = time.monotonic()
-            elif time.monotonic() - self.used > IDLE_S and any(self.running().values()):
+
+    def _watch(self) -> None:
+        while not self._closing.wait(WATCH_S):
+            with self._sessions_lock:                        # held while they stop: who comes meanwhile starts them again
+                if self.sessions or self._work:
+                    self.used = time.monotonic()
+                if time.monotonic() - self.used <= IDLE_S or not any(self.running().values()):
+                    continue
                 print("[server] voice: nobody has spoken for a while, its companions stop", flush=True)
                 self.stop()
-                self.touch()
+            self.touch()
 
     def close(self) -> None:
         self._closing.set()

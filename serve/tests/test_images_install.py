@@ -7,6 +7,7 @@ converted by a stand-in sd-cli, ffmpeg taken out of its archive, and the model o
 from __future__ import annotations
 
 import hashlib
+import http.client
 import http.server
 import io
 import os
@@ -249,6 +250,31 @@ class InstallTest(unittest.TestCase):
         ranges = [r for n, r in Files.seen if n == "a.gguf"]
         self.assertEqual(ranges[0], None)
         self.assertTrue(ranges[1] and ranges[1].startswith("bytes="), ranges)
+
+    def test_a_piece_cut_in_its_middle_is_resumed(self):
+        """A server that sends by chunks and stops in one: http.client's own error, not the system's."""
+        ins, opened = self.installer(), []
+        real = ins.open
+
+        def cut_once(req, timeout=None):
+            r = real(req, timeout=timeout)
+            if "a.gguf" in req.full_url and not opened:
+                opened.append(1)
+                read, n = r.read, [0]
+
+                def broken(size):
+                    n[0] += 1
+                    if n[0] > 1:
+                        raise http.client.IncompleteRead(b"", 10)
+                    return read(50_000)
+                r.read = broken
+            return r
+        ins.open = cut_once
+        with mock.patch.object(I.time, "sleep", lambda s: None):
+            ins.start("one", "One", ins.plan("one", {"llm": 1, "vae": 1}, [], True), True)
+            v = self.wait(ins)
+        self.assertEqual(v["state"], "done", v)
+        self.assertEqual(self.there("a.gguf"), Files.data["a.gguf"])
 
     def test_range_ignored_starts_again(self):
         Files.no_range.add("a.gguf")

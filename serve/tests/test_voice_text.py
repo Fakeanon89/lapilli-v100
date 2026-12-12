@@ -2,6 +2,7 @@
 stream cut into sentences while the model writes. Pocket TTS reads no digit at all (measured: « au 12 mars à 15 h » came out
 as noise), so the guarantee below matters: in French and English, no digit is ever left."""
 import re
+import time
 import unittest
 
 from serve import voice_text as vt
@@ -102,7 +103,7 @@ class TheStream(unittest.TestCase):
         return out + s.flush()
 
     def test_nothing_is_lost_whatever_the_steps(self):
-        want = " ".join(self.TEXT.split())
+        want = " ".join(re.sub(r"(?s)```.*?```", "", self.TEXT).split())                               # but the code, which is not said
         for step in (1, 2, 3, 7, 50, 1000):
             got = " ".join(" ".join(self.pieces(self.TEXT, step)).split())
             self.assertEqual(got, want, f"step {step}")
@@ -128,8 +129,36 @@ class TheStream(unittest.TestCase):
         self.assertEqual(s.feed("Voici le code"), [])
         self.assertEqual(s.feed(" :\n```python\nprint("), ["Voici le code :"])
         self.assertEqual(s.feed("1)\n"), [])
-        self.assertEqual(s.feed("```\nFin. "), ["```python\nprint(1)\n```\nFin."])
-        self.assertEqual(vt.spoken("```python\nprint(1)\n```\nFin.", "fr"), "Fin.")
+        self.assertEqual(s.feed("```\nFin. "), ["Fin."])
+
+    def test_what_follows_a_code_block_is_said(self):
+        for code in ("```python\nprint('Hello. World')  # Trois. Oui. Non ?\n```", "~~~\na. b. c.\n~~~", "```` md\n```\nOui. Non.\n```\n````", "  ```\nUn. Deux.\n\n  ```  ",
+                     "```npm install. Voilà. ```", "```\n" + "x = 1. y = 2. " * 400 + "\n```"):
+            text = f"Voici le code. Le voilà :\n{code}\nEt ensuite, c'est fini. Tu vois ? Oui."
+            for step in (1, 2, 5, 11, 100000):
+                said = " ".join(self.pieces(text, step))
+                self.assertEqual(" ".join(said.split()), "Voici le code. Le voilà : Et ensuite, c'est fini. Tu vois ? Oui.", (code[:30], step))
+        for step in (1, 7, 1000):                                                                     # one that never closes takes the rest
+            self.assertEqual(" ".join(self.pieces("Voilà :\n```python\nprint(1). Oui. \n# fin", step)), "Voilà :")
+        self.assertEqual(self.pieces("Tape `ls`, puis ```cat```. Voilà.", 1)[-1], "Voilà.")             # in a sentence: no block
+
+    def test_a_long_text_costs_its_length(self):
+        texts = ["Il pleut, et le vent souffle encore sur la plage. " * 1300, "x" * 65536, "a1" * 32768, "Voilà une phrase sans aucune fin " * 1900, "```\n" + "z = 1. " * 9000,
+                 "mmm " * 16000 + "oui", "9" * 65536, "1 234 567 890 123 456 789 " * 2500, "- un\n" * 13000, "**a " * 16000, "[a](" * 16000, "<b" * 30000, "a-" * 32000]
+        for text in texts:
+            t0 = time.perf_counter()
+            pieces = self.pieces(text, len(text))
+            said = [vt.spoken(p, lang) for p in pieces for lang in ("fr", "en")]
+            self.assertLess(time.perf_counter() - t0, 3.0, text[:20])                                   # it was up to 49 s
+            self.assertTrue(all(len(p) <= vt.NEAR for p in pieces), text[:20])
+            self.assertFalse(any(c.isdigit() for s in said for c in s), text[:20])
+
+    def test_a_long_hum_is_read_at_once(self):
+        t0 = time.perf_counter()
+        for w in ("mmm", "mm-hmm", "euh", "ha"):
+            vt.without_fillers("Alors " + f"{w} " * 400 + "d'accord.")
+        self.assertLess(time.perf_counter() - t0, 1.0)                                                # eighteen took a quarter of a second, each two more, nine times that
+        self.assertEqual(vt.without_fillers("Alors mmm mmm mmm d'accord."), "Alors d'accord.")
 
 
 class Heard(unittest.TestCase):
