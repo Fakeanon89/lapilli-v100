@@ -272,14 +272,16 @@ class Router:
     def page_extras(self) -> dict:
         """(Lapilli) What /metrics carries beside the models' rows, the same while they register: the images beside the chat
         (what the cards make, for the status pill), About > Models' catalog revision (ModelsFolder.rev: read it again), the
-        page's conversations kept here (the switch, their revision) and its gallery (its revision, its items, their bytes)."""
+        page's conversations kept here (the switch, their revision) and its gallery (its revision, its items, their bytes);
+        the voice (whether its microphone shows, its revision)."""
         im = getattr(self, "images", None)
         mf = getattr(self, "models_folder", None)
         pc = getattr(self, "page_conversations", None)
         pg = getattr(self, "page_gallery", None)
         uc = getattr(self, "update_check", None)       # (Lapilli) a newer Lapilli published? (serve/update_check.py)
+        vo = getattr(self, "voice", None)              # (Lapilli, v0.14) serve/voice.py
         return {**({"images": im.summary()} if im is not None else {}), **({"models_rev": mf.rev} if mf is not None else {}),
-                **({"update": uc.view()} if uc is not None else {}),
+                **({"update": uc.view()} if uc is not None else {}), **({"voice": vo.summary()} if vo is not None else {}),
                 **({"conversations": pc.view()} if pc is not None else {}), **({"galerie": pg.view()} if pg is not None else {})}
 
     def swap_status(self) -> dict | None:

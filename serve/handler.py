@@ -1,6 +1,7 @@
 """The HTTP server and its request handler: routes, authentication, CORS and streaming."""
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import os
@@ -39,6 +40,7 @@ from serve.router import POOL_PREFIX_CHARS, Router
 from serve.startup import RETRY_AFTER_S
 from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
 from serve.api.structured import anthropic_format, check_format
+from serve.util import websocket
 from serve.util.text import stop_strings
 from serve.util.ui_state import UIState, stream_state
 
@@ -93,6 +95,7 @@ TURN_POLL_S = 0.5                           # how soon a request waiting for its
 # per-read deadline, not a total one - a slow client that keeps sending bytes is never cut off. A header read that
 # expires is ended by handle_one_request itself; a body that stops arriving is the 408 in _body.
 HTTP_BODY_S = 60.0
+VOICE_HELLO_S = 10.0                        # (Lapilli) how long a voice connection may wait before its first message
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
 V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_tokens": "/v1/messages/count_tokens"}
@@ -580,6 +583,12 @@ def make_handler(target: Service | Router):
                     else:
                         q = parse_qs(urlsplit(self.path).query)
                         self._json(200, job.view(with_images=q.get("images", ["1"])[0] != "0"))
+            elif path == "/api/voice":                       # (Lapilli, v0.14) About > Voice: its settings, its files, what runs
+                if self._authorized():
+                    v = getattr(router, "voice", None)
+                    self._json(200, v.state() if v else {"configured": False})
+            elif path == "/api/voice/ws":                    # (Lapilli, v0.14) one voice conversation (serve/voice_session.py)
+                self._voice_session()
             elif path == "/api/logs/stream":
                 if self._authorized():
                     stream_logs(self, shared.logs)
@@ -809,6 +818,26 @@ def make_handler(target: Service | Router):
                         self._json(200, mf.remove(str(req.get("model") or "")))
                     else:
                         self._json(200, {"kept": mf.clear(str(req.get("model") or ""))})
+                    return
+                if path in ("/api/voice", "/api/voice/sample", "/api/voice/install", "/api/voice/install/cancel",
+                            "/api/voice/remove"):
+                    # (Lapilli, v0.14) About > Voice: the settings, a voice's sample (▶), its files downloaded from the catalog
+                    # (serve/voice_catalog.py), never an address, or removed; from this server's page only
+                    if not self._own_page("the voice can be set"):
+                        return
+                    v = getattr(router, "voice", None)
+                    if v is None:
+                        self._json(404, {"error": {"message": "this server has no voice (--voice-dir)"}})
+                    elif path == "/api/voice":
+                        self._json(200, v.change(req))
+                    elif path == "/api/voice/sample":
+                        self._bytes(v.sample(str(req.get("voice") or ""), str(req.get("lang") or "")), "audio/wav")
+                    elif path == "/api/voice/install":
+                        self._json(202, v.install(req.get("items"), req.get("accept")))
+                    elif path == "/api/voice/install/cancel":
+                        self._json(200, v.install_cancel() or {})
+                    else:
+                        self._json(200, v.remove(str(req.get("item") or "")))
                     return
                 if path in ("/api/images/install", "/api/images/install/cancel"):
                     # (Lapilli, V100) the Images tab's "Install": a model's files from the catalog (serve/images_catalog.py),
@@ -1114,17 +1143,53 @@ def make_handler(target: Service | Router):
             if not self._is_json_content_type():
                 self._json(415, {"error": {"message": "send application/json"}})
                 return False
-            # Origin must be this server's address (http/https) or a trusted origin; proxy-added headers prove nothing
-            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
-            if origin:
-                host = (self.headers.get("Host") or "").strip().lower()
-                scheme, sep, rest = origin.lower().partition("://")
-                same_host = bool(sep and host and scheme in ("http", "https") and rest == host)
-                trusted = any(origin.lower() == t.strip().rstrip("/").lower() for t in shared.trusted_origins)
-                if not same_host and not trusted:
-                    self._json(403, {"error": {"message": f"{what} only from the server's own page"}})
-                    return False
+            if not self._own_origin():
+                self._json(403, {"error": {"message": f"{what} only from the server's own page"}})
+                return False
             return True
+
+        def _own_origin(self) -> bool:
+            """No foreign Origin: none (not a web page), this server's address (http/https) or a trusted origin; proxy-added
+            headers prove nothing."""
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+            if not origin:
+                return True
+            host = (self.headers.get("Host") or "").strip().lower()
+            scheme, sep, rest = origin.lower().partition("://")
+            same_host = bool(sep and host and scheme in ("http", "https") and rest == host)
+            return same_host or any(origin.lower() == t.strip().rstrip("/").lower() for t in shared.trusted_origins)
+
+        def _bytes(self, data: bytes, mime: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _voice_session(self) -> None:
+            """(Lapilli, v0.14) GET /api/voice/ws. A WebSocket crosses origins without asking, so another site's page is refused
+            here; and a browser cannot put a header on it, so the first message carries the server's key when it has one."""
+            v = getattr(router, "voice", None)
+            if v is None:
+                return self._json(404, {"error": {"message": "this server has no voice (--voice-dir)"}})
+            why = websocket.refusal(self.headers)
+            if why is not None:
+                return self._json(426, {"error": {"message": why}}, {"Upgrade": "websocket"})
+            if not self._own_origin():
+                return self._json(403, {"error": {"message": "the voice answers only the server's own page"}})
+            from serve.voice_session import SILENT_S, Session
+            ws = websocket.upgrade(self, timeout=VOICE_HELLO_S)
+            try:
+                start = json.loads(ws.receive() or "null")
+            except ValueError:
+                start = None
+            if not isinstance(start, dict) or start.get("type") != "start":
+                return ws.close(1008, "the first message starts the conversation")
+            if shared.api_key and not hmac.compare_digest(str(start.get("key") or "").encode(), shared.api_key.encode()):
+                return ws.close(1008, "missing or wrong API key")
+            self.connection.settimeout(SILENT_S)
+            Session(v, ws).run(start)
 
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""

@@ -1,0 +1,328 @@
+"""(Lapilli, v0.14) A voice conversation through this server's own HTTP: a client opens the WebSocket, speaks, reads what was
+heard, gives an answer and gets its sound; interruptions, push to talk, what goes wrong, and who may open it. The detectors are
+the real companion; the models and the published programs are the stand-ins of fixtures/voice."""
+import http.client
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from serve import voice_session
+from serve.frontend import ChatTemplate
+from serve.handler import serve
+from serve.router import Router
+from serve.service import Service
+from serve.tests.test_lifecycle import ResidentEngine
+from serve.tests.voice_fakes import AROUND, EVERYTHING, LEFT_IN_THE_AIR, SPEECH, Client, a_voice, sound
+from serve.util import websocket
+from serve.util.text import ByteTokenizer
+
+QWEN = Path(__file__).resolve().parents[2] / "serve/chat_template.jinja"
+
+
+class Case(unittest.TestCase):
+    key = ""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        tok = ByteTokenizer()
+        self.svc = Service(ResidentEngine(tok), tok, ChatTemplate.from_file(QWEN), model_name="chat")
+        self.svc.gpu_indices = [0]
+        self.svc.api_key = self.key
+        self.router = Router([self.svc])
+        self.voice = self.router.voice = a_voice(self, d.name, self.router, here=self.here())
+        self.voice.change({"on": True, "language": "fr"})
+        self.httpd = serve(self.router, port=0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.port = self.httpd.server_port
+
+    def here(self):
+        return EVERYTHING - {"ear:whisper"}              # the processor's ear: its text says how long the sound was
+
+    def client(self, **kw):
+        c = Client(self, self.port, **kw)
+        c.ready = c.until("ready")
+        return c
+
+
+class Talk(Case):
+    def test_a_turn(self):
+        c = self.client()
+        self.assertEqual((c.ready["rate"], c.ready["lang"], c.ready["hold"], c.ready["voice"]), (24000, "fr", False, "pocket:estelle"))
+        self.assertEqual((c.ready["ear"]["engine"], c.ready["ear"]["where"]), ("canary-1b-v2", "cpu"))
+        c.hear(sound(1.0), sound(1.6, SPEECH), sound(0.6))
+        heard = c.until("heard")
+        self.assertEqual(c.kinds(), ["ready", "speech", "turn", "heard"])
+        # 1.6 s of speech, the 0.4 s before it and the 0.2 s of silence that ended it
+        self.assertAlmostEqual(heard["seconds"], 2.2, delta=0.06)
+        self.assertEqual((heard["text"], heard["lang"]), (f"{heard['seconds']:.1f} s fr", "fr"))
+        self.assertEqual(c.got[-2]["why"], "smart")
+        for piece in ("Bonjour ! Il est", " 14 h 30.", "\n```\nco", "de\n```\n", "**Voilà** 🙂"):
+            c.tell("say", id=1, text=piece)
+        c.tell("said", id=1)
+        done = c.until("spoken")
+        said = [m["text"] for m in c.got if isinstance(m, dict) and m["type"] == "saying"]
+        self.assertEqual(said, ["Bonjour !", "Il est 14 h 30.", "```\ncode\n```\n**Voilà** 🙂"])     # what the page shows
+        # what the voice says, 80 ms a word by the stand-in: « Bonjour ! », « Il est quatorze heures trente. », « Voilà. », and
+        # a reader's pause between two
+        ks = [k for i, k, b in (m for m in c.got if isinstance(m, tuple))]
+        self.assertEqual((sorted(ks), set(ks)), (ks, {0, 1, 2}))
+        self.assertAlmostEqual(c.sounds(1), 8 * 0.08 + 3 * AROUND + 2 * 0.3, places=2)
+        self.assertAlmostEqual(done["s"], c.sounds(1), places=2)
+
+    def test_two_turns_in_the_same_conversation(self):
+        c = self.client()
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.5))
+        first = c.until("heard")
+        c.hear(sound(0.5), sound(3.0, SPEECH), sound(0.5))
+        second = c.until("heard")
+        self.assertAlmostEqual(second["seconds"] - first["seconds"], 2.0, delta=0.1)                  # its own sound, no more
+
+    def test_a_sentence_left_in_the_air(self):
+        self.voice.change({"patience": 1.0})
+        c = self.client()
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(1.5))
+        c.until("heard")
+        self.assertEqual(next(m["why"] for m in c.got if isinstance(m, dict) and m["type"] == "turn"), "patience")
+        c.got.clear()
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.3, LEFT_IN_THE_AIR), sound(0.6), sound(1.0, SPEECH), sound(0.5))
+        heard = c.until("heard")                                                                      # it went on: one turn
+        self.assertEqual(c.kinds(), ["speech", "speech", "turn", "heard"])
+        self.assertAlmostEqual(heard["seconds"], 0.4 + 1.0 + 0.3 + 0.6 + 1.0 + 0.2, delta=0.1)
+
+    def test_a_noise(self):
+        c = self.client()
+        c.hear(sound(0.5), sound(0.1, SPEECH), sound(0.5))
+        c.until("silence")
+        self.assertNotIn("turn", c.kinds())
+
+    def test_push_to_talk(self):
+        c = self.client(hold=True)
+        self.assertTrue(c.ready["hold"])
+        c.hear(sound(0.3), sound(1.0, SPEECH), sound(3.0), sound(1.0, SPEECH))
+        c.tell("commit")
+        heard = c.until("heard")
+        self.assertEqual(c.kinds(), ["ready", "speech", "turn", "heard"])
+        self.assertAlmostEqual(heard["seconds"], 5.3, delta=0.1)
+        c.tell("commit")
+        c.until("silence")
+
+
+class Speaking(Case):
+    def test_an_interruption(self):
+        c = self.client()
+        c.tell("say", id=1, text="Une phrase slowly " + "mot " * 60 + ". Une autre. ")
+        c.until("saying")
+        while not c.sounds(1):
+            c.next()
+        c.tell("playing", on=True)
+        c.hear(sound(0.2, SPEECH), sound(0.4))                                                       # too short to interrupt
+        c.hear(sound(0.6, SPEECH))
+        c.until("speech")
+        c.tell("hush")
+        c.tell("say", id=1, text="encore. ")                                                         # what was still on its way
+        c.tell("say", id=2, text="Nouvelle réponse. ")
+        c.tell("said", id=2)
+        c.until("spoken")
+        self.assertLess(c.sounds(1), 4.0)                                                            # of 5 s: cut
+        self.assertEqual(c.kinds().count("saying"), 2)
+        self.assertAlmostEqual(c.sounds(2), 0.16 + AROUND, places=2)
+        order = [m[0] for m in c.got if isinstance(m, tuple)]
+        self.assertEqual(order, sorted(order))                                                       # nothing of 1 after 2 began
+
+    def test_it_does_not_run_far_ahead(self):
+        with mock.patch.object(voice_session, "AHEAD_S", 1.0):
+            c = self.client()
+            c.tell("say", id=1, text="mot " * 40 + ". ")
+            c.tell("said", id=1)
+            time.sleep(1.5)
+            c.ws.ping()
+            while c.sounds(1) < 1.0:
+                c.next()
+            c.ws.sock.settimeout(0.5)
+            self.assertIsNone(c.ws.receive())                                                        # it waits to be heard
+            self.assertLess(c.sounds(1), 1.2)
+
+    def test_heard_it_goes_on(self):
+        with mock.patch.object(voice_session, "AHEAD_S", 1.0):
+            c = self.client()
+            c.tell("say", id=1, text="mot " * 40 + ". ")
+            c.tell("said", id=1)
+            for s in (1.0, 2.0, 3.0):
+                while c.sounds(1) < s:
+                    c.next()
+                c.tell("played", id=1, s=s)
+            self.assertAlmostEqual(c.until("spoken")["s"], 40 * 0.08 + AROUND, places=2)
+
+    def test_an_answer_with_nothing_to_say(self):
+        c = self.client()
+        c.tell("say", id=1, text="```python\nprint(1)\n```\n🙂\n")
+        c.tell("said", id=1)
+        self.assertEqual(c.until("spoken")["s"], 0.0)
+        self.assertNotIn("saying", c.kinds())
+
+
+class Trouble(Case):
+    def test_wrong_messages(self):
+        c = self.client()
+        for text in ("not json", "[]", '{"type": "other"}', '{"type": "say"}', '{"type": "say", "id": 0, "text": "x"}',
+                     '{"type": "say", "id": true, "text": "x"}', '{"type": "say", "id": 1, "text": 3}', '{"type": "played", "id": 1}'):
+            c.ws.send_text(text)
+            self.assertEqual(c.until("error")["what"], "message", text)
+        c.tell("say", id=5, text="Bien. ")
+        c.tell("said", id=5)
+        c.until("spoken")
+        c.tell("say", id=4, text="Trop tard. ")
+        self.assertEqual(c.until("error")["what"], "message")
+
+    def test_the_detectors_stop(self):
+        c = self.client()
+        self.voice.detectors.proc.kill()
+        c.until("silence")
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.5))
+        self.assertTrue(c.until("heard")["text"])
+
+    def test_the_voice_stops(self):
+        c = self.client()
+        for m in self.voice.mouths.values():
+            m.proc.kill()
+            m.proc.wait()
+        c.tell("say", id=1, text="Une. Deux. ")
+        c.tell("said", id=1)
+        c.until("spoken")                                                                            # started again
+        self.voice.here.discard("voice:fr")
+        for m in self.voice.mouths.values():
+            m.proc.kill()
+            m.proc.wait()
+        c.tell("say", id=2, text="Trois. Quatre. ")
+        e = c.until("error")
+        self.assertEqual((e["what"], e["code"]), ("voice", "missing"))
+        c.hear(sound(0.5), sound(1.0, SPEECH), sound(0.5))
+        c.until("heard")                                                                             # it still listens
+        self.assertEqual(c.kinds().count("error"), 1)                                                # said once, not a sentence
+
+    def test_a_missing_ear(self):
+        self.voice.here -= {"ear:canary-1b-v2", "ear:parakeet-v3"}
+        c = Client(self, self.port)
+        e = c.until("error")
+        self.assertEqual((e["what"], e["code"], e["place"]["engine"]), ("start", "missing", "canary-1b-v2"))
+        self.assertEqual(c.next()["type"], "closed")
+        self.assertEqual(self.voice.sessions, set())
+
+    def test_the_client_leaves(self):
+        c = self.client()
+        c.tell("say", id=1, text="slowly " * 50 + ". ")
+        c.until("saying")
+        c.close()
+        end = time.monotonic() + 5
+        while self.voice.sessions and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(self.voice.sessions, set())
+        self.assertEqual(self.voice.detectors.mics, {})
+
+    def test_turned_off_meanwhile(self):
+        c = self.client()
+        self.voice.change({"on": False})
+        self.assertEqual(c.until("bye")["why"], "off")
+        self.assertEqual(c.next(), {"type": "closed", "code": 1001})
+        c = Client(self, self.port)
+        self.assertEqual(c.until("error")["code"], "off")
+
+
+class Who(Case):
+    def get(self, path="/api/voice/ws", **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", path, headers=headers)
+        r = c.getresponse()
+        out = r.status, json.loads(r.read() or b"null")
+        c.close()
+        return out
+
+    HELLO = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+             "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+
+    def test_only_the_server_s_own_page(self):
+        self.assertEqual(self.get()[0], 426)
+        self.assertEqual(self.get(**self.HELLO, Origin="https://elsewhere.example")[0], 403)
+        self.assertEqual(self.get(**self.HELLO, Origin="null")[0], 403)
+        self.svc.trusted_origins = ["https://elsewhere.example"]
+        with mock.patch.object(websocket, "upgrade", side_effect=ConnectionError):                   # it would be let in
+            with self.assertRaises((http.client.HTTPException, ConnectionError)):
+                self.get(**self.HELLO, Origin="https://elsewhere.example")
+
+    def test_the_first_message(self):
+        c = Client(self, self.port, start=False)
+        c.tell("say", id=1, text="x")
+        self.assertEqual(c.next(), {"type": "closed", "code": 1008})
+
+    def test_not_too_many(self):
+        cs = [self.client() for _ in range(4)]
+        extra = Client(self, self.port)
+        self.assertEqual(extra.until("error")["code"], "busy")
+        cs[0].close()
+        end = time.monotonic() + 5
+        while len(self.voice.sessions) > 3 and time.monotonic() < end:
+            time.sleep(0.02)
+        self.client()
+
+    def test_no_voice(self):
+        self.router.voice = None
+        self.assertEqual(self.get(**self.HELLO)[0], 404)
+        self.assertEqual(self.get("/api/voice"), (200, {"configured": False}))
+
+
+class WithAKey(Case):
+    key = "clé-secrète"
+
+    def test_the_key_comes_first(self):
+        c = Client(self, self.port, key=self.key)
+        c.until("ready")
+        for kw in ({}, {"key": "wrong"}, {"key": None}):
+            c = Client(self, self.port, **kw)
+            self.assertEqual(c.next(), {"type": "closed", "code": 1008}, kw)
+
+
+class Routes(Case):
+    def call(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json", **headers})
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        return r.status, raw if r.getheader("Content-Type") == "audio/wav" else json.loads(raw)
+
+    def test_the_settings(self):
+        code, s = self.call("GET", "/api/voice")
+        self.assertEqual((code, s["configured"], s["settings"]["language"]), (200, True, "fr"))
+        code, s = self.call("POST", "/api/voice", {"voice": {"fr": "pocket:lola"}})
+        self.assertEqual((code, s["settings"]["voice"]["fr"]), (200, "pocket:lola"))
+        code, e = self.call("POST", "/api/voice", {"voice": {"fr": "pocket:nobody"}})
+        self.assertEqual(code, 400)
+        self.assertIn("nobody", e["error"]["message"])
+        self.assertEqual(self.call("POST", "/api/voice", {"on": False}, Origin="https://elsewhere.example")[0], 403)
+        self.assertTrue(self.voice.on)
+        m = self.call("GET", "/metrics")[1]
+        self.assertEqual(m["voice"], {"on": True, "rev": self.voice.rev, "sessions": 0})
+
+    def test_a_sample(self):
+        code, wav = self.call("POST", "/api/voice/sample", {"voice": "pocket:alba", "lang": "fr"})
+        self.assertEqual((code, wav[:4], wav[8:16]), (200, b"RIFF", b"WAVEfmt "))
+        self.assertEqual(self.call("POST", "/api/voice/sample", {"voice": "pocket:nobody", "lang": "fr"})[0], 400)
+
+    def test_the_files(self):
+        with mock.patch.object(self.voice.installer, "start", return_value={"state": "starting"}) as start:
+            self.assertEqual(self.call("POST", "/api/voice/install", {"items": ["voice:en"], "accept": True})[0], 202)
+        self.assertEqual(start.call_args[0], (["voice:en"], True))
+        self.voice.here.discard("voice:en")
+        self.assertEqual(self.call("POST", "/api/voice/install", {"items": ["voice:en"]})[0], 400)    # the licenses first
+        self.assertEqual(self.call("POST", "/api/voice/install", {"items": ["http://x/y"], "accept": True})[0], 400)
+        self.assertEqual(self.call("POST", "/api/voice/install/cancel", {})[0], 200)
+        self.assertEqual(self.call("POST", "/api/voice/remove", {"item": "../x"})[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

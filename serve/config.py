@@ -725,6 +725,30 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the image server's port, on 127.0.0.1 only (default 8099)")
     ap.add_argument("--images-cap-gib", type=int, default=40, metavar="GIB",
                     help="Windows: the hard cap of the image server's working set, from its start (default 40)")
+    # (Lapilli, v0.14) the voice (serve/voice.py): About > Voice sets the same; what is given here wins and the page says so
+    ap.add_argument("--voice", choices=("on", "off"), default=None,
+                    help="talk to the model and hear it answer, all on this machine (default: the page's switch, off at first)")
+    ap.add_argument("--voice-dir", default="", metavar="DIR",
+                    help="where the page's Voice card downloads its files (default: models/voice; none: no voice)")
+    ap.add_argument("--voice-language", default=None, metavar="LANG",
+                    help="the language listened to and spoken: fr, en, or auto (an ear that is told the language hears it better)")
+    ap.add_argument("--voice-name", default=None, metavar="NAME",
+                    help="the voice, like estelle or pocket-24l:estelle (for --voice-language, else for every language)")
+    ap.add_argument("--voice-ear", default=None, metavar="NAME",
+                    help="what listens: auto, canary-1b-v2, parakeet-v3 (both on the processor) or whisper (on a card)")
+    ap.add_argument("--voice-ear-place", default=None, metavar="auto|cpu|N",
+                    help="where it listens: auto (a card the chat model does not use, else the processor), cpu, or a card's number")
+    ap.add_argument("--voice-hands-free", action=argparse.BooleanOptionalAction, default=None,
+                    help="hear the end of a sentence (the default), or hold a button down while speaking")
+    ap.add_argument("--voice-patience", type=float, default=None, metavar="SECONDS",
+                    help="the silence that ends a sentence left in the air, 0.5 to 5 (default 2)")
+    ap.add_argument("--voice-thinking", action=argparse.BooleanOptionalAction, default=None,
+                    help="let the model think before a spoken answer (default: no, the answer starts sooner)")
+    ap.add_argument("--voice-style", default=None, metavar="TEXT",
+                    help="what the model is told for a spoken answer (default: the page's own sentence; \"\": nothing)")
+    ap.add_argument("--voice-whisper", default="", metavar="EXE",
+                    help="whisper-server (whisper.cpp), the ear on a card (default: bin/whisper-server next to basalt when it is "
+                         "there; off: none)")
     ap.add_argument("--models-dir", default="", metavar="DIR",
                     help="(Lapilli) the folder of the packs About > Models downloads: a pack of its catalog found there is "
                          "served with its measured settings (default: models next to the server)")

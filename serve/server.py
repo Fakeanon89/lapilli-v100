@@ -655,6 +655,49 @@ def model_cache_plan(a, services: list[Service]) -> tuple[int, int]:
     return a.model_cache_mib, floor
 
 
+def voice_of(a, router):
+    """(Lapilli, v0.14) The voice beside the chat (serve/voice.py), with the settings the command line or --config gives; None
+    without one (--voice-dir none). A setting it cannot take stops the start, as any other option's."""
+    if a.voice_dir == "none":
+        return None
+    from serve.engine.modelfile import cache_root
+    from serve.voice import Voice, VoiceConfig, VoiceError, check
+    from serve.voice_catalog import LANGUAGES, voice_item
+    fixed = {}
+    try:
+        for key, value in (("on", None if a.voice is None else a.voice == "on"), ("language", a.voice_language),
+                           ("ear", a.voice_ear), ("hands_free", a.voice_hands_free), ("patience", a.voice_patience),
+                           ("thinking", a.voice_thinking), ("style", a.voice_style)):
+            if value is not None:
+                fixed[key] = check(key, value)
+        if a.voice_ear_place is not None:
+            where = a.voice_ear_place
+            fixed["ear_place"] = check("ear_place", f"card:{where}" if where.isdecimal() else where)
+        if a.voice_name is not None:
+            name = a.voice_name if ":" in a.voice_name else f"pocket:{a.voice_name}"
+            speaks = []
+            for lang in [a.voice_language] if a.voice_language in LANGUAGES else LANGUAGES:
+                try:
+                    voice_item(name, lang)
+                    speaks.append(lang)
+                except ValueError as e:
+                    why = e
+            if not speaks:
+                raise VoiceError(str(why))
+            fixed["voice"] = check("voice", {lang: name for lang in speaks})
+    except VoiceError as e:
+        key, _, why = str(e).partition(":")
+        flag = {"voice": "name", "ear_place": "ear-place"}.get(key, key)
+        raise SystemExit(f"[server] error: --voice-{flag}:{why}") from None
+    whisper = a.voice_whisper
+    if whisper == "off":
+        whisper = ""
+    elif not whisper:                                # the whisper-server shipped next to basalt, as sd-server
+        whisper = next((str(c) for c in (ROOT / "bin" / "whisper-server.exe", ROOT / "bin" / "whisper-server") if c.is_file()), "")
+    return Voice(VoiceConfig(folder=a.voice_dir or str(ROOT / "models" / "voice"), whisper=whisper, fixed=fixed), router,
+                 cache_root() / "lapilli-page" / "voice.json")
+
+
 def main() -> int:
     ap = build_parser()
     engine_bin = ap.parse_known_args(sys.argv[1:])[0].engine_bin
@@ -768,9 +811,19 @@ def main() -> int:
                                             ffmpeg=getattr(a, "images_ffmpeg", "") or None), router)
         print(tagged("images", f"{a.images_server} on card {a.images_card}, models {a.images_models}"), flush=True)
 
+    router.voice = voice_of(a, router)               # (Lapilli, v0.14) the voice beside the chat (serve/voice.py)
+
     def give_cards(s: Service) -> None:
-        if router.images is not None:
-            s.release_gpu = router.images.release_gpu
+        """What leaves the cards before this model loads: the image server, the voice's ear if it sits on one of them."""
+        images, voice = router.images, router.voice
+
+        def release() -> None:
+            if images is not None:
+                images.release_gpu()
+            if voice is not None:
+                voice.leave(getattr(s, "gpu_indices", None))
+        if images is not None or voice is not None:
+            s.release_gpu = release
     # (Lapilli) About > Page settings, "Keep conversations and images on the server": off until a page turns it on, for every
     # page of this server (serve/page_conversations.py, serve/page_gallery.py); kept in the server's folder, beside the page's
     # engine settings; the images the page makes go into the gallery as their jobs finish
@@ -1023,7 +1076,8 @@ def main() -> int:
         if not rc:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
-        closers = [router.stop, httpd.shutdown, router.images.close if router.images else None, folder.installer.cancel]
+        closers = [router.stop, httpd.shutdown, router.images.close if router.images else None,
+                   router.voice.close if router.voice else None, folder.installer.cancel]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
         for close in filter(None, closers):
