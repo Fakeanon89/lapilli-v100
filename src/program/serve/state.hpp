@@ -125,15 +125,17 @@ public:
     /// that decided and the host RAM available at that instant.
     bool capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict = nullptr);
     /// capture_admit, and when RAM is short (not when it cannot be told) the cached conversations are shed, each pass
-    /// rechecking physical RAM and handing the evicted parks of a spilling cache to the disk tier, until it fits.
-    bool capture_admit_shedding(uint64_t need, uint64_t floor);
+    /// rechecking physical RAM and handing the evicted parks of a spilling cache to the disk tier, until it fits; none is
+    /// when all of them together would not make the room. `verdict` as capture_admit's, the last one's.
+    bool capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict = nullptr);
     /// The refusal of a capture of `tokens` tokens (a snapshot of `snapshot_bytes`): counted, and said in the log once
     /// per episode, at warn level, while admission stays closed. `what` names the step ("parking", "disk write").
     void refuse_parking(const basalt::core::Admission& why, const char* what, size_t tokens, uint64_t snapshot_bytes);
     /// A capture was admitted: an episode of refusals ends, with one summary line.
     void parking_admitted();
-    /// capture_admit, then refuse_parking or parking_admitted by its verdict.
-    bool admit_parking(uint64_t need, uint64_t floor, const char* what, size_t tokens, uint64_t snapshot_bytes);
+    /// capture_admit, then refuse_parking or parking_admitted by its verdict. With `shed`, a short RAM sheds parked
+    /// conversations first (capture_admit_shedding): refused only when that does not make the room.
+    bool admit_parking(uint64_t need, uint64_t floor, const char* what, size_t tokens, uint64_t snapshot_bytes, bool shed = false);
     virtual bool park_current(size_t held, int64_t kept) = 0;
     virtual bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) = 0;
     /// Waits for the checkpoint save still on its way to the host, if any; a save that failed drops its checkpoint.  Every

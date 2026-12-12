@@ -598,12 +598,15 @@ int run_conversation_cache_test() {
         check(cache.put(padded({7, 8, 9})), "RAM-shed: park C");
         cache.put_slot(padded({10, 11}), 4);            // an idle slot's park
         const size_t slot_pinned = cache.slot_size();
+        const size_t reclaimable = cache.evictable_bytes();
+        check(cache.slot_bytes() > 0 && reclaimable == cache.bytes() - cache.slot_bytes(), "RAM-shed: reclaimable bytes exclude idle slots");
         size_t calls = 0;
         const size_t shed = cache.evict_until_fits([&] { ++calls; return calls >= 3; });
         check(shed == 2, "RAM-shed: two oldest parks shed before the caller passes");
         check(cache.evictions() == 2, "RAM-shed: the sheds count as evictions");
         check(cache.slot_size() == slot_pinned, "RAM-shed: an idle slot's park stays while a budgeted one can go");
         check(cache.size() == 2, "RAM-shed: newest park and the slot survive");
+        check(cache.evictable_bytes() < reclaimable, "RAM-shed: evicted parks no longer contribute to reclaimable bytes");
     }
     {
         // A tier that holds only idle slots' parks (every park of a shared KV pool is one): the caller's RAM check
