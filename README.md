@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/lapilli-banner-dark.png">
-    <img src="docs/img/lapilli-banner-light.png" alt="Lapilli: Basalt on NVIDIA V100 GPUs. Qwen4-35B-A3B, Qwen3.8-Flash-Next, DeepSeek-V4.1-Flash, Qwen3.6-35B-A3B, Qwen3.8-27B, Hy4-flash, Inkling 2 Mini, Gemma 4 26B A4B, DaisyRose-27B, Tinfield-1, images and video" width="100%">
+    <img src="docs/img/lapilli-banner-light.png" alt="Lapilli: Basalt on NVIDIA V100 GPUs. Qwen4-35B-A3B, Qwen3.8-Flash-Next, DeepSeek-V4.1-Flash, Qwen3.6-35B-A3B, Qwen3.8-27B, Hy4-flash, Inkling 2 Mini, Gemma 4 26B A4B, DaisyRose-27B, Tinfield-1, images and video, voice" width="100%">
   </picture>
 </p>
 
@@ -16,7 +16,7 @@
 <p align="center">
   <b>Your V100 isn't done yet.</b><br>
   A port of <a href="https://github.com/jesdga95/basalt">Basalt</a> to Volta (compute capability 7.0), with a chat page,
-  images and video, and a live monitor.
+  a voice, images and video, and a live monitor.
 </p>
 
 <p align="center">
@@ -1037,16 +1037,16 @@ to do the same. Every V100 owner benefits from your work.
 
 ## Quick start (Windows)
 
-1. Download `lapilli-v100-v0.12.0-v100.1-windows-x64.zip` from the
+1. Download `lapilli-v100-v0.14.0-v100.1-windows-x64.zip` from the
 [releases](https://github.com/chris83-dev/lapilli-v100/releases) and unzip it. It holds `bin\` (`basalt`, `basalt-bench`,
-`basalt-probe`, `basalt-vision`, and `sd-server`, `sd-cli` for the Images tab), the server, the page, `data\`, `docs\`,
-`requirements.txt` and the licences, built for the seven model families; like Basalt's archives, no CUDA libraries and no
-Python environment. 2. Install an NVIDIA driver that supports CUDA 12.6 (tested: 561.17), the CUDA 12 runtime libraries on
+`basalt-probe`, `basalt-vision`, `sd-server` and `sd-cli` for the Images tab, `speech` for the voice), the server, the page,
+`data\`, `docs\`, `requirements.txt` and the licences, built for the seven model families; like Basalt's archives, no CUDA
+libraries and no Python environment. 2. Install an NVIDIA driver that supports CUDA 12.6 (tested: 561.17), the CUDA 12 runtime libraries on
 the `PATH` (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`: the CUDA Toolkit 12.6 to 12.9 installs them) and the
 Microsoft Visual C++ 2015-2022 Redistributable (x64). 3. Create the Python environment at the archive's top directory: `py
 -3 -m venv .venv` then `.venv\Scripts\pip install -r requirements.txt`. 4. Download a pack and start the server with its
 command (see [Recommended models](#recommended-models)), then open `http://127.0.0.1:8080/`. The Images tab is there from
-the start: install a model from it.
+the start: install a model from it. The voice is in About: turn it on there.
 
 ## Requirements
 

@@ -335,8 +335,13 @@ const Voix = (() => {
     if (m.arretee) { taire(); return; }              // stopped by hand: the voice too
     dire("said", {id: s.rep.id});
   }
-  /** The request of a spoken answer: without thinking unless the settings say so (it starts sooner). */
-  function corps(x) { if (s && !choix.thinking) x.reasoning_effort = "none"; }
+  /** The request of a spoken answer: without thinking unless the settings say so (it starts sooner), and before the requests that wait
+   *  (a lower priority goes first, 0 is everyone's): someone is listening to a silence. */
+  function corps(x) {
+    if (!s) return;
+    if (!choix.thinking) x.reasoning_effort = "none";
+    x.priority = -1;
+  }
 
   function taire() {
     if (!s || !s.rep) return;

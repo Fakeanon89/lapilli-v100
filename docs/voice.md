@@ -106,6 +106,9 @@ finished, it answers at once. A whole sentence said as if more was coming: it wa
 If you go on after it has started to answer, it stops, and what you add joins the same message. Interrupt it later, and the model is told how
 far you heard: « that one », said in the middle of a list, is the one you had just heard.
 
+On a server that others use too, what you say goes before the requests that wait (its `priority` is -1: [concurrent
+requests](running.md#concurrent-requests)), after the answer being written when the engine has one slot.
+
 ## When you interrupt it
 
 Speak over the voice, and it stops; a touch of the orb does the same. With a loudspeaker, the microphone hears the voice too. Browsers take
