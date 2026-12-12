@@ -391,7 +391,7 @@ div.outil__cle { margin: 0 0 6px; }
 .vx-fichier__nom .doux { white-space: nowrap; }
 .vx-fichier__actions { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .vx-fichier__sur { font-size: 13.5px; color: var(--encre-2); white-space: nowrap; }
-.meta-texte .ic--dit { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2.5px; }
+.meta-texte .ic--dit { width: 13px; height: 13px; margin-right: 4px; align-self: center; }
 /* the context gauge and the conversation compaction, after llama.cpp's own (ui/apps/chat) */
 .jauge-puce { gap: 6px; padding: 0 10px; }
 .jauge-anneau { width: 16px; height: 16px; flex: none; transform: rotate(-90deg); }
