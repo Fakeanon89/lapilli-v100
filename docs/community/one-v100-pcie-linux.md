@@ -82,7 +82,7 @@ The first set is the suite's 983 questions; the hard set adds 1,550 cases. Strat
 two engines tie.
 
 This agrees with the port's own check on its development machine, with Basalt's quality gate and the `UD-Q4_K_XL` pack:
-the same perplexity and KLD as Basalt's published figures (see [What was measured](../../README.md#what-was-measured)).
+the same perplexity and KLD as Basalt's published figures (see [What was measured](../../README.md#measured-details)).
 
 ## Building it on Linux
 
