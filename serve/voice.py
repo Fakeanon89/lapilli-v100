@@ -56,19 +56,32 @@ DEFAULTS = {
 # no message, and no reason to stop the voice
 _HUM, _GAP = r"(?:h+u*m+|m+h*m*|h*e+u+h*|h*u+h+|u+m+|[aeo]+h+|[aeo]?(?:h+[aeéo]+){2,}h*|h+[aeéo]+(?:[\s,!-]+h+[aeéo]+)+)", r"[\s.,;:!?…-]"
 HUMS = re.compile(rf"{_HUM}(?:{_GAP}+{_HUM})*{_GAP}*", re.IGNORECASE)
-# An ear writes words for a noise that the detectors took for a voice: « Voilà. » for a sneeze. Heard again a quarter of a second
-# later in its sound, a word is the same word, an invention is another. Measured on 2,000 everyday noises (ESC-50), with the detectors'
-# own part (Timing.sure): those that end in a message go from 55 to 18; the 80 short sentences of people all stay, and 280 of 285 one-word
-# answers. It costs a few words one more hearing, 0.07 s.
-FEW_WORDS, FEW_LETTERS = 4, 40               # what is heard twice: more words than this were never a noise alone
-ALIKE = 0.7                                  # the part of the letters the two have in common, at least
+# An ear writes words for a noise that the detectors took for a voice: « Voilà. » for a sneeze. Heard again a quarter of a second later in
+# its sound, a word is the same word, an invention is another. And a short sentence that an ear hesitates on (« Quel oreille ? », then
+# « Quelle heure est-il ? ») is heard a third time: the two hearings that are closest give its words, and only what is never heard twice
+# alike is a noise. Measured on 2,000 everyday noises (ESC-50, with the detectors' own part, Timing.sure) and on 944 words and short
+# sentences: the noises that end in a message go from 50 to 27, one sentence is lost, and 816 are written right, 805 heard once. A few
+# words cost one more hearing, 0.1 s, and one in twelve costs two.
+FEW_WORDS, FEW_LETTERS = 4, 40               # what is heard again: more words than this were never a noise alone
+SAME, INVENTED = 0.8, 0.5                    # the part of their letters in common: two hearings of the same words; under it, of none
 SHIFT = bytes(2 * RATE_IN // 4)              # a quarter of a second of silence
 
 
-def alike(a: str, b: str) -> bool:
-    """Whether two texts are the same words, give or take a letter or an ending."""
+def alike(a: str, b: str) -> float:
+    """The part of their letters two texts have in common, their capitals and their marks apart."""
     a, b = (" ".join("".join(c if c.isalnum() else " " for c in t.casefold()).split()) for t in (a, b))
-    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= ALIKE
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def closest(heard: list[str]) -> tuple[float, str]:
+    """Of three hearings, the words of the two that are closest, and how close they are; the first hearing's when it is one of them."""
+    share, _, text = max(((alike(heard[i], heard[j]), i == 0, heard[i]) for i, j in ((0, 1), (0, 2), (1, 2))), key=lambda x: x[:2])
+    return share, text
+
+
+def worded(text: str) -> bool:
+    """Whether someone said something: not « ... », nor « Hum. »."""
+    return any(c.isalnum() for c in text) and not HUMS.fullmatch(text)
 
 
 class VoiceError(ValueError):
@@ -493,9 +506,12 @@ class Voice:
         t0 = time.perf_counter()
         self.used = time.monotonic()
         text = self._written(pcm, lang)
-        if not any(c.isalnum() for c in text) or live and HUMS.fullmatch(text):     # « ... », « Hum. »
-            text = ""
-        elif live and len(text.split()) <= FEW_WORDS and len(text) <= FEW_LETTERS and not alike(text, self._written(SHIFT + pcm, lang)):
+        if live and worded(text) and len(text.split()) <= FEW_WORDS and len(text) <= FEW_LETTERS:
+            again = self._written(SHIFT + pcm, lang)
+            if alike(text, again) < SAME:
+                share, text = closest([text, again, self._written(2 * SHIFT + pcm, lang)])
+                text = text if share >= INVENTED else ""
+        if not (worded(text) if live else any(c.isalnum() for c in text)):
             text = ""
         out = {"text": text, "lang": lang if lang != "auto" else guess_language(text)}
         if live:

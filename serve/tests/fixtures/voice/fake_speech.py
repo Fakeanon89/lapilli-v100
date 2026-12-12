@@ -2,7 +2,8 @@
 (recorded 2026-12-12). A model in a folder named "ears" is an ear, any other speaks.
 
 An ear writes how long the sound was and the language it was told, « 2.0 s fr. »; nothing for a silence. The loudest sample chooses
-another text: 3000 a hum; 11000 a noise, other words each time it is heard; a sound that ends on 7000s is a sentence cut in its middle.
+another text: 3000 a hum; 11000 a noise, other words each time it is heard; 12000 a sentence that the first hearing gets wrong; a sound
+that ends on 7000s is a sentence cut in its middle.
 A voice says a word a chunk of 80 ms between its silences: the first at 3000, the second at 3010, and so on."""
 import array
 import base64
@@ -81,7 +82,9 @@ def write(m):
     elif loud == 3000:
         text = "Hum, hum."
     elif loud == 11000:
-        text = ("Voilà.", "Et si !")[len(x) // 4000 % 2]
+        text = ("Voilà.", "Et si !", "Un dieu !")[len(x) // 4000 % 3]
+    elif loud == 12000:
+        text = ("Quel oreille ?", "Quelle heure est-il ?", "Quelle heure est-il ?")[len(x) // 4000 % 3]
     out({"type": "end", "id": m["id"], "text": text, "stop": "complete", **({} if m["language"] == "auto" else {"languages": [m["language"]]})})
 
 

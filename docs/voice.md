@@ -86,8 +86,8 @@ finished, it answers at once. A whole sentence said as if more was coming: it wa
 If you go on after it has started to answer, it stops, and what you add joins the same message. Interrupt it later, and the model is told how
 far you heard: « that one », said in the middle of a list, is the one you had just heard.
 
-Noises are no messages: of 2,000 everyday noises (ESC-50: coughs, sneezes, doors, dogs, keyboards), 18 ended in words. Neither are « mm-hmm »
-nor a laugh: the voice goes on.
+Noises are no messages: of 2,000 everyday noises (ESC-50: coughs, sneezes, doors, dogs, keyboards), 27 ended in words, without the noise
+reduction of a browser, which comes before. Neither are « mm-hmm » nor a laugh: the voice goes on.
 
 ## With OpenAI's API
 

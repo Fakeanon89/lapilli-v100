@@ -82,7 +82,7 @@ const Voix = (() => {
     const non = empechement();
     if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
     const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
-                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: [], veille: null};
+                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null};
     $("saisie-form").hidden = true;
     $("voix").hidden = false;
     $("voix-micro").setAttribute("aria-pressed", "false");
@@ -90,26 +90,26 @@ const Voix = (() => {
     repos();
     Orbe.tourner();
     try {
-      // the two audio contexts first, while this is still the user's click (a browser starts sound on a gesture only)
-      const haut = new AudioContext({sampleRate: RATE, latencyHint: "interactive"}), bas = new AudioContext({latencyHint: "interactive"});
-      moi.ctx = [haut, bas];
-      haut.resume(); bas.resume();
-      const modules = Promise.all([haut, bas].map((x) => x.audioWorklet.addModule("web/lapilli-voix-son.js")));
-      modules.catch(() => {});
+      // the audio context first, while this is still the user's click (a browser starts sound on a gesture only); ONE for the microphone
+      // and the voice, at the machine's rate: the browser then takes the one out of the other (lapilli-voix-son.js)
+      const ctx = moi.ctx = new AudioContext({latencyHint: "interactive"});
+      ctx.resume();
+      const module = ctx.audioWorklet.addModule("web/lapilli-voix-son.js");
+      module.catch(() => {});
       const r = await fetch("api/voice", {headers: entetes()});
       if (!r.ok) throw await refus(r);
       choix = {...choix, ...((await r.json()).settings || {})};
       moi.tient = choix.hands_free === false;
       moi.flux = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
-      await modules;
+      await module;
       if (s !== moi) { lacher(moi); return; }       // closed meanwhile
-      moi.voix = new AudioWorkletNode(haut, "lapilli-voix", {numberOfInputs: 0, outputChannelCount: [1]});
+      moi.voix = new AudioWorkletNode(ctx, "lapilli-voix", {numberOfInputs: 0, outputChannelCount: [1]});
       moi.voix.port.onmessage = ({data}) => { if (s === moi) joue(data); };
-      moi.voix.connect(haut.destination);
-      moi.micro = new AudioWorkletNode(bas, "lapilli-micro", {outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit"});
+      moi.voix.connect(ctx.destination);
+      moi.micro = new AudioWorkletNode(ctx, "lapilli-micro", {outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit"});
       moi.micro.port.onmessage = ({data}) => { if (s === moi) entendu(data); };
-      bas.createMediaStreamSource(moi.flux).connect(moi.micro);
-      moi.micro.connect(bas.destination);           // it plays nothing: connected, so that every browser runs it
+      ctx.createMediaStreamSource(moi.flux).connect(moi.micro);
+      moi.micro.connect(ctx.destination);           // it plays nothing: connected, so that every browser runs it
       for (const p of moi.flux.getAudioTracks()) p.onended = () => { if (s === moi) fermer(tr("The microphone was unplugged.", "Le micro a été débranché.")); };
       brancher(moi);
       veiller();
@@ -118,9 +118,11 @@ const Voix = (() => {
     }
   }
 
-  /** A phone's screen stays on while one talks, and again when one comes back to the page: leaving it gives that up. */
+  /** A phone's screen stays on while one talks, and again when one comes back to the page: leaving it gives that up; its sound too,
+   *  which a call or another app may have stopped. */
   function veiller() {
     const moi = s;
+    if (moi && moi.ctx && moi.ctx.state !== "running" && document.visibilityState === "visible") moi.ctx.resume().catch(() => {});
     if (moi && navigator.wakeLock && document.visibilityState === "visible") navigator.wakeLock.request("screen").then((v) => { if (s === moi) moi.veille = v; else v.release(); }).catch(() => {});
   }
 
@@ -149,7 +151,7 @@ const Voix = (() => {
   function lacher(x) {
     if (x.flux) for (const p of x.flux.getTracks()) { p.onended = null; p.stop(); }
     if (x.ws) { x.ws.onclose = null; try { x.ws.close(); } catch (e) { /* closed already */ } }
-    for (const c of x.ctx) c.close().catch(() => {});
+    if (x.ctx) x.ctx.close().catch(() => {});
     if (x.veille) x.veille.release().catch(() => {});
   }
 

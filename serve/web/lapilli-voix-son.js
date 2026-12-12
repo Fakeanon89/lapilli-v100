@@ -1,10 +1,22 @@
 // Lapilli (v0.14): the voice's sound, on the browser's audio thread (lapilli-voix.js loads this with audioWorklet.addModule).
 //   "lapilli-micro"  the microphone, at whatever rate the browser gives it, made 16 kHz, 16-bit, mono, 32 ms at a time
-//   "lapilli-voix"   the answer's sound, 16-bit mono at 24 kHz, as it comes: held the moment someone speaks, taken up where it was, or
-//                    dropped; it says how much of which answer was heard
+//   "lapilli-voix"   the answer's sound, 16-bit mono at 24 kHz, as it comes, at whatever rate the loudspeaker takes: held the moment
+//                    someone speaks, taken up where it was, or dropped; it says how much of which answer was heard
+// Both run in ONE audio context, at the machine's own rate: Firefox takes out of the microphone only the sound of the context it is in
+// (measured: with two, the voice heard itself, and answered itself for ever).
 "use strict";
 
-const VERS = 16000, TRAME = 512;
+const VERS = 16000, TRAME = 512, VOIX = 24000;
+
+/** A low-pass at fc (of the input's rate), read between its points: a windowed sine, `demi` input samples each side, 64 points each. */
+function passeBas(fc, demi) {
+  const n = demi * 64 + 1, table = new Float32Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const t = i / 64, x = 2 * Math.PI * fc * t;
+    table[i] = 2 * fc * (i ? Math.sin(x) / x : 1) * (0.5 + 0.5 * Math.cos(Math.PI * t / demi));
+  }
+  return table;
+}
 
 class Micro extends AudioWorkletProcessor {
   constructor() {
@@ -13,12 +25,7 @@ class Micro extends AudioWorkletProcessor {
     // into the voice): a windowed sine, 16 of its zero crossings each side, kept as a table of 64 points per input sample
     this.pas = sampleRate / VERS;
     this.demi = Math.ceil(16 * Math.max(1, this.pas));
-    const fc = Math.min(0.5, 7200 / sampleRate), n = this.demi * 64 + 1;
-    this.table = new Float32Array(n + 1);
-    for (let i = 0; i < n; i++) {
-      const t = i / 64, x = 2 * Math.PI * fc * t;
-      this.table[i] = 2 * fc * (i ? Math.sin(x) / x : 1) * (0.5 + 0.5 * Math.cos(Math.PI * t / this.demi));
-    }
+    this.table = passeBas(Math.min(0.5, 7200 / sampleRate), this.demi);
     this.avant = new Float32Array(this.demi * 2 + 1024);       // the input not used up yet
     this.n = this.demi;                                        // how much of it is filled: silence before the first sample
     this.t = this.demi;                                        // where the next output sample falls in it
@@ -62,9 +69,15 @@ class Voix extends AudioWorkletProcessor {
     this.file = [];                                            // what is to be played: {id, x, i}
     this.gain = 1; this.but = 1;                               // faded over 30 ms: no click when it is held or dropped
     this.vider = false;
-    this.pas = 24000 / sampleRate;                             // 1: the page asks for a context at 24 kHz
     this.joue = new Map();                                     // answer -> samples heard
     this.depuis = 0; this.somme = 0; this.compte = 0; this.actif = false;
+    // the last samples of the voice, and where the next output sample falls after the middle one; what is above the voice's own band
+    // (its mirror, in a loudspeaker's faster rate) is taken out, and above the loudspeaker's when that one is slower
+    this.pas = VOIX / sampleRate;
+    this.demi = Math.ceil(32 * Math.max(1, this.pas));
+    this.table = this.pas === 1 ? null : passeBas(0.475 / Math.max(1, this.pas), this.demi);
+    this.passe = new Float32Array(this.demi * 2);              // a ring: `tete` is its oldest sample
+    this.tete = 0; this.t = 0; this.reste = 0;                 // reste: what the ring still holds of the voice
     this.port.onmessage = ({data}) => {
       if (data.son) this.file.push({id: data.id, x: new Int16Array(data.son), i: 0});
       else if (data.ordre === "tenir") this.but = 0;
@@ -72,29 +85,47 @@ class Voix extends AudioWorkletProcessor {
       else if (data.ordre === "vider") { this.vider = true; this.but = 0; }
     };
   }
+  /** The next sample of the voice into the ring; 0 once there is none. */
+  avance() {
+    const f = this.file[0];
+    let v = 0;
+    if (f) {
+      v = f.x[f.i++] / 32768;
+      this.joue.set(f.id, (this.joue.get(f.id) || 0) + 1);
+      if (!this.actif) { this.actif = true; this.port.postMessage({debut: f.id}); }
+      if (f.i >= f.x.length) this.file.shift();
+      this.reste = this.passe.length;
+    } else this.reste--;
+    this.passe[this.tete] = v;
+    this.tete = (this.tete + 1) % this.passe.length;
+  }
   process(_, sorties) {
-    const s = sorties[0][0], pente = 1 / (0.03 * sampleRate);
+    const s = sorties[0][0], pente = 1 / (0.03 * sampleRate), p = this.passe, n = p.length;
     for (let k = 0; k < s.length; k++) {
       if (this.gain !== this.but) this.gain = this.but > this.gain ? Math.min(this.but, this.gain + pente) : Math.max(this.but, this.gain - pente);
+      s[k] = 0;
       if (this.gain === 0) {
-        if (this.vider) { this.file = []; this.vider = false; this.but = 1; }
-        s[k] = 0;
+        if (this.vider) { this.file = []; this.vider = false; this.but = 1; p.fill(0); this.reste = 0; }
         continue;                                              // held: it does not move on
       }
-      const t = this.file[0];
-      if (!t) {
+      if (!this.file.length && this.reste <= 0) {
         if (this.vider) { this.vider = false; this.but = 1; }
-        s[k] = 0;
         continue;
       }
-      const i = t.i | 0, f = t.i - i;
-      const v = (t.x[i] * (1 - f) + (i + 1 < t.x.length ? t.x[i + 1] : t.x[i]) * f) / 32768 * this.gain;
-      s[k] = v;
+      this.t += this.pas;
+      while (this.t >= 1) { this.avance(); this.t -= 1; }
+      let v = 0;
+      if (!this.table) v = p[(this.tete + this.demi - 1) % n];
+      else {
+        for (let i = 0, j = this.tete; i < n; i++) {           // the output falls between the samples demi - 1 and demi of the ring
+          const u = Math.abs(i - this.demi + 1 - this.t) * 64, w = u | 0;
+          if (w < this.table.length - 1) v += p[j] * (this.table[w] + (this.table[w + 1] - this.table[w]) * (u - w));
+          if (++j === n) j = 0;
+        }
+      }
+      v *= this.gain;
+      s[k] = v > 1 ? 1 : v < -1 ? -1 : v;
       this.somme += v * v; this.compte++;
-      this.joue.set(t.id, (this.joue.get(t.id) || 0) + this.pas);
-      if (!this.actif) { this.actif = true; this.port.postMessage({debut: t.id}); }
-      t.i += this.pas;
-      if (t.i >= t.x.length) this.file.shift();
     }
     this.depuis += s.length;
     const muet = !this.file.length || this.gain === 0;
@@ -105,7 +136,7 @@ class Voix extends AudioWorkletProcessor {
     return true;
   }
   mesure() {
-    const m = {joue: [...this.joue].map(([id, n]) => [id, n / 24000]), niveau: this.compte ? Math.sqrt(this.somme / this.compte) : 0};
+    const m = {joue: [...this.joue].map(([id, n]) => [id, n / VOIX]), niveau: this.compte ? Math.sqrt(this.somme / this.compte) : 0};
     for (const id of this.joue.keys()) if (this.joue.size > 2) this.joue.delete(id);      // the answers before the last two
     this.depuis = 0; this.somme = 0; this.compte = 0;
     return m;

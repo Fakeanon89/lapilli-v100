@@ -83,6 +83,21 @@ class Settings(Case):
         self.assertEqual(v.state()["fixed"], ["language", "on", "voice"])
 
 
+class HeardAgain(unittest.TestCase):
+    """What two or three hearings of the same short sound say (the texts are an ear's own, 2026-12-12)."""
+
+    def test_the_two_that_are_closest(self):
+        for heard, said in ((("Quel a retil ?", "Quelle heure est-il ?", "Quelle heure est-il ?"), "Quelle heure est-il ?"),
+                            (("Quelle heure est-il ?", "Can I Re-Teal ?", "Quelle heure est-il ?"), "Quelle heure est-il ?"),
+                            (("Et d'Amé.", "Et demain.", "Et d'Amé."), "Et d'Amé."),
+                            (("Non.", "Non !", "Non, non."), "Non.")):
+            share, text = V.closest(list(heard))
+            self.assertEqual(text, said)
+            self.assertGreaterEqual(share, V.INVENTED)
+        self.assertLess(V.closest(["Voilà.", "Et si !", "Un dieu !"])[0], V.INVENTED)      # a sneeze
+        self.assertGreaterEqual(V.alike("Quel heure est-il ?", "Quelle heure est-il ?"), V.SAME)
+
+
 class Running(Case):
     def test_an_ear_beside_a_model_of_one_card(self):
         v = self.voice(0)
@@ -165,17 +180,19 @@ class Running(Case):
             self.ear_that_says(v, words)
             self.assertEqual(v.hear(b"", "fr", live=True)["text"], "Non." if words == "Euh, non." else words)
 
-    def test_a_few_words_are_heard_twice(self):
+    def test_a_few_words_are_heard_again(self):
         v = self.voice(0, here=SMALL_EAR)
         pcm = sound(1.0, 900)
         # a sneeze: an ear writes words for it, others each time
-        given = self.ear_that_says(v, "Voilà.", "Et si !")
+        given = self.ear_that_says(v, "Voilà.", "Et si !", "Un dieu !")
         self.assertEqual(v.hear(pcm, "fr", live=True)["text"], "")
-        self.assertEqual(given, [(pcm, "fr"), (bytes(8000) + pcm, "fr")])
-        for a, b, kept in (("Stop.", "Stop !", True), ("Quelle heure est-il ?", "Quel heure est il", True), ("No.", "Non.", True),
-                           ("Stop.", "Stock.", False), ("Arrête.", "Parrot.", False), ("Voilà.", "", False), ("Oui.", "うん。", False)):
-            self.ear_that_says(v, a, b)
-            self.assertEqual(v.hear(pcm, "fr", live=True)["text"], a if kept else "", (a, b))
+        self.assertEqual(given, [(pcm, "fr"), (bytes(8000) + pcm, "fr"), (bytes(16000) + pcm, "fr")])
+        for heard, text, times in ((("Stop.", "Stop !"), "Stop.", 2), (("Quelle heure est-il ?", "Quel heure est il"), "Quelle heure est-il ?", 2),
+                                   (("No.", "Non.", "Non."), "No.", 2),                    # the ear's own hesitation between two languages
+                                   (("Arrête.", "Parrot.", "Arrête !"), "Arrête.", 3), (("Super pitié.", "Tu peux répéter.", "Tu peux répéter."), "Tu peux répéter.", 3),
+                                   (("Voilà.", "", ""), "", 3), (("Oui.", "うん。", "Hum."), "", 3), (("Voilà.", "Hum.", "Hum."), "", 3)):
+            given = self.ear_that_says(v, *heard)
+            self.assertEqual((v.hear(pcm, "fr", live=True)["text"], len(given)), (text, times), heard)
         for a in ("Je voudrais savoir quelle heure il est.", "明日の東京は晴れですか、それとも雨が降りますか。教えてください、お願いします、今日中に。本当に。"):
             given = self.ear_that_says(v, a, "Voilà.")                       # a sentence: once
             self.assertEqual((v.hear(pcm, "fr", live=True)["text"], len(given)), (a, 1))
@@ -185,7 +202,10 @@ class Running(Case):
     def test_a_noise_through_the_ear(self):
         v = self.voice(0, here=SMALL_EAR)
         self.assertEqual(v.hear(sound(0.5, NOISE), "fr", live=True)["text"], "")
-        self.assertIn(v.hear(sound(0.5, NOISE), "fr")["text"], ("Voilà.", "Et si !"))
+        self.assertIn(v.hear(sound(0.5, NOISE), "fr")["text"], ("Voilà.", "Et si !", "Un dieu !"))
+        # a short sentence that the ear gets wrong once is not a noise: the two hearings that agree give its words
+        self.assertEqual(v.hear(sound(0.75, 12000), "fr")["text"], "Quel oreille ?")
+        self.assertEqual(v.hear(sound(0.75, 12000), "fr", live=True)["text"], "Quelle heure est-il ?")
         self.assertEqual(v.hear(sound(1.0, 900), "fr", live=True)["text"], "1.0 s fr.")
 
     def test_the_language_of_what_was_said(self):
