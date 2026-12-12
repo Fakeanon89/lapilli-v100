@@ -8,7 +8,8 @@ From the client, text messages are JSON, binary ones are the microphone's sound 
     {"type": "start", "key": K, "lang": "fr", "hold": false}   first, once; the key when the server has one; lang: the setting's
                                                                by default; hold: push to talk; "tongue": with "auto", the
                                                                language it probably starts in (the page's)
-    {"type": "playing", "on": true}                            the voice is heard now, or no longer: it takes more to interrupt it
+    {"type": "playing", "on": true, "late": 0.04}              the voice is heard now, or no longer: it takes more to interrupt it;
+                                                               late: the seconds its loudspeaker takes
     {"type": "played", "id": 3, "s": 4.2}                      seconds of answer 3 heard so far
     {"type": "commit"}                                         push to talk: the button is released
     {"type": "say", "id": 3, "text": "..."}                    an answer as it is written; its id, larger than the one before
@@ -17,6 +18,7 @@ From the client, text messages are JSON, binary ones are the microphone's sound 
 To the client:
     {"type": "ready", "rate": 24000, "ear": {...}, "voice": ...}   it listens
     {"type": "speech"}                                         someone speaks (again): hold the voice
+    {"type": "echo"}                                           once: the microphone hears the voice, nothing takes it out
     {"type": "silence"}                                        it was not speech after all: the voice may go on
     {"type": "turn", "why": "over"}                            their turn is over: what they said follows
     {"type": "heard", "text": "...", "lang": "fr", ...}        what they said; "quiet": the seconds since their last word; an
@@ -38,8 +40,9 @@ import traceback
 
 from serve.voice import VoiceError
 from serve.voice_companions import RATE_IN, RATE_OUT, CompanionError
+from serve.voice_echo import ECHO, ECHO_AGAIN, LEFT, TAIL_S, WINDOW_S, Echo
 from serve.voice_sound import pause_after
-from serve.voice_text import Sentences, guess_language, spoken
+from serve.voice_text import Sentences, guess_language, spoken, stops
 from serve.voice_turn import Timing
 
 SILENT_S = 45.0                              # a client that says nothing for this long, pings included, has left
@@ -51,6 +54,7 @@ PAUSE_S = Timing.pause                       # the silence a pause is said after
 SOUNDS_OVER = 0.5                            # Smart Turn's probability from which a voice sounds finished
 WRITTEN_S = 8.0                              # a turn longer than this is written down a part at a time, at its pauses
 FEW_S = 2.0                                  # sound shorter than this holds a few words: too few to tell their language
+ECHOES = 12                                  # the voice heard itself this many times, a second and a half of it: the page says so
 FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush")
 
 
@@ -83,6 +87,10 @@ class Session:
         self.hushed = 0                                      # no answer up to this one is said any more
         self.sent: dict[int, float] = {}                     # seconds of sound sent, and heard, by answer
         self.played: dict[int, float] = {}
+        self.echo = Echo()                                   # the voice in its own microphone
+        self.echoes: list[int] = []                          # where the microphone was each time it was heard there
+        self.quiet_at: int | None = None                     # and when the voice went silent last; None while it is heard
+        self.late = 0.0                                      # the loudspeaker's own delay
 
     # ---------------------------------------------------------------------------------------------------- the client
     def tell(self, kind: str, **kw) -> None:
@@ -169,11 +177,17 @@ class Session:
                 if isinstance(ident, bool) or not isinstance(ident, int) or not 0 < ident < 1 << 32:
                     raise ValueError("id: a whole number above 0")
             if kind == "playing":
-                self.mic.playing(m.get("on") is True)
+                on = m.get("on") is True
+                self.mic.playing(on)
+                self.echo.playing(on)
+                self.quiet_at = None if on else self.position()
+                self.late = min(1.0, max(0.0, float(m.get("late") or 0.0)))
             elif kind == "played":
+                seconds = float(m["s"])
                 with self.cv:
-                    self.played[ident] = max(self.played.get(ident, 0.0), float(m["s"]))
+                    self.played[ident] = max(self.played.get(ident, 0.0), seconds)
                     self.cv.notify_all()
+                self.echo.heard(ident, seconds, self.position())
             elif kind == "commit":
                 self.mic.commit()
             elif kind == "say":
@@ -217,6 +231,42 @@ class Session:
         except CompanionError:
             pass
 
+    def position(self) -> int:
+        """How many samples the microphone has given."""
+        with self._sound_lock:
+            return self._base + len(self._sound) // 2
+
+    def _is_echo(self) -> bool:
+        """Whether the turn that has just begun is the voice itself, come back through the microphone."""
+        now = self.position()
+        again = len(self.echoes) > 1 and now - self.echoes[-2] < 10 * RATE_IN
+        if self.hold or self.echo.likeness(self.cut(now - int(WINDOW_S * RATE_IN), now), now) < (ECHO_AGAIN if again else ECHO):
+            return False
+        self._echoed(now)
+        try:
+            self.mic.forget()
+        except CompanionError:                               # "lost" follows
+            pass
+        return True
+
+    def _is_left_of_it(self, e: dict, text: str, lang: str) -> bool:
+        """Whether a turn begun over the voice, paused now, is what the browser left of the voice: nothing was said once it was silent, and
+        it is like it. Not when the words tell it to stop."""
+        end = e["to"] - int(PAUSE_S * RATE_IN)               # their last word's
+        quiet = self.quiet_at if self.quiet_at is not None else end
+        if self.hold or end - quiet > (TAIL_S + self.late) * RATE_IN:
+            return False
+        sound = self.cut(min(end - 1, e["from"] + int((Timing.pre_roll - 0.1) * RATE_IN)), end)
+        if self.echo.likeness(sound, end) < LEFT or stops(text, lang or self.tongue, self.echo.words):
+            return False
+        self._echoed(end)
+        return True
+
+    def _echoed(self, at: int) -> None:
+        self.echoes.append(at)
+        if len(self.echoes) == ECHOES:
+            self.tell("echo")
+
     def cut(self, start: int, end: int) -> bytes:
         """The sound between two positions the detectors gave."""
         with self._sound_lock:
@@ -226,8 +276,15 @@ class Session:
         """The detectors' events, one after the other: what the client must know, and what was said."""
         parts: list = []                                     # of a long turn, what is written down already: (its end, its text)
         ahead, said = None, None                             # what was said up to the pause under way; where that pause was said
+        nobody = over = False                                # the turn under way is the voice's echo: forgotten, its last events too;
+                                                             # it began while the voice was heard
         while (e := self.events.get()) is not None and not self.over.is_set():
             kind = e["e"]
+            if kind == "start":
+                over = self.quiet_at is None and self.echo.at is not None
+                nobody = self._is_echo()
+            if nobody and kind != "lost":
+                continue
             if kind in ("start", "resume"):
                 ahead = said = None
                 if kind == "start":
@@ -240,6 +297,8 @@ class Session:
                 ahead, said = self._written(e, parts), e["to"]
                 wait = 0.0                                   # it could not be written (said): the next sentence is listened to
                 if ahead is not None:
+                    if over and ahead["text"] and self._is_left_of_it(e, ahead["text"], ahead["lang"]):
+                        ahead.update(text="", open=False)
                     if not ahead["text"]:                    # « hum »: the voice goes on; they may still say something
                         self.tell("silence")
                     wait = silence_to_wait(e["p"], ahead.pop("open"), self.voice.settings["patience"])
@@ -356,6 +415,7 @@ class Session:
             try:
                 if not self._room(ident):
                     continue
+                self.echo.says(ident, said)
                 self.tell("saying", id=ident, k=k, text=shown)
                 lead = pause_after(before[1]) if before[0] == ident else 0.0
                 before = (ident, said)
@@ -364,6 +424,7 @@ class Session:
                     for pcm in sound:
                         if not self._room(ident):
                             break
+                        self.echo.sent(pcm)
                         self.ws.send_binary(struct.pack("<II", ident, k) + pcm)
                         with self.cv:
                             self.sent[ident] = self.sent.get(ident, 0.0) + len(pcm) / 2 / RATE_OUT

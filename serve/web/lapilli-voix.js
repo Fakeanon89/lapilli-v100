@@ -189,6 +189,9 @@ const Voix = (() => {
       s.parole = true;
       if (s.rep && !s.tenu) { s.tenu = true; s.voix.port.postMessage({ordre: "tenir"}); }
       repos();
+    } else if (m.type === "echo") {
+      annonce("info", tr("The microphone hears the voice", "Le micro entend la voix"), tr("This browser does not take it out. With headphones, or a lower volume, you can interrupt it by speaking; a touch of the orb always does.",
+        "Ce navigateur ne l'efface pas. Avec un casque, ou un volume plus bas, tu peux l'interrompre en parlant\u00a0; toucher l'orbe marche toujours."), 14000);
     } else if (m.type === "silence") {
       s.parole = false;
       reprendre();
@@ -296,7 +299,7 @@ const Voix = (() => {
   function joue(d) {
     const r = s.rep;
     if (d.debut != null) {
-      dire("playing", {on: true});
+      dire("playing", {on: true, late: s.ctx.outputLatency || s.ctx.baseLatency || 0});
       if (r && d.debut === r.id) {
         r.joue = true;
         if (!r.debute) {
@@ -312,7 +315,7 @@ const Voix = (() => {
       if (r && id === r.id && sec !== r.entendu) { r.entendu = sec; dire("played", {id, s: Math.round(sec * 100) / 100}); }
     }
     if (d.fin) {
-      dire("playing", {on: false});
+      dire("playing", {on: false, late: s.ctx.outputLatency || s.ctx.baseLatency || 0});
       if (r) { r.joue = false; if (!d.tenu) finReponse(); }
     }
   }

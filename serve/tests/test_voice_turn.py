@@ -130,7 +130,7 @@ class Interruption(unittest.TestCase):
     def test_it_takes_more_to_interrupt_the_voice(self):
         m = Mic()
         m.turns.playing = True
-        self.assertEqual(names(m.play((0.2, 0.9), (0.5, 0.0))), [])           # 200 ms: an echo, a « mh »
+        self.assertEqual(names(m.play((0.1, 0.9), (0.5, 0.0))), [])           # 100 ms: it would start a turn while the voice is silent
         self.assertEqual(names(m.play((1.0, 0.55), (0.5, 0.0))), [])          # unsure speech
         ev = m.play((0.6, 0.9))
         self.assertEqual(names(ev), ["start"])
@@ -143,11 +143,26 @@ class Interruption(unittest.TestCase):
         began = secs(m.turns.pos)
         ev = m.play(*[(0.096, 0.9), (0.032, 0.1)] * 6)                        # three frames of voice, one of silence
         self.assertEqual(names(ev)[0], "start")
-        self.assertAlmostEqual(ev[0][0] - began, 9 * FRAME / RATE, delta=0.01)    # the seventh frame of voice: 0.29 s
+        self.assertAlmostEqual(ev[0][0] - began, 5 * FRAME / RATE, delta=0.01)    # the fourth frame of voice: 0.16 s
         self.assertEqual(ev[0][1]["from"], 0)
         m = Mic()
         m.turns.playing = True
         self.assertEqual(names(m.play(*[(0.032, 0.9), (0.064, 0.1)] * 20)), [])   # clicks, however many
+
+
+    def test_an_echo_is_forgotten(self):
+        m = Mic()
+        m.turns.playing = True
+        self.assertEqual(names(m.play((0.3, 0.9))), ["start"])
+        at = m.turns.pos
+        m.turns.forget()
+        self.assertEqual(m.turns.state, "idle")
+        ev = m.play((1.0, 0.9))                                               # someone, over it: their turn does not hold the echo
+        self.assertEqual(names(ev), ["start"])
+        self.assertEqual(ev[0][1]["from"], at - int(0.15 * RATE))
+        m.turns.forget()
+        m.turns.forget()                                                      # nothing is under way: nothing to forget
+        self.assertEqual(names(m.play((0.5, 0.0))), [])
 
 
 class PushToTalk(unittest.TestCase):

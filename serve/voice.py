@@ -154,6 +154,7 @@ class Voice:
         # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
         self.mouths: collections.OrderedDict = collections.OrderedDict()
         self._said_by: dict[str, tuple] = {}                 # language -> (what its voice was chosen from, when, the voice): _speaker()
+        self._stifled = False                                # the processor is full: the ear works with one thread (_pace)
         self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, engine, why}: it stopped there, no card is tried again
         self.sessions: set = set()
         self._sessions_lock = threading.Lock()
@@ -346,9 +347,9 @@ class Voice:
         base = self.folder / C.runtime_folder()
         return str(base / "python" / ("python.exe" if os.name == "nt" else "bin/python3.11")), str(base / "packages")
 
-    @staticmethod
-    def threads() -> int:
-        return max(2, min(6, (os.cpu_count() or 4) // 2))
+    def threads(self, ear: Place | None = None) -> int:
+        """How many threads a companion computes with; the ear, one when the processor is full (_pace)."""
+        return 1 if ear is not None and self._stifled else max(2, min(6, (os.cpu_count() or 4) // 2))
 
     def _need(self, item: str) -> None:
         if not self.installer.installed(item):
@@ -394,7 +395,7 @@ class Voice:
         with self._locks["ear"]:
             s = self.settings
             while True:
-                basis = (s["ear"], s["ear_place"], frozenset(self._held()), frozenset(self.ears_here()), self._failed.get("ear"))
+                basis = (s["ear"], s["ear_place"], frozenset(self._held()), frozenset(self.ears_here()), self._failed.get("ear"), self._stifled)
                 if self.ear_now and self.ear_now[0] == basis and self.ear_now[2].alive():
                     return self.ear_now[2]
                 p = self.ear_place()
@@ -402,14 +403,14 @@ class Voice:
                     raise VoiceError(_why(p, "the ear"), p.reason, {"place": p.as_dict()})
                 if self.ear_now:
                     old, proc = self.ear_now[1], self.ear_now[2]
-                    if proc.alive() and (old.engine, old.where) == (p.engine, p.where):
+                    if proc.alive() and (old.engine, old.where) == (p.engine, p.where) and (p.card is not None or proc.threads == self.threads(p)):
                         self.ear_now = (basis, p, proc)
                         return proc
                     proc.stop()
                     self.ear_now = None
                 proc = Speech(self._speech(), self._model(self.folder / "ears" / p.engine), self._log("ear"), "the ear")
                 try:
-                    proc.start(p.card, self.threads())
+                    proc.start(p.card, self.threads(p))
                 except CompanionError as e:
                     if p.card is None:
                         raise
@@ -521,13 +522,30 @@ class Voice:
     def _written(self, pcm: bytes, lang: str) -> str:
         """What the ear writes of a sound. An ear that stops on the way is replaced, and the other hears the same sound: no sentence
         is lost."""
-        ear = self.ear()
+        ear, t0 = self.ear(), time.perf_counter()
         try:
-            return ear.hear(pcm, lang)["text"].strip()
+            text = ear.hear(pcm, lang)["text"].strip()
         except CompanionError as e:
             if not self._gone("ear", ear, e):
                 raise
-        return self.ear().hear(pcm, lang)["text"].strip()
+            return self.ear().hear(pcm, lang)["text"].strip()
+        self._pace(ear, time.perf_counter() - t0, len(pcm) / 2 / RATE_IN)
+        return text
+
+    def _pace(self, ear, took: float, seconds: float) -> None:
+        """An ear's threads wait for one another at each step: on a processor that other programs fill, one that is kept waiting keeps them
+        all, and a sentence takes 5 s instead of 0.12 (measured, six threads); one thread alone takes 0.9. So the first sentence that takes
+        far too long is the last: the ear starts again, before the next one, with one thread, until the conversation is over."""
+        if took < 1 + seconds / 4 or self._stifled or ear.threads < 2 or self.ear_now is None or self.ear_now[1].card is not None:
+            return
+        self._stifled = True
+        print(f"[server] warn: voice: the processor is busy, {seconds:.1f} s of speech took {took:.1f} s to write: one thread instead of "
+              f"{ear.threads}", flush=True)
+
+        def again():
+            with contextlib.suppress(VoiceError, CompanionError, OSError):      # it is told at the next sentence, if it lasts
+                self.ear()
+        threading.Thread(target=again, daemon=True, name="voice-ear").start()
 
     def say(self, text: str, lang: str, voice: str | None = None, lead: float = 0.0):
         """A sentence spoken: 24 kHz, 16-bit, mono, in pieces as they are made, without the silences the voice puts around it and
@@ -600,7 +618,7 @@ class Voice:
         with self._locks["listen"]:
             d, self.detectors = self.detectors, None
         with self._locks["ear"]:
-            e, self.ear_now = self.ear_now, None
+            e, self.ear_now, self._stifled = self.ear_now, None, False
         with self._locks["mouth"]:
             ms = [m[2] for m in self.mouths.values()]
             self.mouths.clear()

@@ -12,6 +12,7 @@ a kind (1 byte), an id (4 bytes), then the payload. From the server:
     COMMIT   the person says their turn is over (push to talk)
     CLOSE    the microphone is gone
     SETTLE   the position of a pause (8 bytes) and the seconds of silence that end the turn there (a 4-byte float)
+    FORGET   the turn that has just begun was the voice's own echo
 To the server:
     READY    JSON: what was loaded and how long it took
     EVENT    id of the microphone; JSON: an event of serve.voice_turn.Turns
@@ -27,7 +28,7 @@ import time
 
 HEAD = struct.Struct("<IBI")
 SETTLED = struct.Struct("<Qf")
-OPEN, SOUND, PLAYING, COMMIT, CLOSE, SETTLE = 1, 2, 3, 4, 5, 6
+OPEN, SOUND, PLAYING, COMMIT, CLOSE, SETTLE, FORGET = 1, 2, 3, 4, 5, 6, 7
 READY, EVENT = 10, 11
 PAYLOAD_MAX = 1 << 24
 
@@ -118,6 +119,8 @@ class Microphones:
         elif kind == SETTLE:
             for e in turns.settle(*SETTLED.unpack(data)):
                 self.say(ident, e)
+        elif kind == FORGET:
+            turns.forget()
         elif kind == CLOSE:
             del self.open[ident]
 

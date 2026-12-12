@@ -303,6 +303,24 @@ class Running(Case):
             self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")
         self.assertEqual((v.ear_now[1].where, v.settings["ear_place"]), ("cpu", "card:1"))
 
+    def test_a_full_processor(self):
+        v = self.voice(0, here=SMALL_EAR)
+        v.change({"on": True, "language": "fr"})
+        log = io.StringIO()
+        with mock.patch.dict(os.environ, {"FAKE_SPEECH_STIFLED": "1"}), contextlib.redirect_stdout(log):
+            self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")      # written all the same
+            first = v.ear_now[2]
+            for _ in range(200):
+                if v.ear_now and v.ear_now[2] is not first:
+                    break
+                time.sleep(0.02)
+            self.assertEqual((first.threads > 1, v.ear_now[2].threads), (True, 1))    # started again at once, before the next sentence
+            self.assertLess(v.hear(sound(1.0, 900), "fr")["ms"], 1000)
+        self.assertRegex(log.getvalue(), r"\[server\] warn: voice: the processor is busy, 1.0 s of speech took 1.[5-9] s to write: one thread")
+        v.stop()
+        v.hear(sound(1.0, 900), "fr")                                        # the next conversation starts as usual
+        self.assertGreater(v.ear_now[2].threads, 1)
+
     def test_a_program_that_stops_on_the_way(self):
         v = self.voice(0)
         v.change({"on": True, "language": "fr"})

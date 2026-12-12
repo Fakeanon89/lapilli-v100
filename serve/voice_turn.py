@@ -29,8 +29,10 @@ class Timing:
     start: int = 3                           # frames of speech, of the last five, that start a turn (96 ms)
     sure: float = 0.8                        # and the least the surest of them is: a voice reaches it 9 ms later on average, and one in
                                              # four of the noises that would start a turn never does (measured)
-    start_playing: int = 7                   # the same of the last ten, while the voice speaks (224 ms): a consonant between two
-                                             # vowels is often silent, frames in a row would be a word or two late
+    start_playing: int = 4                   # the same while the voice speaks, of the last `among_playing` (128 ms): a consonant between
+    among_playing: int = 8                   # two vowels is often silent. With seven of ten, one « Stop ! » in five did nothing; of 180
+                                             # people who spoke over it, a loudspeaker's echo in the room, more are heard this way, 90 ms
+                                             # sooner. The echo itself is voice_echo.py's matter
     pre_roll: float = 0.4                    # seconds kept before the start: the first consonant is often under the threshold
     pause: float = 0.2                       # silence that asks whether the sentence is over
     patience: float = 2.0                    # silence that ends the turn anyway
@@ -61,7 +63,7 @@ class Turns:
         self.state = "idle"
         self.floor = floor                   # a turn never starts inside the one before
         self.run = 0                         # frames of speech in a row
-        self.recent = 0                      # the last ten frames, one bit each, the newest lowest: was it speech?
+        self.recent = 0                      # the last frames, one bit each, the newest lowest: was it speech?
         self.certain = 0                     # the same: was it surely speech?
         self.voiced = 0                      # frames of speech in the turn
         self.begin = self.last = self.pos    # the turn's first sample; the end of its last frame of speech
@@ -72,7 +74,7 @@ class Turns:
         t = self.t
         self.pos += len(frame)
         self.kept = np.concatenate([self.kept, frame])[-(WINDOW + RATE):]
-        on, need, among = (t.on_playing, t.start_playing, 10) if self.playing else (t.on, t.start, 5)
+        on, need, among = (t.on_playing, t.start_playing, t.among_playing) if self.playing else (t.on, t.start, 5)
         speech = prob >= (on if self.state == "idle" else t.on)
         self.run = self.run + 1 if speech else 0
         out: list[dict] = []
@@ -123,6 +125,12 @@ class Turns:
         self.limit = min(silence, self.t.patience)
         due = (self.pos - self.last) / RATE >= self.limit
         return self._end("over" if self.limit < self.t.patience else "patience") if due else []
+
+    def forget(self) -> None:
+        """The turn that has just begun is nobody's (the voice's own echo): as if it had not. What comes next may be someone's, and the
+        last moment before it is theirs."""
+        if self.state != "idle":
+            self._idle(max(self.floor, self.pos - int(0.15 * RATE)))
 
     def commit(self) -> list[dict]:
         """The person says they are done (push to talk): end the turn now, or say that there was none."""

@@ -73,6 +73,8 @@ def write(m):
     if len(x) < 320:
         return refuse(m["id"], "out_of_range", "audio", f"the audio has {len(x)} samples at 16000 Hz; the model needs at least 320")
     out({"type": "progress", "id": m["id"], "done": 0.33})
+    if os.environ.get("FAKE_SPEECH_STIFLED") and int(option["--threads"]) > 1:
+        time.sleep(1.5)
     if falls:
         fall()
     loud = max(map(abs, x))

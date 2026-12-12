@@ -4,6 +4,7 @@ the real companion; the models and the published programs are the stand-ins of f
 import http.client
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -200,6 +201,34 @@ class Speaking(Case):
         self.assertAlmostEqual(c.sounds(2), 0.16 + AROUND, places=2)
         order = [m[0] for m in c.got if isinstance(m, tuple)]
         self.assertEqual(order, sorted(order))                                                       # nothing of 1 after 2 began
+
+    def test_the_voice_in_its_own_microphone(self):
+        alike = [0.97]
+        with mock.patch.object(voice_session.Echo, "likeness", lambda echo, pcm, at: alike[0]):
+            c = self.client()
+            c.tell("say", id=1, text="Bonjour.")
+            c.tell("said", id=1)
+            c.until("spoken")
+            c.tell("playing", on=True)
+
+            def loudspeaker(until):
+                for _ in range(400):
+                    c.hear(sound(0.032, SPEECH))
+                    time.sleep(0.004)                                        # a turn it begins is forgotten before the next
+                    if until():
+                        return
+            got = threading.Thread(target=c.until, args=("echo",))           # told once, after a second and a half of it
+            got.start()
+            loudspeaker(lambda: not got.is_alive())
+            self.assertNotIn("speech", c.kinds())                            # nobody: the voice goes on
+            alike[0] = 0.4                                                   # someone speaks over it
+            got = threading.Thread(target=c.until, args=("speech",))
+            got.start()
+            loudspeaker(lambda: not got.is_alive())
+            c.hear(sound(0.6, SPEECH), sound(0.8))
+            heard = c.until("heard")
+            self.assertLess(heard["seconds"], 1.5)                           # the echo is not in their turn
+            self.assertEqual(c.kinds().count("echo"), 1)
 
     def test_an_answer_is_read_in_its_own_language(self):
         said, say = [], self.voice.say

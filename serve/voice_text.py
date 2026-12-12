@@ -507,6 +507,17 @@ def unfinished(text: str) -> bool:
     return bool(said) and (said.endswith(("...", "…")) or said[-1] not in ".?!。？！" or bool(_LAST_FILLER.search(said)))
 
 
+# what someone says to stop a voice
+_STOP = {"fr": "stop arrête arrêtez arrêter non attends attendez attendre pause tais taisez chut silence pardon quoi hé minute seconde instant",
+         "en": "stop no wait hold pause quiet shut hush silence sorry what hey hang enough minute second moment"}
+_STOPS = {lang: frozenset(words.split()) for lang, words in _STOP.items()}
+
+
+def stops(text: str, lang: str, said: set[str] = frozenset()) -> bool:
+    """Whether these words tell a voice to stop, « Stop ! », « Attends… »; not when the voice was saying that very word."""
+    return bool((_STOPS.get(lang, frozenset()) & set(re.findall(r"\w+", text.lower()))) - set(said))
+
+
 def without_fillers(text: str) -> str:
     """What was said as one would write it down: no « euh », no small word said twice; « j'aimerais euh. » is « j'aimerais… »."""
     left = bool(_LAST_FILLER.search(text))

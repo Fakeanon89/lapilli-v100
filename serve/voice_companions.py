@@ -27,7 +27,7 @@ from pathlib import Path
 
 from serve import ROOT
 from serve.engine import lifeline
-from serve.voice_listen import CLOSE, COMMIT, EVENT, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND, read_message, write_message
+from serve.voice_listen import CLOSE, COMMIT, EVENT, FORGET, OPEN, PLAYING, READY, SETTLE, SETTLED, SOUND, read_message, write_message
 
 RATE_IN, RATE_OUT = 16000, 24000             # what the microphones send and what the voices give: 16-bit mono
 
@@ -49,6 +49,12 @@ def clean_env(**more) -> dict:
     return env
 
 
+# They work a tenth of a second at a time, and someone waits for it: a step above the programs that compute all day, which Windows lets any
+# user ask for. On a processor that is full, an ear's six threads then take 0.7 s for a sentence instead of 6.5 (measured). Linux keeps
+# that for the administrator: there an ear that is stifled goes on with one thread (Voice._pace)
+AHEAD = {"creationflags": 0x8000} if os.name == "nt" else {}                 # ABOVE_NORMAL_PRIORITY_CLASS
+
+
 class Process:
     name = "companion"
 
@@ -68,7 +74,7 @@ class Process:
             out.flush()
             try:
                 self.proc = lifeline.popen(args, env=env, cwd=cwd, stdin=subprocess.PIPE if pipes else subprocess.DEVNULL,
-                                           stdout=subprocess.PIPE if pipes else out, stderr=out)
+                                           stdout=subprocess.PIPE if pipes else out, stderr=out, **AHEAD)
             except OSError as e:
                 raise CompanionError(f"{self.name} could not start: {e.strerror or e} ({args[0]})") from None
 
@@ -124,6 +130,10 @@ class Microphone:
     def settle(self, at: int, silence: float) -> None:
         """The silence that ends the turn at the pause said at this position (serve.voice_turn.Turns.settle)."""
         self.listener.send(SETTLE, self.ident, SETTLED.pack(at, silence))
+
+    def forget(self) -> None:
+        """The turn that has just begun was nobody's: the voice's own echo."""
+        self.listener.send(FORGET, self.ident)
 
     def close(self) -> None:
         self.listener.mics.pop(self.ident, None)
@@ -205,6 +215,7 @@ class Speech(Process):
         self.ids = itertools.count(1)
         self.lock = threading.Lock()                         # one request at a time into its pipe
         self.about: dict = {}                                # what it says of its model once it is ready
+        self.threads = 0
 
     def start(self, card: int | None = None, threads: int = 4, timeout: float = 120.0) -> None:
         """card: the only one it sees; None: the processor, and no card is even looked at."""
@@ -212,6 +223,7 @@ class Speech(Process):
         # block at a time with its scale, as the processor's products do (without it, speech.cpp 0.17.0 stops on a V100: mmq.cu, GGML_ASSERT(prec))
         env = clean_env(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES="-1" if card is None else str(card), GGML_CUDA_MMQ_PREC="q8")
         env.pop("GGML_CUDA_P2P", None)                       # no peer access between the cards
+        self.threads = threads
         self._spawn([*self.program, "worker", self.model, "--device", "cpu" if card is None else "gpu", "--threads", str(threads)], env,
                     pipes=True)
         ready: queue.Queue = queue.Queue()
