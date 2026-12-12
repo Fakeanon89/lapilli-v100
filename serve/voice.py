@@ -43,6 +43,7 @@ DEFAULTS = {
     "hands_free": True,                      # the end of a sentence is heard; False: a button held down
     "patience": 2.0,                         # seconds of silence that end a sentence left in the air
     "thinking": False,                       # whether the model thinks before a spoken answer
+    "https": False,                          # https on the server's address too, for the microphones of other devices (serve/tls.py)
     "style": None,                           # what the model is told for a spoken answer; None: the page's own sentence
 }
 
@@ -70,7 +71,7 @@ class VoiceConfig:
 
 def check(key: str, value, cards=None):
     """A setting as it is kept; VoiceError says why not. cards: the numbers of this machine's (None: not checked)."""
-    if key in ("on", "hands_free", "thinking"):
+    if key in ("on", "hands_free", "thinking", "https"):
         if not isinstance(value, bool):
             raise VoiceError(f"{key}: true or false")
         return value
@@ -162,6 +163,8 @@ class Voice:
             if k in self.cfg.fixed and v != self.cfg.fixed[k]:
                 raise VoiceError(f"{k}: set when the server was started (the command line or its configuration file)", "fixed")
             new[k] = {**self.kept.get("voice", {}), **v} if k == "voice" else v
+        if "https" in want:
+            self._https(want["https"])
         self.keep.parent.mkdir(parents=True, exist_ok=True)
         _write(self.keep, (json.dumps(new, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
         self.kept = new
@@ -171,6 +174,19 @@ class Voice:
                 s.end("off")
             self.stop()
         return self.state()
+
+    def _https(self, on: bool) -> None:
+        door = getattr(self.router, "door", None)
+        if not on:
+            if door is not None:
+                door.close()
+        elif door is None:
+            raise VoiceError("this server cannot answer https", "https")
+        elif door.context is None:
+            try:
+                door.open()
+            except (OSError, ValueError) as e:
+                raise VoiceError(f"https could not be turned on: {e}", "https") from None
 
     def touch(self) -> None:
         self.rev = max(self.rev + 1, int(time.time() * 1000))
@@ -451,11 +467,12 @@ class Voice:
     # ------------------------------------------------------------------------------------------------------ for the page
     def summary(self) -> dict:
         """For /metrics: whether the page shows its microphone, and whether to read the rest again."""
-        return {"on": self.on, "rev": self.rev, "sessions": len(self.sessions)}
+        door = getattr(self.router, "door", None)
+        return {"on": self.on, "rev": self.rev, "sessions": len(self.sessions), "https": bool(door and door.context)}
 
     def state(self) -> dict:
         job = self.installer.view()                          # first: a finished download has put all its files when it says so
-        s, cards = self.settings, self.cards()
+        s, cards, door = self.settings, self.cards(), getattr(self.router, "door", None)
         langs = [s["language"]] if s["language"] != "auto" else list(C.LANGUAGES)
         items = {}
         for k, i in self.installer.items.items():
@@ -463,7 +480,7 @@ class Voice:
             items[k] = {"kind": i.kind, "label": i.label, "installed": here, "bytes": sum(f.size for f in i.files),
                         "plan": None if here else self.installer.plan(k),
                         "usable": k != "ear:whisper" or bool(self.cfg.whisper)}
-        return {"configured": True, "rev": self.rev, "settings": s, "fixed": sorted(self.cfg.fixed),
+        return {"configured": True, "rev": self.rev, "settings": s, "fixed": sorted(self.cfg.fixed), "kept": sorted(self.kept),
                 "languages": [{"id": k, "name": v[0]} for k, v in C.LANGUAGES.items()], "voices": C.voices(),
                 "ears": [{"id": k, "label": e.label, "by": e.by, "told": e.told, "guesses": e.guesses,
                           "languages": None if e.languages is None else len(e.languages)} for k, e in C.EARS.items()],
@@ -471,7 +488,8 @@ class Voice:
                 "cards": [{"index": c.index, "free_mib": c.free_mib, "chat": c.chat} for c in cards],
                 "places": {"ear": self.ear_place(s["language"], cards).as_dict(),
                            "voice": {lang: self.voice_place(lang, cards).as_dict() for lang in langs}},
-                "running": self.running(), "sessions": len(self.sessions), "sessions_max": SESSIONS_MAX}
+                "running": self.running(), "sessions": len(self.sessions), "sessions_max": SESSIONS_MAX,
+                "door": door and {"on": bool(door.context), "own": door.own, "hosts": door.hosts, "port": door.port}}
 
     def install(self, keys, accept) -> dict:
         out = self.installer.start(keys, accept, done=self.touch)

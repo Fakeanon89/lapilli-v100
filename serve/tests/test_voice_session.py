@@ -343,7 +343,7 @@ class Routes(Case):
         self.assertEqual(self.call("POST", "/api/voice", {"on": False}, Origin="https://elsewhere.example")[0], 403)
         self.assertTrue(self.voice.on)
         m = self.call("GET", "/metrics")[1]
-        self.assertEqual(m["voice"], {"on": True, "rev": self.voice.rev, "sessions": 0})
+        self.assertEqual(m["voice"], {"on": True, "rev": self.voice.rev, "sessions": 0, "https": False})
 
     def test_a_sample(self):
         code, wav = self.call("POST", "/api/voice/sample", {"voice": "pocket:alba", "lang": "fr"})

@@ -725,6 +725,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the image server's port, on 127.0.0.1 only (default 8099)")
     ap.add_argument("--images-cap-gib", type=int, default=40, metavar="GIB",
                     help="Windows: the hard cap of the image server's working set, from its start (default 40)")
+    # (Lapilli, v0.14) https on the same address (serve/tls.py): a browser gives the microphone to a secure page only
+    ap.add_argument("--https", action=argparse.BooleanOptionalAction, default=None,
+                    help="answer https:// on this same address too, for the microphone of a phone or another PC: browsers give it to "
+                         "a secure page only (default: the switch of the page's Voice card, off at first)")
+    ap.add_argument("--https-cert", default="", metavar="FILE",
+                    help="the certificate https uses, in PEM, like mkcert's or Tailscale's (default: one this server makes, which "
+                         "a browser warns about once)")
+    ap.add_argument("--https-key", default="", metavar="FILE", help="its private key (default: in the same file)")
     # (Lapilli, v0.14) the voice (serve/voice.py): About > Voice sets the same; what is given here wins and the page says so
     ap.add_argument("--voice", choices=("on", "off"), default=None,
                     help="talk to the model and hear it answer, all on this machine (default: the page's switch, off at first)")

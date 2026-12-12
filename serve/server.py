@@ -667,7 +667,7 @@ def voice_of(a, router):
     try:
         for key, value in (("on", None if a.voice is None else a.voice == "on"), ("language", a.voice_language),
                            ("ear", a.voice_ear), ("hands_free", a.voice_hands_free), ("patience", a.voice_patience),
-                           ("thinking", a.voice_thinking), ("style", a.voice_style)):
+                           ("thinking", a.voice_thinking), ("style", a.voice_style), ("https", https_asked(a))):
             if value is not None:
                 fixed[key] = check(key, value)
         if a.voice_ear_place is not None:
@@ -696,6 +696,28 @@ def voice_of(a, router):
         whisper = next((str(c) for c in (ROOT / "bin" / "whisper-server.exe", ROOT / "bin" / "whisper-server") if c.is_file()), "")
     return Voice(VoiceConfig(folder=a.voice_dir or str(ROOT / "models" / "voice"), whisper=whisper, fixed=fixed), router,
                  cache_root() / "lapilli-page" / "voice.json")
+
+
+def https_asked(a) -> bool | None:
+    """What the command line or --config says of https; None: nothing, the page's switch decides."""
+    return a.https if a.https is not None else True if a.https_cert else None
+
+
+def door_of(a, router, port: int):
+    """(Lapilli, v0.14) https on the same address (serve/tls.py), closed until the Voice card, --https or --https-cert opens it."""
+    from serve.engine.modelfile import cache_root
+    from serve.tls import Door
+    hosts = [] if a.host in LOOPBACK_NAMES else [a.host] if a.host not in ("0.0.0.0", "::") else lan_addresses()
+    door = Door(cache_root() / "lapilli-page" / "https", lambda: router.shared.host_names, a.https_cert, a.https_key, hosts, port)
+    asked = https_asked(a)
+    if asked or (asked is None and router.voice is not None and router.voice.settings["https"]):
+        try:
+            door.open()
+        except (OSError, ValueError) as e:
+            if asked:
+                raise SystemExit(f"[server] error: --https: {e}") from None
+            print(tagged("warning", f"https could not be turned on: {e}"), flush=True)
+    return door
 
 
 def main() -> int:
@@ -835,6 +857,7 @@ def main() -> int:
     if router.images is not None:
         router.images.on_completed = router.page_gallery.add_job
     httpd = serve(router, host=a.host, port=a.port)
+    router.door = httpd.door = door_of(a, router, a.port)
     here = url_host(a.host)
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
@@ -844,7 +867,7 @@ def main() -> int:
         # reachable from other devices: print the addresses
         ips = lan_addresses()
         for ip in ips:
-            print(tagged("network", f"http://{url_host(ip)}:{a.port}/v1"), flush=True)
+            print(tagged("network", f"http{'(s)' if router.door.context else ''}://{url_host(ip)}:{a.port}/v1"), flush=True)
         if not ips:
             print(tagged("network", f"port={a.port}"), flush=True)
         if exposed_without_key(a.host, shared.api_key):

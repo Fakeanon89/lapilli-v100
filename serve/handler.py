@@ -161,6 +161,11 @@ def make_handler(target: Service | Router):
         # every header, body read and write carries the deadline, so no half-open client holds a thread forever
         disable_nagle_algorithm = True                      # streamed events go at once: no waiting for a coalesced segment
 
+        def setup(self):
+            if self.request.family == getattr(socket, "AF_UNIX", None):        # (Lapilli) the plain end of an https connection
+                self.disable_nagle_algorithm = False                           # (serve/tls.py): not a TCP socket
+            super().setup()
+
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
@@ -1812,6 +1817,11 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 256      # socketserver's backlog of 5 resets some clients of a burst of simultaneous connections
 
     router: Router | None = None
+    door = None                   # (Lapilli, v0.14) https on this same address (serve/tls.py), when it is open
+
+    def finish_request(self, request, client_address):
+        if self.door is None or not self.door.serve(request, lambda plain: super(Server, self).finish_request(plain, client_address)):
+            super().finish_request(request, client_address)
 
     def __init__(self, server_address, request_handler_cls, *args, **kwargs):
         # socketserver only knows AF_INET; an IPv6 literal needs the other family, or the
