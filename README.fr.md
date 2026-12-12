@@ -25,7 +25,7 @@
   <a href="#la-voix">Voix</a> ·
   <a href="#modèles-recommandés">Téléchargements</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#nouveautés-de-la-v013">Nouveautés</a> ·
+  <a href="#nouveautés-de-la-v014">Nouveautés</a> ·
   <a href="#essayé-par-la-communauté">Communauté</a> ·
   <a href="#démarrage-rapide-windows">Démarrage rapide</a> ·
   <a href="#compiler">Compiler</a> ·
@@ -704,6 +704,24 @@ début autrement une fois la réponse finie (Qwen3.6-35B-A3B laisse la réflexio
 Gemma 4 le canal de réflexion vide) : avant, ces deux-là relisaient toute la conversation à chaque tour
 ([mesuré](docs/benchmarks.md#long-conversations)). Dans la boucle d'un agent, les points de reprise de ses étapes quittent
 le cache avant celui du tour de l'utilisateur.
+
+## Nouveautés de la v0.14
+
+- **Vous pouvez parler au modèle et l'entendre répondre**, en français et en anglais, tout sur votre machine : [La
+  voix](#la-voix). Elle est éteinte tant que vous ne l'allumez pas, dans About. Ce qui écoute et ce qui parle sont des
+  programmes à côté du moteur, jamais d'eux-mêmes sur la carte du modèle ; le code du moteur est celui de la v0.13, ligne
+  pour ligne : ses vitesses et ses réponses aussi.
+- **https à la même adresse et au même port** (`--https`, ou l'interrupteur d'About, **Voice**). Les navigateurs ne donnent le
+  micro qu'aux pages en https : un téléphone en a besoin. Le serveur fait son propre certificat, ou prend le vôtre
+  (`--https-cert`, `--https-key`) ; `http://` répond toujours comme avant. Voir
+  [docs/running.md](docs/running.md#https-on-the-same-address---https) (en anglais).
+- **Les routes audio d'OpenAI** quand la voix est allumée, pour tout programme qui parle cette API : `/v1/audio/transcriptions`
+  (texte, JSON, SRT ou VTT) et `/v1/audio/speech` (WAV, PCM, et avec ffmpeg MP3, Opus, AAC ou FLAC).
+- **speech.cpp pour la V100** est dans l'archive Windows (`bin\speech.exe`), et l'image Docker le construit dans une étape à
+  part (`--build-arg SPEECH_CPP=` s'en passe). Deux choix de ggml l'arrêtent sur une V100 : le serveur corrige le premier en
+  le lançant, et le second est une option de compilation, dans [docs/voice.md](docs/voice.md#speechcpp-on-a-v100) (en
+  anglais).
+- **Lapilli 0.14.0** dans About et `/metrics`.
 
 ## Nouveautés de la v0.13
 

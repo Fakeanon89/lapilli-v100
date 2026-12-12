@@ -163,9 +163,9 @@ Talk to the model and hear it answer, all on this machine: [the voice](voice.md)
 connection. Browsers give a page the microphone over https only (and on `localhost`), so a phone needs it to talk to the model. The page's
 switch is **Microphone of other devices**, in About > Voice.
 
-The server makes its own certificate (P-256, for this machine's names and addresses), keeps it in its cache and makes another before its
-825 days are over, so a browser warns once. `--https-cert FILE` and `--https-key FILE` give yours instead, in PEM (mkcert's, or `tailscale cert`'s); the first one alone turns
-https on. `http://` goes on answering: https adds nothing to it and takes nothing from it.
+The server makes its own certificate (P-256, for this machine's names and addresses), keeps it in its cache and makes another before its 825
+days are over, so a browser warns once. `--https-cert FILE` and `--https-key FILE` give yours instead, in PEM (mkcert's, or `tailscale
+cert`'s); the first one alone turns https on. `http://` goes on answering: https adds nothing to it and takes nothing from it.
 
 ## Sleep: `--idle-sleep`
 

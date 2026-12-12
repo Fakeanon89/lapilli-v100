@@ -25,7 +25,7 @@
   <a href="#the-voice">Voice</a> ·
   <a href="#recommended-models">Downloads</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#whats-new-in-v013">What's new</a> ·
+  <a href="#whats-new-in-v014">What's new</a> ·
   <a href="#tested-by-the-community">Community</a> ·
   <a href="#quick-start-windows">Quick start</a> ·
   <a href="#build">Build</a> ·
@@ -683,6 +683,21 @@ once the answer is over (Qwen3.6-35B-A3B leaves the thinking of the earlier answ
 thinking channel): before, those two read the whole conversation again at every turn
 ([measured](docs/benchmarks.md#long-conversations)). In an agent's loop, the checkpoints of its steps leave the cache before
 the checkpoint of the user's own turn.
+
+## What's new in v0.14
+
+- **You can talk to the model and hear it answer**, in French and in English, all on your machine: [The voice](#the-voice). It
+  is off until you turn it on, in About. What listens and what speaks are programs beside the engine, never on the chat
+  model's card by themselves; the engine's own code is v0.13's, line for line, so its speeds and its answers are too.
+- **https at the same address and port** (`--https`, or the switch in About, **Voice**). Browsers give a page the microphone
+  over https only, so a phone needs it. The server makes its own certificate, or takes yours (`--https-cert`, `--https-key`);
+  `http://` goes on answering as before. See [docs/running.md](docs/running.md#https-on-the-same-address---https).
+- **OpenAI's audio routes** while the voice is on, for any client that speaks that API: `/v1/audio/transcriptions` (text, JSON,
+  SRT or VTT) and `/v1/audio/speech` (WAV, PCM, and with ffmpeg MP3, Opus, AAC or FLAC).
+- **speech.cpp for the V100** comes in the Windows archive (`bin\speech.exe`), and the Docker image builds it in a stage of its
+  own (`--build-arg SPEECH_CPP=` leaves it out). Two choices of ggml stop it on a V100: the server sets the first one right
+  when it starts it, and the second is an option of the build, in [docs/voice.md](docs/voice.md#speechcpp-on-a-v100).
+- **Lapilli 0.14.0** in About and `/metrics`.
 
 ## What's new in v0.13
 
