@@ -47,6 +47,15 @@ VOICES = {
     "peter_yearsley": ("en", "cc0", _ZERO), "rafael": ("pt", "unsaid", "Kyutai"), "stuart_bell": ("en", "cc0", _ZERO),
     "vera": ("en", "cc-by-4.0", _VCTK),
 }
+# what brings each voice to the same level (-22 dB where it speaks), in dB: they were 17 dB apart, measured on eight sentences in
+# French and eight in English; held so that no peak passes -1 dB
+GAINS_DB = {
+    "alba": -4.5, "anna": -4, "azelma": -3, "bill_boerst": 4, "caro_davy": 2, "charles": -0.5, "cosette": 6.5, "daan": 2,
+    "eponine": -2.5, "estelle": -2.5, "eve": -2, "fantine": -3.5, "george": -3, "giovanni": 3, "jane": -2.5,
+    "javert": 4.5, "jean": -4, "juergen": 5.5, "lola": -2, "marius": 8, "mary": -3, "michael": -2, "paul": -3,
+    "peter_yearsley": 7.5, "rafael": 5, "stuart_bell": 12, "vera": -2.5,
+}
+
 
 # -------------------------------------------------------------------------------------------------------------------- ears
 _EUROPE = ("bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru",
@@ -161,6 +170,11 @@ def voice_item(voice: str, lang: str) -> str:
     if lang not in LANGUAGES or key not in F.POCKET:
         raise ValueError(f"voice: {voice!r} does not speak {lang!r}")
     return f"voice:{key}"
+
+
+def gain(voice: str) -> float:
+    """What a voice's samples are multiplied by."""
+    return 10 ** (GAINS_DB[voice.partition(":")[2]] / 20)
 
 
 def default_voice(lang: str) -> str:

@@ -61,6 +61,11 @@ class Voices(unittest.TestCase):
         self.assertEqual(by["pocket:estelle"]["languages"], ["fr", "en"])
         self.assertEqual(by["pocket-24l:estelle"]["languages"], ["fr"])      # English has no larger model
 
+    def test_every_voice_has_its_level(self):
+        self.assertEqual(set(C.GAINS_DB), set(C.VOICES))
+        self.assertAlmostEqual(C.gain("pocket:stuart_bell"), 3.98, places=2)
+        self.assertLess(C.gain("pocket-24l:alba"), 1.0)
+
     def test_defaults(self):
         for lang in C.LANGUAGES:
             item = C.voice_item(C.default_voice(lang), lang)
