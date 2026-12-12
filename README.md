@@ -123,6 +123,8 @@ licenses, the setup by hand (Linux, your own files) and the server's options: [d
 Click the microphone in the chat, and talk. It hears when you have finished, answers aloud, and stops when you interrupt it.
 What is said is written in the chat as a typed conversation is, and you can go on typing in it.
 
+<p align="center"><img src="docs/img/lapilli-voice.png" alt="A spoken conversation in the chat: three questions heard and answered, and the orb of the voice while it speaks" width="860"></p>
+
 Everything runs on your machine, beside the chat model, which does not change: what you said reaches it as a typed message
 does. Off, the default, the voice runs nothing.
 
@@ -137,7 +139,8 @@ does. Off, the default, the voice runs nothing.
   the processor: six questions, from the end of the sentence to the first sound of the answer, 0.70 to 0.78 s, and 1.4 s for
   one that sounded unfinished.
 - **The chat model keeps its speed**: that model writes a conversation at 279 tokens/s without the voice, 277 with the ear and
-  a voice working without a pause on the other V100, 278 with both on the processor. On its own card they would take half of
+  a voice working without a pause on the other V100, 278 with both on the processor. The Flash-Next, which computes experts
+  on the processor too, goes from 96 to 95. On its own card they would take half of
   its speed, so the server never puts them there by itself.
 - **It lets you think.** "I would like, um..." is not the end of a sentence: it waits. Of 846 requests people spoke to a bank,
   it never took a finished one for an unfinished one.

@@ -129,6 +129,8 @@ Cliquez sur le micro dans la discussion, et parlez. Elle entend quand vous avez 
 vous l'interrompez. Ce qui est dit s'écrit dans la discussion comme une conversation au clavier, et vous pouvez continuer à y
 écrire.
 
+<p align="center"><img src="docs/img/lapilli-voice.png" alt="Une conversation à voix haute dans la discussion : trois questions entendues et leurs réponses, et l'orbe de la voix pendant qu'elle parle" width="860"></p>
+
 Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que vous dites lui arrive comme un message tapé.
 Éteinte, ce qu'elle est au départ, la voix ne lance rien.
 
@@ -143,7 +145,8 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
   voix sur le processeur : six questions, de la fin de la phrase au premier son de la réponse, 0,70 à 0,78 s, et 1,4 s pour
   une qui semblait inachevée.
 - **Le modèle garde sa vitesse** : il écrit une conversation à 279 jetons/s sans la voix, 277 avec l'oreille et une voix au
-  travail sans pause sur l'autre V100, 278 avec les deux sur le processeur. Sur sa propre carte, elles lui prendraient la
+  travail sans pause sur l'autre V100, 278 avec les deux sur le processeur. Le Flash-Next, qui calcule lui aussi des experts sur
+  le processeur, passe de 96 à 95. Sur sa propre carte, elles lui prendraient la
   moitié de sa vitesse : le serveur ne les y met jamais de lui-même.
 - **Elle vous laisse réfléchir.** « Je voudrais, euh… » n'est pas une fin de phrase : elle attend. Sur 846 demandes de vraies
   personnes à une banque, elle n'a jamais pris une phrase finie pour une phrase en suspens.

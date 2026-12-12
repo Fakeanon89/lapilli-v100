@@ -48,7 +48,8 @@ last one.
 ### On which card, or on the processor
 
 By default, never on a card the chat model uses: an ear or a voice working there without a pause takes a third of its speed, the two half of
-it. On the other card, or on the processor, they take nothing (measured with Qwen3.6-35B-A3B). On a machine with two V100s
+it. On the other card, or on the processor, they take nothing from Qwen3.6-35B-A3B, and 1% from Qwen3.8-Flash-Next, which computes experts on
+the processor too. On a machine with two V100s
 and a model on one of them, the large ear goes to the other; with a model on both, or a single card, everything runs on the processor.
 When the chat model loads on a card an ear or a voice sits on, they leave it first, and go on elsewhere: one of Qwen3-TTS's voices, which
 needs a card, then gives its place to Pocket TTS's until a card is free again.
