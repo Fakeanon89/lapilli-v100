@@ -557,6 +557,24 @@ bool QfnEngine::read_finish(int b, std::vector<uint32_t>& hist, int64_t& hist_to
     if (!drive.d.usage.empty() && stages.empty() && sp.route_hist_take(hist, tokens)) hist_tokens += tokens;
     QfnRead rd(*this, nullptr, nullptr, 0);
     const bool ok = rd.finish(hist, e);
+    // A failed serving read already ends the engine through the error path; this check is the loan-return path's
+    // own: a failed loan return with a device error still there after every card's sync ends the engine too - the
+    // context is poisoned and the server restarts it on the next request.  A clean sync leaves the ordinary failure
+    // to its caller.  cudaDeviceSynchronize covers the current device only: each card a read's parts can run on is
+    // made current and synchronised (the thread may sit on a stage's device).
+    if (!ok) {
+        std::vector<int> cards{0};
+        for (const auto& st : stages) cards.push_back(st->dev);
+        if (peer.valid()) cards.push_back(peer.device());
+        for (const int card : cards) {
+            const basalt::core::OnDevice on(card);
+            const cudaError_t dev = cudaDeviceSynchronize();
+            if (dev == cudaSuccess) continue;
+            basalt::log::error("basalt serve", "the loan return failed (%s) and the sync surfaces a device error on CUDA%d: %s",
+                               e.c_str(), card, cudaGetErrorString(dev));
+            basalt::core::end_engine(1);
+        }
+    }
     sp.set_session(ss);
     for (auto& st : stages) st->sp.set_session(st->ss);
     if (mtp_on) mtp.set_ple_session(&ss);

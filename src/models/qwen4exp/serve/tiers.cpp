@@ -110,10 +110,17 @@ void QfnEngine::res_upload() {
         return;
     }
     if (d_res != nullptr)
-        res_put(d_res);
+        if (const cudaError_t err = res_put(d_res); err != cudaSuccess) {
+            (void) cudaGetLastError();
+            basalt::log::warn("basalt serve", "the CUDA0 residency upload failed: %s", cudaGetErrorString(err));
+            loan_table_due_ = true;   // (Lapilli) again before the next window, which does not run if that fails too (finish_loan_return)
+        }
     for (auto& st : stages) {
         const basalt::core::OnDevice on(st->dev);
-        res_put(st->d_res);
+        const cudaError_t err = res_put(st->d_res);
+        if (err != cudaSuccess)
+            basalt::log::warn("basalt serve", "a stage's residency upload failed (device %d): %s", (int) st->dev,
+                              cudaGetErrorString(err));
     }
 }
 
