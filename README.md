@@ -162,10 +162,10 @@ and what each part was measured at: [docs/voice.md](docs/voice.md).
 The packs every figure above was measured with, and where to download them. Each pack has its own license on its Hugging
 Face page.
 
-The context length and the image input are set in the page (About, **Engine settings**) and kept for each model file:
-without a choice, 65,536 tokens and images on when the pack carries a vision encoder. The commands below leave them to the
-page; `--max-context N` or `--vision` on the command line override it. Several packs can share one server: list them in a
-config file and switch between them in the page (About, **Models**), as in
+The context length, the image input and the settings that only some models have are set in the page (About, **Engine
+settings**) and kept for each model file: without a choice, 65,536 tokens and images on when the pack carries a vision
+encoder. The commands below leave them to the page; `--max-context N` or `--vision` on the command line override it. Several
+packs can share one server: list them in a config file and switch between them in the page (About, **Models**), as in
 [docs/configuration/models.md](docs/configuration/models.md#on-two-v100s). About, **Models**, also downloads the packs below
 that the server does not have, builds those that have no ready pack, and adds them to its list without a restart: see
 [Downloading models from the page](docs/configuration/models.md#downloading-models-from-the-page).
@@ -276,7 +276,7 @@ same text as without it.
 
 ```bat
 hf download jesdga/Inkling-2-Mini-Basalt Inkling-2-Mini-NVFP4-DQ8.basalt --revision 3d27b47c40f290ecfbf3ae70265bddb65c2635c1 --local-dir models
-bin\basalt.exe serve models\Inkling-2-Mini-NVFP4-DQ8.basalt --gpu 0 --kv fp16 --vram-reserve-mib 700 --port 8080
+bin\basalt.exe serve models\Inkling-2-Mini-NVFP4-DQ8.basalt --gpu 0 --vram-reserve-mib 700 --port 8080
 ```
 
 **The DFlash 2 drafter**: [incoai's block drafter](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) for Inkling, added
@@ -688,15 +688,31 @@ the checkpoint of the user's own turn.
 
 - **You can talk to the model and hear it answer**, in French and in English, all on your machine: [The voice](#the-voice). It
   is off until you turn it on, in About. What listens and what speaks are programs beside the engine, never on the chat
-  model's card by themselves; the engine's own code is v0.13's, line for line, so its speeds and its answers are too.
+  model's card by themselves.
 - **https at the same address and port** (`--https`, or the switch in About, **Voice**). Browsers give a page the microphone
   over https only, so a phone needs it. The server makes its own certificate, or takes yours (`--https-cert`, `--https-key`);
   `http://` goes on answering as before. See [docs/running.md](docs/running.md#https-on-the-same-address---https).
 - **OpenAI's audio routes** while the voice is on, for any client that speaks that API: `/v1/audio/transcriptions` (text, JSON,
   SRT or VTT) and `/v1/audio/speech` (WAV, PCM, and with ffmpeg MP3, Opus, AAC or FLAC).
+- **An answer written beside others is the one it would have been alone.** With several slots (the default under Linux,
+  `--max-running` under Windows), an answer whose neighbours had ended went back to the faster solo path, but was read again
+  there from its start, prompt included: the time of a whole read, and other roundings than the windows that had written it.
+  On a V100, of 80 greedy answers of Qwen3.6-35B-A3B that ended alone, 48 were not the ones the same requests get alone. Now
+  it goes on where it was: none of 80, none of 48 drawn with a seed, none of 24 on the 27B.
+- **Waiting requests keep their place.** An engine of one slot (the default under Windows) runs one request at a time, and one
+  that waited more than ten seconds went back to the end of the line: seven requests ran as 4 5 6 7 1 2 3.
+- **A request can carry a `priority`** (vLLM's field: a lower value goes first, default 0), from b89703001's pull request #17.
+  Behind three 33,000-token prompts on the Qwen4, a small question waited 9.8 s instead of 30.8. Without it, the order of
+  arrival, the same answers and the same speeds. See [docs/running.md](docs/running.md#concurrent-requests).
+- **Three more settings in the page** (About, **Engine settings**), each for the models it is for: the context memory of
+  Inkling 2 in 16 or 8 bits (8-bit takes a little over half the room on the card; prompts are read as fast, mean KLD 0.0034
+  against 0.0029); the same text every time for the Flash-Next, Tinfield-1 and the Qwen4 (`--adapt-fixed`, 2 to 3% slower);
+  under Linux, the model's table in RAM (`--ple-io ram`), for a slow drive. And in **Model and engine**, a switch for the
+  daily look for a newer version.
 - **speech.cpp for the V100** comes in the Windows archive (`bin\speech.exe`), and the Docker image builds it in a stage of its
   own (`--build-arg SPEECH_CPP=` leaves it out). Two choices of ggml stop it on a V100: the server sets the first one right
   when it starts it, and the second is an option of the build, in [docs/voice.md](docs/voice.md#speechcpp-on-a-v100).
+- **The engine's own code is v0.13's, line for line**: the changes are in the server and its page.
 - **Lapilli 0.14.0** in About and `/metrics`.
 
 ## What's new in v0.13
@@ -1129,7 +1145,7 @@ MIT, like Basalt ([LICENSE](LICENSE)). Lapilli stands on the work of others:
   `batch_identity`'s note on the experts' places (pull request #9), the INT8 prompt on the V100's tensor cores (pull
   request #11), the end of an engine whose driver lock is uncertain (pull request #6), every kernel loaded at start in
   peer mode (pull request #8) and the identity of a batch slot's request (pull request #10); Paul Philippov: the report
-  on four 16 GB V100s with NVLink (pull request #5).
+  on four 16 GB V100s with NVLink (pull request #5). b89703001: the priority of a request (pull request #17).
 - [Strata](https://github.com/Niko1221/Strata) by Niko1221 and the Strata contributors (MIT): Basalt's origin, and the V100
   prompt-attention kernel used here.
 - [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT): the dp4a prompt products; its page's compaction and

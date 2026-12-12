@@ -168,14 +168,14 @@ reste, et les mesures de chaque partie : [docs/voice.md](docs/voice.md) (en angl
 Les paquets avec lesquels tous les chiffres ci-dessus ont été mesurés, et où les télécharger. Chaque paquet a sa propre
 licence, sur sa page Hugging Face.
 
-La longueur du contexte et la lecture des images se règlent dans la page (About, **Engine settings**) et se gardent pour
-chaque fichier de modèle : sans choix, 65 536 jetons, et les images allumées quand le paquet porte un encodeur d'images. Les
-commandes ci-dessous les laissent à la page ; `--max-context N` ou `--vision` sur la ligne de commande passent devant elle.
-Plusieurs paquets peuvent partager un serveur : on les liste dans un fichier de configuration et on passe de l'un à l'autre
-dans la page (About, **Models**), comme dans [docs/configuration/models.md](docs/configuration/models.md#on-two-v100s).
-About, **Models**, télécharge aussi les paquets ci-dessous que le serveur n'a pas, fabrique ceux qui n'ont pas de paquet
-tout fait, et les ajoute à sa liste sans redémarrer : voir [Downloading models from the
-page](docs/configuration/models.md#downloading-models-from-the-page) (en anglais).
+La longueur du contexte, la lecture des images et les réglages que seuls certains modèles ont se règlent dans la page
+(About, **Engine settings**) et se gardent pour chaque fichier de modèle : sans choix, 65 536 jetons, et les images allumées
+quand le paquet porte un encodeur d'images. Les commandes ci-dessous les laissent à la page ; `--max-context N` ou
+`--vision` sur la ligne de commande passent devant elle. Plusieurs paquets peuvent partager un serveur : on les liste dans
+un fichier de configuration et on passe de l'un à l'autre dans la page (About, **Models**), comme dans
+[docs/configuration/models.md](docs/configuration/models.md#on-two-v100s). About, **Models**, télécharge aussi les paquets
+ci-dessous que le serveur n'a pas, fabrique ceux qui n'ont pas de paquet tout fait, et les ajoute à sa liste sans redémarrer
+: voir [Downloading models from the page](docs/configuration/models.md#downloading-models-from-the-page) (en anglais).
 
 ### Qwen4-35B-A3B, sur une seule V100
 
@@ -288,7 +288,7 @@ Blackwell ; Lapilli lui donne un chemin V100, allumé par défaut, avec le même
 
 ```bat
 hf download jesdga/Inkling-2-Mini-Basalt Inkling-2-Mini-NVFP4-DQ8.basalt --revision 3d27b47c40f290ecfbf3ae70265bddb65c2635c1 --local-dir models
-bin\basalt.exe serve models\Inkling-2-Mini-NVFP4-DQ8.basalt --gpu 0 --kv fp16 --vram-reserve-mib 700 --port 8080
+bin\basalt.exe serve models\Inkling-2-Mini-NVFP4-DQ8.basalt --gpu 0 --vram-reserve-mib 700 --port 8080
 ```
 
 **Le brouillon DFlash 2** : le [brouillon par blocs d'incoai](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) pour
@@ -709,18 +709,35 @@ le cache avant celui du tour de l'utilisateur.
 
 - **Vous pouvez parler au modèle et l'entendre répondre**, en français et en anglais, tout sur votre machine : [La
   voix](#la-voix). Elle est éteinte tant que vous ne l'allumez pas, dans About. Ce qui écoute et ce qui parle sont des
-  programmes à côté du moteur, jamais d'eux-mêmes sur la carte du modèle ; le code du moteur est celui de la v0.13, ligne
-  pour ligne : ses vitesses et ses réponses aussi.
+  programmes à côté du moteur, jamais d'eux-mêmes sur la carte du modèle.
 - **https à la même adresse et au même port** (`--https`, ou l'interrupteur d'About, **Voice**). Les navigateurs ne donnent le
   micro qu'aux pages en https : un téléphone en a besoin. Le serveur fait son propre certificat, ou prend le vôtre
   (`--https-cert`, `--https-key`) ; `http://` répond toujours comme avant. Voir
   [docs/running.md](docs/running.md#https-on-the-same-address---https) (en anglais).
 - **Les routes audio d'OpenAI** quand la voix est allumée, pour tout programme qui parle cette API : `/v1/audio/transcriptions`
   (texte, JSON, SRT ou VTT) et `/v1/audio/speech` (WAV, PCM, et avec ffmpeg MP3, Opus, AAC ou FLAC).
+- **Une réponse écrite à côté d'autres est celle qu'elle aurait été seule.** Avec plusieurs créneaux (le défaut sous Linux,
+  `--max-running` sous Windows), une réponse dont les voisines avaient fini repassait sur le chemin « seul », plus rapide, mais
+  y était relue depuis le début, message compris : le temps d'une lecture entière, et d'autres arrondis que les fenêtres qui
+  l'avaient écrite. Sur une V100, sur 80 réponses de Qwen3.6-35B-A3B à température 0 qui finissaient seules, 48 n'étaient pas
+  celles des mêmes demandes jouées seules. Elle continue maintenant où elle en était : aucune sur 80, aucune sur 48 tirées
+  avec une graine, aucune sur 24 avec le 27B.
+- **Les demandes qui attendent gardent leur rang.** Un moteur à un seul créneau (le défaut sous Windows) traite une demande à la
+  fois, et celle qui attendait plus de dix secondes repartait en queue : sept demandes passaient dans l'ordre 4 5 6 7 1 2 3.
+- **Une demande peut porter une `priority`** (le champ de vLLM : la plus petite passe d'abord, 0 par défaut), grâce à la pull
+  request n° 17 de b89703001. Derrière trois messages de 33 000 jetons sur le Qwen4, une petite question attendait 30,8 s, et
+  9,8 s avec elle. Sans elle : l'ordre d'arrivée, les mêmes réponses et les mêmes vitesses. Voir
+  [docs/running.md](docs/running.md#concurrent-requests) (en anglais).
+- **Trois réglages de plus dans la page** (About, **Engine settings**), chacun pour les modèles qui l'ont : la mémoire du
+  contexte d'Inkling 2 en 16 ou 8 bits (en 8 bits, un peu plus de la moitié de la place sur la carte ; messages lus aussi
+  vite, KLD moyenne 0,0034 contre 0,0029) ; le même texte à chaque fois pour le Flash-Next, Tinfield-1 et le Qwen4
+  (`--adapt-fixed`, 2 à 3 % plus lent) ; sous Linux, la table du modèle en RAM (`--ple-io ram`), pour un disque lent. Et dans
+  **Model and engine**, un interrupteur pour la recherche quotidienne d'une version plus récente.
 - **speech.cpp pour la V100** est dans l'archive Windows (`bin\speech.exe`), et l'image Docker le construit dans une étape à
   part (`--build-arg SPEECH_CPP=` s'en passe). Deux choix de ggml l'arrêtent sur une V100 : le serveur corrige le premier en
   le lançant, et le second est une option de compilation, dans [docs/voice.md](docs/voice.md#speechcpp-on-a-v100) (en
   anglais).
+- **Le code du moteur est celui de la v0.13, ligne pour ligne** : les changements sont dans le serveur et sa page.
 - **Lapilli 0.14.0** dans About et `/metrics`.
 
 ## Nouveautés de la v0.13
@@ -1191,7 +1208,7 @@ MIT, comme Basalt ([LICENSE](LICENSE)). Lapilli repose sur le travail d'autres p
   sur les cœurs tensoriels de la V100 (pull request n° 11), l'arrêt d'un moteur dont le verrou du pilote est incertain
   (pull request n° 6), tous les noyaux chargés au départ en mode peer (pull request n° 8) et le numéro de la requête
   d'un créneau (pull request n° 10) ; Paul Philippov : le rapport sur quatre V100 de 16 Go reliées par NVLink (pull
-  request n° 5).
+  request n° 5). b89703001 : la priorité d'une demande (pull request n° 17).
 - [Strata](https://github.com/Niko1221/Strata) de Niko1221 et des contributeurs de Strata (MIT) : l'origine de Basalt, et le
   noyau d'attention de lecture pour V100 utilisé ici.
 - [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT) : les produits dp4a des messages ; le résumé de conversation

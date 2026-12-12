@@ -289,8 +289,8 @@ const CHOIX_MOTEUR = {
     dire: () => tr("In 8-bit it takes a little over half the room on the card, so a longer context fits. Prompts are read as fast, and the answers are almost as exact (measured on a V100).",
       "En 8\u00a0bits, elle prend un peu plus de la moitié de la place sur la carte\u00a0: un contexte plus long tient. La lecture est aussi rapide, et les réponses presque aussi exactes (mesuré sur une V100).")},
   steady: {drapeau: "--adapt-fixed", ligne: "m-fixe-ligne", note: "m-fixe-note",
-    dire: () => tr("For the same request, at temperature 0 or with a seed. The experts then change places at fixed moments: writing is 2 to 3% slower. Off, they change as soon as they can, and the same request may end in other words.",
-      "Pour une même demande, à température 0 ou avec une graine. Les experts changent alors de place à des moments fixes\u00a0: l'écriture est 2 à 3\u00a0% plus lente. Éteint, ils en changent dès qu'ils le peuvent, et la même demande peut finir autrement.")},
+    dire: () => tr("At temperature 0 or with a seed, the same requests in the same order give the same text after each start. The experts then change places at fixed moments: writing is 2 to 3% slower.",
+      "À température 0 ou avec une graine, les mêmes demandes dans le même ordre donnent le même texte après chaque démarrage. Les experts changent alors de place à des moments fixes\u00a0: l'écriture est 2 à 3\u00a0% plus lente.")},
   table: {drapeau: "--ple-io", ligne: "m-table-ligne", note: "m-table-note",
     peut: (c) => { const l = ramLibre(); return l == null || l >= (c.gib || 0) + 4; },        // as the server counts it (service.TABLE_ROOM_GIB)
     dire: (c) => {
