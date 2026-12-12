@@ -22,6 +22,7 @@
 <p align="center">
   <a href="#the-models">Models</a> ·
   <a href="#images-and-video">Images and video</a> ·
+  <a href="#the-voice">Voice</a> ·
   <a href="#recommended-models">Downloads</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#whats-new-in-v013">What's new</a> ·
@@ -35,7 +36,8 @@ Upstream Basalt targets Blackwell (sm_120) only. Lapilli is for V100 cards only 
 `basalt.exe` runs seven of Basalt's nine model families on V100 cards, and fine-tunes of them made with Basalt's own converter;
 the server keeps Basalt's OpenAI and Anthropic APIs and serves the Lapilli page at `/` (Basalt's dashboard moves to
 `/dashboard`). The page's **Images** tab draws, edits and films, with sound, through
-[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on the same cards.
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on the same cards. And you can talk to
+the model and hear it answer ([The voice](#the-voice)).
 
 *Lapilli are the small fragments a volcano throws out: small pieces of basalt.*
 
@@ -115,6 +117,42 @@ choose a model in the tab, accept its licenses, click **Install**. The server do
 revisions measured here, checks each one by its SHA-256 and puts it in place; a cut download goes on where it stopped. Each
 model has its own license, and so do the text encoders some of them use: read them before you use what they make. Sizes,
 licenses, the setup by hand (Linux, your own files) and the server's options: [docs/images.md](docs/images.md).
+
+## The voice
+
+Click the microphone in the chat, and talk. It hears when you have finished, answers aloud, and stops when you interrupt it.
+What is said is written in the chat as a typed conversation is, and you can go on typing in it.
+
+Everything runs on your machine, beside the chat model, which does not change: what you said reaches it as a typed message
+does. Off, the default, the voice runs nothing.
+
+| Part | What it is | Where it runs |
+|---|---|---|
+| The ear | Cohere Transcribe 2.0 (Apache 2.0), 14 languages | the large one on a V100 the chat model does not use, else the small one on the processor |
+| The voice | 27 voices of Pocket TTS (MIT; each voice has its license) | the processor |
+| | or 9 voices of Qwen3-TTS (Apache 2.0) | a V100 the chat model does not use |
+| The end of a sentence | Silero VAD and Smart Turn for how the voice sounds, the words themselves for the rest | the processor |
+
+- **It starts to answer 0.7 s after your last word**, with Qwen3.6-35B-A3B on one V100, the ear on the other and the voice on
+  the processor: six questions, from the end of the sentence to the first sound of the answer, 0.70 to 0.78 s, and 1.4 s for
+  one that sounded unfinished.
+- **The chat model keeps its speed**: that model writes a conversation at 279 tokens/s without the voice, 277 with the ear and
+  a voice working without a pause on the other V100, 278 with both on the processor. On its own card they would take half of
+  its speed, so the server never puts them there by itself.
+- **It lets you think.** "I would like, um..." is not the end of a sentence: it waits. Of 846 requests people spoke to a bank,
+  it never took a finished one for an unfinished one.
+- **A sneeze is not a message.** Of 2,000 everyday noises, 27 ended in words; of 944 short sentences (80 by people, the others
+  by synthetic voices), one was lost.
+- **It does not answer itself.** Through a loudspeaker it hears its own voice come back and tells it from yours, so that you
+  can interrupt it without a headset. Tried in Chrome and Firefox, in a simulated room.
+- **French and English**, or either one: each answer is read by the voice of its own language.
+- **From a phone**: browsers give the microphone to https pages only, so the server also answers https, at the same address,
+  with one switch. On an iPhone, Safari refuses a page's WebSocket when the server made its own certificate: the conversation
+  then goes over plain requests, by itself.
+- **For your own programs**: OpenAI's `/v1/audio/transcriptions` and `/v1/audio/speech`.
+
+About, **Voice**, turns it on and downloads what it needs: 1 GB for one language, 2.8 GB with the large ear. Everything else,
+and what each part was measured at: [docs/voice.md](docs/voice.md).
 
 ## Recommended models
 
@@ -1039,7 +1077,8 @@ options (see their reports).
   `fit_max_tokens: true` cuts its `max_tokens` to the room the context leaves; a conversation that ends with an assistant
   message continues it; the page's engine settings (`/api/engine-settings`), with the default answers of the requests that
   set none and the drafts switch; once a day, a look for a newer Lapilli release (`--no-update-check` turns it off); images
-  and videos through `sd-server` (`/api/images`, and `POST /v1/images/generations`).
+  and videos through `sd-server` (`/api/images`, and `POST /v1/images/generations`); the voice (`/api/voice`, and OpenAI's
+  `/v1/audio/transcriptions` and `/v1/audio/speech`), and https at the same address (`--https`).
 - **The Lapilli page** at `/`, with its Images tab; Basalt's dashboard at `/dashboard`.
 
 The `BASALT_*` environment variables added by the port are the A/B switches used while measuring it; their defaults are the
@@ -1051,7 +1090,7 @@ Q5_K layout (and `auto` turns it on for the other models).
 ## Not tested
 
 NVLink with peer access on (a user ran it on four 16 GB cards: see their report); the models other than the Flash-Next,
-and the Images tab, on Linux; packs other than those above (and `IQ3_S`, `IQ3_XXS` and fine-tunes of the Flash-Next, run
+and the Images tab, on Linux; the voice on a V100 under Linux, and on an iPhone; packs other than those above (and `IQ3_S`, `IQ3_XXS` and fine-tunes of the Flash-Next, run
 by users); the `MX8` pack of Inkling 2 Mini; ERNIE-5.5-Flash and upstream's other models not listed above; NVFP4 packs
 of the Flash-Next family; the GDN mixer split between two cards that are not alike; a CPU without AVX2 (the AVX1 path,
 Igorxp5's, run by him on v0.12); a build with CUDA 12.8.
@@ -1083,6 +1122,13 @@ MIT, like Basalt ([LICENSE](LICENSE)). Lapilli stands on the work of others:
   Flash-Next pack's draft list leaves out tokens of the European languages, and that the DFlash 2 drafter pays on Inkling;
   its page of V100 figures, which [Benchmarks](docs/benchmarks.md) quotes.
 - [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by leejet (MIT): the `sd-server` of the Images tab.
+- The voice: [speech.cpp](https://github.com/nyosegawa/speech.cpp) by nyosegawa (MIT), which runs the ears and Qwen3-TTS;
+  [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) by Kyutai (MIT) and the people who recorded its voices;
+  [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) by Cohere Labs and
+  [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) by the Qwen team (Apache 2.0);
+  [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) and
+  [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) by Pipecat (BSD 2-Clause). Measured on MInDS-14 (PolyAI) and
+  FLEURS (Google), both CC BY 4.0, and ESC-50 (Karol J. Piczak, CC BY-NC 3.0): none of them is in the release.
 - The models' authors (Qwen, Google, DeepSeek, Tencent, Thinking Machines Lab, RadixArk, badtheorylabs, Wan-AI, Lightricks),
   and the packs and files: [ISTA-DASLab](https://huggingface.co/ISTA-DASLab) (the 192-expert Coder),
   [Unsloth](https://huggingface.co/unsloth) (the DSpark drafter, LTX-2.3 and other files in GGUF),

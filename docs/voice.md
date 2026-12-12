@@ -13,7 +13,7 @@ Back to the [README](../README.md).
 
 ## Turn it on
 
-In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 0.9 GB (what hears
+In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 1 GB (what hears
 that someone speaks, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and its SHA-256. Then
 click the microphone in the chat, or **Talk now** in the card.
 
