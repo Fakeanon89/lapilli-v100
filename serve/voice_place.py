@@ -30,7 +30,7 @@ class Engine:
 
 
 ENGINES = {e.name: e for e in (
-    Engine("cohere-nano", 1000, 650, True, 0.14),   # on the processor: 0.15 s for 3 s of speech, 0.4 s for 11
+    Engine("cohere-nano", 1000, 750, True, 0.14),   # on the processor: 0.15 s for 3 s of speech, 0.4 s for 11
     Engine("cohere", 2900, 2600, True, 0.14),       # on the processor: 0.5 s for 3 s
     Engine("pocket", None, 650, True),              # 8x real time, its first sound in 0.05 s
     Engine("pocket-24l", None, 1300, True),         # 2.6x real time

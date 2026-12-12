@@ -51,7 +51,7 @@ VOICES = {
 # Qwen3-TTS's speakers: the language of each, as its card says
 QWEN3 = {"aiden": "en", "dylan": "zh", "eric": "zh", "ono_anna": "ja", "ryan": "en", "serena": "zh", "sohee": "ko", "uncle_fu": "zh", "vivian": "zh"}
 QWEN3_MODELS = {"qwen3": "Qwen3-TTS 0.6B", "qwen3-1.7b": "Qwen3-TTS 1.7B"}     # the second follows an instruction on how to speak
-QWEN3_FIRST = {"fr": "serena", "en": "aiden"}        # the first one heard: 3% and 6% of words wrong as the large ear writes them, among the lowest
+QWEN3_FIRST = {"fr": "serena", "en": "aiden"}        # the first one heard: no word wrong in eight sentences, as the large ear writes them
 QWEN3_LANGUAGES = ("de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh")
 
 # what brings each voice to the same level (-22 dB where it speaks), in dB: they were 17 dB apart, measured on eight sentences in
