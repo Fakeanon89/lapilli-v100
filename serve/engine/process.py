@@ -373,7 +373,8 @@ class ProcessEngine:
                 except OSError:
                     pass
                 self.log = None
-            raise EngineStartError(f"the engine could not be started: {e}", log) from e
+            name = "" if e.filename else f" ({engine_bin})"                                  # (Lapilli) Windows does not say which file it misses
+            raise EngineStartError(f"the engine could not be started: {e}{name}", log) from e
         frame_pipes(self.proc, sink is not None or bool(stamped))
         proc = self.proc
         self.err_pump = None

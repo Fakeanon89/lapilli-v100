@@ -6,6 +6,7 @@ import json
 import os
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -152,6 +153,7 @@ class OverRequests:
 
     def __init__(self, port, start, headers=None, trusting=None):
         self.headers = headers or {}
+        self.one = threading.Lock()                          # a test may speak from a server's thread too; a connection takes one request at a time
 
         def connection():
             return http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=trusting) if trusting else http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -165,10 +167,11 @@ class OverRequests:
             self.up = connection()
 
     def post(self, body, ident=None):
-        self.up.request("POST", f"/api/voice/talk/{ident or self.id}", body, self.headers)
-        r = self.up.getresponse()
-        r.read()
-        return r.status
+        with self.one:
+            self.up.request("POST", f"/api/voice/talk/{ident or self.id}", body, self.headers)
+            r = self.up.getresponse()
+            r.read()
+            return r.status
 
     def send_text(self, text):
         self.post(HEAD.pack(b"T", len(text.encode())) + text.encode())
