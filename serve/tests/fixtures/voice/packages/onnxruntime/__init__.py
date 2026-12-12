@@ -1,5 +1,7 @@
 """A stand-in for ONNX Runtime, for the listening companion's tests: the speech detector hears speech in a loud frame, the
 end-of-sentence one says "over" unless the sound ends high (a question left in the air: its last samples are 9000)."""
+import os
+
 import numpy as np
 
 __version__ = "0.0-fake"
@@ -17,7 +19,7 @@ class SessionOptions:
 class InferenceSession:
     def __init__(self, path, options=None, providers=None):
         assert providers == ["CPUExecutionProvider"]
-        self.vad = "vad" in path
+        self.vad = "vad" in os.path.basename(path)            # not the whole path: a temporary folder may have these letters in its name
         open(path, "rb").close()                              # a missing file fails here, as the real one
 
     def run(self, names, feeds):
