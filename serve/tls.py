@@ -31,6 +31,7 @@ DAYS = 825                                   # the longest a certificate may las
 RENEW_DAYS = 30                              # made again when less than this is left
 FIRST_BYTE_S = 60.0                          # browsers open a connection ahead and say nothing for a while
 HANDSHAKE_S = 15.0
+STUCK_S = 60.0                               # a browser that reads nothing for this long is given up, as over http
 CHUNK = 1 << 16
 
 # ------------------------------------------------------------------------------------------------------------------ P-256
@@ -219,20 +220,23 @@ class Door:
         try:
             handle(here)
         finally:
-            for end in (lambda: here.shutdown(socket.SHUT_WR), here.close):
-                try:
-                    end()
-                except OSError:
-                    pass
+            try:
+                here.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            # what it wrote is sent before its end is closed: a request refused before it was read whole (a wrong key, a body too large)
+            # would take the answer with it
             t.join(timeout=HANDSHAKE_S)
+            here.close()
         return True
 
 
 def relay(tls: ssl.SSLSocket, plain: socket.socket) -> None:
     """Between a browser's TLS connection and the plain socket its handler uses, until the handler is done and what it wrote is
-    sent, or the browser is gone. One piece at a time each way: the slow side holds the other back."""
+    sent, or the browser is gone, or reads nothing more for a minute. One piece at a time each way: the slow side holds the other back."""
     down = up = b""                                          # for the handler; for the browser
     sends = writes = True                                    # the browser may still send; the handler may still write
+    read = time.monotonic()                                  # when the browser last took something of what waits for it
     try:
         tls.setblocking(False)
         plain.setblocking(False)
@@ -267,14 +271,18 @@ def relay(tls: ssl.SSLSocket, plain: socket.socket) -> None:
             if up:
                 try:
                     up = up[tls.send(up):]
-                    moved = True
+                    moved, read = True, time.monotonic()
                 except ssl.SSLWantWriteError:
                     flush = True
                 except ssl.SSLWantReadError:
                     hears = True
+                if time.monotonic() - read > STUCK_S:
+                    break
+            else:
+                read = time.monotonic()
             if not moved:
                 select.select([s for s, want in ((tls, hears), (plain, writes and not up)) if want],
-                              [s for s, want in ((tls, flush), (plain, bool(down))) if want], [], 30.0)
+                              [s for s, want in ((tls, flush), (plain, bool(down))) if want], [], min(30.0, STUCK_S))
         tls.settimeout(0.5)
         tls.unwrap()                                         # says goodbye: what came is whole
     except (OSError, ValueError):                            # gone, one side or the other

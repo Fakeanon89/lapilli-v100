@@ -89,6 +89,12 @@ class Echo(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers["Content-Length"])
+        if self.path == "/refused":                          # answered at once, its body never read, as a wrong key is
+            self.close_connection = True
+            self.send_response(401)
+            self.send_header("Content-Length", "20000")
+            self.end_headers()
+            return self.wfile.write(b"n" * 20_000)
         self.send_response(200)
         self.send_header("Content-Length", str(2 * n))
         self.end_headers()
@@ -149,6 +155,39 @@ class Relay(Case):
         r.close()
         c.close()
         self.assertTrue(Echo.left.wait(5))
+
+    def test_a_refusal_arrives(self):
+        trusting = self.trusting()
+        for size in (20, 60_000, 400_000):
+            for k in range(30):
+                s = trusting.wrap_socket(socket.create_connection(("127.0.0.1", self.httpd.server_port), timeout=10), server_hostname="127.0.0.1")
+                with contextlib.suppress(OSError):           # it may close before all is sent
+                    s.sendall(f"POST /refused HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n".encode())
+                    s.sendall(b"x" * size)
+                out = b""
+                with contextlib.suppress(OSError):
+                    while b := s.recv(PIECE):
+                        out += b
+                s.close()
+                self.assertTrue(out.startswith(b"HTTP/1.1 401") and out.endswith(b"n" * 20_000), (size, k, out[:60], len(out)))
+
+    def test_a_browser_that_stops_reading(self):
+        before, data = threading.active_count(), bytes(1 << 20)
+        s = self.trusting().wrap_socket(socket.create_connection(("127.0.0.1", self.httpd.server_port), timeout=10), server_hostname="127.0.0.1")
+        self.addCleanup(s.close)
+
+        def send():
+            with contextlib.suppress(OSError):
+                for _ in range(30):
+                    s.sendall(data)
+        with mock.patch.object(tls, "STUCK_S", 0.5):
+            s.sendall(f"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {30 << 20}\r\n\r\n".encode())
+            t = threading.Thread(target=send, daemon=True)               # and it never reads the 60 MB that come back
+            t.start()
+            end = time.monotonic() + 10
+            while threading.active_count() > before and time.monotonic() < end:
+                time.sleep(0.05)
+        self.assertLessEqual(threading.active_count(), before)
 
     def test_one_that_does_not_trust_it(self):
         out = io.StringIO()
