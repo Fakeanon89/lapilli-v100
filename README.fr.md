@@ -149,10 +149,11 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
   travail sans pause sur l'autre V100, 278 avec les deux sur le processeur. Le Flash-Next, qui calcule lui aussi des experts sur
   le processeur, passe de 96 à 95. Sur sa propre carte, elles lui prendraient la
   moitié de sa vitesse : le serveur ne les y met jamais de lui-même.
-- **Elle vous écoute, vous, et pas la télé.** Un micro entend toute la pièce : avec une télé allumée, 180 de ses mots étaient
-  écrits chaque minute. Le mode vocal suit la voix qui commence la conversation, ou la vôtre une fois enregistrée dans la page
-  (quelques phrases, gardées sur votre machine) : par-dessus une télé française 12 dB plus faible que la personne, @@PHRASES@@ phrases
-  entendues, et @@TELE@@. Dans une pièce calme, l'oreille reçoit votre micro tel quel.
+- **Elle vous écoute, vous, et pas la télé.** Un micro entend toute la pièce : avec une télé française, 12 dB plus faible que la
+  personne, 116 de ses mots étaient écrits chaque minute, et la réponse attendait 8 s qu'elle se taise. Le mode vocal suit la voix
+  qui commence la conversation, ou la vôtre une fois enregistrée dans la page (quelques phrases, gardées sur votre machine). Avec
+  une voix enregistrée, les 60 phrases de 12 personnes ont toutes été entendues par-dessus cette télé, 12 % de leurs mots faux
+  (2 % sans elle), et aucun message n'est venu de la télé. Dans une pièce calme, l'oreille reçoit votre micro tel quel.
 - **Elle vous laisse réfléchir.** « Je voudrais, euh… » n'est pas une fin de phrase : elle attend. Sur 846 demandes de vraies
   personnes à une banque, elle n'a jamais pris une phrase finie pour une phrase en suspens.
 - **Un éternuement n'est pas un message.** Sur 2 000 bruits de tous les jours, 27 ont fini en mots ; sur 944 phrases courtes (80
@@ -165,7 +166,7 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
   certificat : la conversation passe alors seule par de simples requêtes.
 - **Pour vos programmes** : `/v1/audio/transcriptions` et `/v1/audio/speech` d'OpenAI.
 
-About, **Voice**, l'allume et télécharge ce qu'il lui faut : 1 Go pour une langue, 2,8 Go avec la grande oreille. Tout le
+About, **Voice**, l'allume et télécharge ce qu'il lui faut : 1,1 Go pour une langue, 2,9 Go avec la grande oreille. Tout le
 reste, et les mesures de chaque partie : [docs/voice.md](docs/voice.md) (en anglais).
 
 ## Modèles recommandés

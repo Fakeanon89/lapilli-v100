@@ -143,10 +143,11 @@ does. Off, the default, the voice runs nothing.
   a voice working without a pause on the other V100, 278 with both on the processor. The Flash-Next, which computes experts
   on the processor too, goes from 96 to 95. On its own card they would take half of
   its speed, so the server never puts them there by itself.
-- **It listens to you, not to the television.** A microphone hears the whole room: with a television on, 180 of its words a
-  minute were written down. The voice mode follows the voice that starts the conversation, or yours once you have recorded it in
-  the page (a few sentences, kept on your machine): over a French television 12 dB under the person, @@PHRASES@@ sentences were
-  heard, and @@TELE@@. In a calm room the ear gets your microphone as it is.
+- **It listens to you, not to the television.** A microphone hears the whole room: with a French television on, 12 dB under the
+  person, 116 of its words were written down each minute, and the answer waited 8 s for it to be silent. The voice mode follows
+  the voice that starts the conversation, or yours once you have recorded it in the page (a few sentences, kept on your machine).
+  With a recorded voice, all 60 sentences of 12 people were heard over that television, 12% of their words wrong (2% without it),
+  and no message came from the television. In a calm room the ear gets your microphone as it is.
 - **It lets you think.** "I would like, um..." is not the end of a sentence: it waits. Of 846 requests people spoke to a bank,
   it never took a finished one for an unfinished one.
 - **A sneeze is not a message.** Of 2,000 everyday noises, 27 ended in words; of 944 short sentences (80 by people, the others
@@ -159,7 +160,7 @@ does. Off, the default, the voice runs nothing.
   then goes over plain requests, by itself.
 - **For your own programs**: OpenAI's `/v1/audio/transcriptions` and `/v1/audio/speech`.
 
-About, **Voice**, turns it on and downloads what it needs: 1 GB for one language, 2.8 GB with the large ear. Everything else,
+About, **Voice**, turns it on and downloads what it needs: 1.1 GB for one language, 2.9 GB with the large ear. Everything else,
 and what each part was measured at: [docs/voice.md](docs/voice.md).
 
 ## Recommended models

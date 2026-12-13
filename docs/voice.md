@@ -13,9 +13,9 @@ Back to the [README](../README.md).
 
 ## Turn it on
 
-In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 1 GB (what hears
-that someone speaks, whose voice it is, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and its SHA-256. Then
-click the microphone in the chat, or **Talk now** in the card.
+In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 1.1 GB (what
+hears that someone speaks, whose voice it is, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and
+its SHA-256. Then click the microphone in the chat, or **Talk now** in the card.
 
 - **Hands free** (the default): it hears when you have finished, and answers. Speak while it talks and it stops to listen.
 - **Push to talk**: hold the orb, or the space bar, while you speak. The third of a second before is heard too: one often speaks a moment
@@ -52,15 +52,39 @@ The ear, the end of your sentence and the interruptions are then made of that vo
 keep your turn open, and does not cut the answer. Where nobody else speaks, the ear gets your microphone's sound as it is: in a calm room the
 filter only says whose voice it is, from the other end of the room too.
 
-TABLE
+Measured with the server's own code: 12 people who read in French (Multilingual LibriSpeech; none of them was used to set it), in simulated
+rooms, over French news and talk shows (MediaSpeech). The sentences heard, of 60; the words wrong in them; the time from the last word to the
+end of the turn (the median):
+
+| The television | Everyone (no filter) | One voice | My voice |
+|---|---|---|---|
+| off | 60, 2% wrong, 0.5 s | 60, 2% wrong, 0.5 s | 60, 2% wrong, 0.5 s |
+| 20 dB under the person | mixed with 96 of its words a minute, 4.7 s | 60, 8% wrong, 0.5 s | 60, 5% wrong, 0.5 s |
+| 12 dB under | mixed with 116, 8.4 s | 58, 26% wrong, 0.5 s | 60, 12% wrong, 0.5 s |
+| 6 dB under | mixed with 139, 9.1 s | 57, 64% wrong, 0.6 s | 59, 15% wrong, 0.5 s |
+| as loud as the person | mixed with 153, 9.7 s | 46, more wrong than right, 0.6 s | 60, 37% wrong, 0.5 s |
+
+In the 36 minutes of television between those sentences, it made 2 messages of its own with **My voice**, both when it was as loud as the
+person, and 13 with **One voice**, 8 of them then. **One voice** loses more because a television that is on when the conversation opens may be
+the voice that starts it: that is when to record yours.
+
+The same way, without a television:
+
+- **someone else, as near as you** (36 pairs of people): **My voice** heard the 180 sentences (5% wrong) and took 36 of the other one's 205 for
+  messages; **One voice** heard 169, and took 66;
+- **you, from the other end of the room**, 18 dB lower (18 people): 89 sentences of 90 with **My voice**, 85 with **One voice**;
+- **an everyday noise** (a washing machine, the rain, an engine: 17 of them), 12 dB under you: the 85 sentences, 6% wrong, as without a
+  filter; 6 dB under: 83 and 84 of them, 14% wrong, where no filter gives 85 and 12%;
+- **one word alone**, « Oui », « Stop ! » (27 synthetic voices): 260 of 270, as without a filter. A sneeze, a dog or a door is refused four
+  times in ten, being like nobody; the rest of them are caught as before, by the ear.
 
 When someone spoke as near as you and was not heard, the page says so for a few seconds: **That was me** has them listened to, from the words
 they have just said. When others talk again and again, it offers **My voice**, or to record it. A recording stays in the voice folder
 (`people/`), as sound, so that you can hear whose it is; the card plays it and removes it.
 
-The filter runs on the processor, and takes COST of one core of an i9-14900K while someone speaks, next to nothing in a quiet room. A processor
-that cannot keep up with it says so, and everyone is heard. With the filter the page turns off the browser's own gain, which turns a
-television up by 15 to 20 dB each time you are silent (measured in Chromium).
+The filter runs on the processor: 0.6 s of one core of an i9-14900K for each second in which someone speaks, 0.7 s when every core is busy,
+next to nothing in a quiet room. Where the processor cannot keep up with it, the page says so, and everyone is heard. With the filter the
+page turns off the browser's own gain, which turns a television up by 15 to 20 dB each time you are silent (measured in Chromium).
 
 ## What listens, and what speaks
 
