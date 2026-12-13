@@ -7,7 +7,9 @@ spoken conversation is a conversation like the others, read and heard at once; a
 From the client, text messages are JSON, binary ones are the microphone's sound (16 kHz, 16-bit, mono, pieces of any size):
     {"type": "start", "key": K, "lang": "fr", "hold": false}   first, once; the key when the server has one; lang: the setting's
                                                                by default; hold: push to talk; "tongue": with "auto", the
-                                                               language it probably starts in (the page's)
+                                                               language it probably starts in (the page's); "after": the "talk" of
+                                                               the conversation to go on with, whose link broke: it listens to the
+                                                               same voice, and keeps its name
     {"type": "playing", "on": true, "late": 0.04}              the voice is heard now, or no longer: it takes more to interrupt it;
                                                                late: the seconds its loudspeaker takes
     {"type": "played", "id": 3, "s": 4.2}                      seconds of answer 3 heard so far
@@ -18,7 +20,11 @@ From the client, text messages are JSON, binary ones are the microphone's sound 
     {"type": "listen"}                                         "other" was wrong: that voice is the one to listen to, and what it said
                                                                is heard
 To the client:
-    {"type": "ready", "rate": 24000, "ear": {...}, "voice": ..., "who": ...}   it listens; who: "known", "near", or "": to everyone
+    {"type": "alive"}                                          every ALIVE_S, from the first moment: a client that gets nothing for
+                                                               longer has lost its link, though nothing may tell it so for minutes
+    {"type": "ready", "rate": 24000, "ear": {...}, "voice": ..., "who": ...}   it listens; who: "known", "near", or "": to everyone;
+                                                               "talk": its name, for "after"; "same": it goes on with another, and
+                                                               follows the same voice
     {"type": "speech"}                                         someone speaks (again): hold the voice
     {"type": "echo"}                                           once: the microphone hears the voice, nothing takes it out
     {"type": "silence"}                                        it was not speech after all: the voice may go on
@@ -34,6 +40,7 @@ To the client:
                                                                empty text: no word was heard
     {"type": "saying", "id": 3, "k": 0, "text": "..."}         the sentence whose sound follows
     binary: id and k (4 bytes each, little-endian), then 16-bit mono samples at `rate`
+    {"type": "sent", "id": 3, "k": 0}                          that was all its sound
     {"type": "spoken", "id": 3}                                answer 3 has been said whole (its sound is all sent)
     {"type": "error", "what": "ear", "code": ..., "message": ...}   it goes on without that sentence ("voice": without the sound
                                                                of the rest of that answer; "message": without what it speaks of; with
@@ -46,6 +53,7 @@ import collections
 import contextlib
 import json
 import queue
+import secrets
 import struct
 import threading
 import time
@@ -59,7 +67,7 @@ from serve.voice_text import Sentences, guess_language, meant, spoken
 from serve.voice_turn import Timing
 
 SILENT_S = 45.0                              # a client that says nothing for this long, pings included, has left
-BEAT_S = 15.0                                # between two pings
+ALIVE_S, PING = 4.0, 4                       # between two signs of life; one in so many comes with a ping, which the client's side answers
 KEPT_S = 70                                  # seconds of sound kept: the longest turn and what precedes it
 AHEAD_S = 12.0                               # how far the voice goes ahead of what was heard: an interruption wastes no more
 SAID_RIGHT, SAID_WELL = 0.9, 0.6             # a sentence that the ear writes less alike than this is said again; the second time, this is enough: a
@@ -95,6 +103,8 @@ def silence_to_wait(p: float, left: bool, patience: float) -> float:
 class Session:
     def __init__(self, voice, ws):
         self.voice, self.ws = voice, ws
+        self.name = secrets.token_urlsafe(12)                # only its client knows it
+        self.same = False                                    # it goes on with another, and follows the same voice
         self.lang = self.tongue = ""                         # the setting it listens with; the language it answers in
         self.hold = False
         self.mic = None
@@ -107,8 +117,9 @@ class Session:
         self.judged = threading.Condition()                  # (guards them: the thread that brings them serves every conversation)
         self.who = ""                                        # who it listens to: "known", "near", or everyone
         self.slowed = False                                  # this processor could not keep up with the filter
-        self.sample, self.clean = b"", False                 # of the voice that began, and whether nobody else is in it: whom to follow if the
-                                                             # detectors stop by themselves
+        # the voice that began: its sample, whether nobody else is in it, what was learned of it since: whom to follow if the detectors stop by
+        # themselves, or in the conversation that goes on with this one
+        self.sample, self.clean, self.learned = b"", False, None
         self.lost: list[float] = []                          # when they stopped
         self.opened, self.given = 0.0, 0                     # when the microphone was opened; the samples it has given since
         self.fast = False                                    # it gave more than time does, which was said
@@ -144,14 +155,19 @@ class Session:
     def run(self, start: dict) -> None:
         """The whole conversation, in the connection's own thread; start: the client's first message, its key checked."""
         workers = []
-        try:
-            self._begin(start)
-            for f in (self._listen, self._speak, self._beat):
+
+        def work(*fs) -> None:
+            for f in fs:
                 workers.append(threading.Thread(target=self._work, args=(f,), daemon=True, name="voice-" + f.__name__.strip("_")))
                 workers[-1].start()
+        try:
+            work(self._beat)                                 # its companions may take a while to start
+            self._begin(start)
+            work(self._listen, self._speak)
             ear = self.voice.ear_now
             self.tell("ready", rate=RATE_OUT, lang=self.lang, tongue=self.tongue, hold=self.hold,
-                      ear=ear[1].as_dict() if ear else None, voice=self.voice.settings["voice"][self.tongue], who=self.who)
+                      ear=ear[1].as_dict() if ear else None, voice=self.voice.settings["voice"][self.tongue], who=self.who,
+                      talk=self.name, same=self.same and self.who == "near")
             if self.lost and self.voice.broken:              # the filter, as it opened
                 self.tell("voice", how="failed", who="")
             while not self.over.is_set() and (m := self.ws.receive()) is not None:
@@ -198,7 +214,7 @@ class Session:
             langs = [*first, *C.LANGUAGES]
             self.tongue = next((x for x in langs if self.voice.speaks(x)), langs[0])
         self.hold = bool(start.get("hold", not s["hands_free"]))
-        self.voice.enter(self)
+        self.voice.enter(self, start.get("after"))
         self.voice.warm(self.tongue)
         self._open()
 
@@ -246,7 +262,7 @@ class Session:
             self.mic = detectors.microphone(lambda e: self._event(e) if self.now is now else None,
                                             lambda at, pcm: self._only(at, pcm) if self.now is now else None,
                                             voices, hold=self.hold, patience=self.voice.settings["patience"],
-                                            **({"who": self.who, "clean": self.clean} if self.who else {}))
+                                            **({"who": self.who, "clean": self.clean, "learned": self.learned} if self.who else {}))
         if self.heard_now:
             self.mic.playing(True)
 
@@ -308,6 +324,22 @@ class Session:
         except CompanionError:                               # the detectors have just stopped: _listen opens them again
             pass
 
+    def broken(self) -> None:
+        """Its link broke, and its client is back with another: nothing more is said here, nor waited for."""
+        self.over.set()
+        self.events.put(None)
+        self.ws.drop()
+        with self.cv:
+            self.cv.notify_all()
+
+    def goes_on(self, name: str, sample: bytes, clean: bool, learned: dict | None) -> None:
+        """Before it opens: the conversation it goes on with, and the voice that one followed, if any. The name stays: this link may break
+        too, before its client knows of it."""
+        self.name, self.sample, self.clean, self.learned, self.same = name, sample, clean, learned, bool(sample)
+
+    def followed(self) -> tuple:
+        return self.sample, self.clean, self.learned
+
     def end(self, why: str) -> None:
         """This side ends the conversation (the mode turned off, the server stopping)."""
         self.tell("bye", why=why)
@@ -315,11 +347,15 @@ class Session:
         self.ws.close(1001, why)
 
     def _beat(self) -> None:
-        while not self.over.wait(BEAT_S):
-            try:
-                self.ws.ping()
-            except (OSError, ConnectionError):
-                return
+        n = 0
+        while not self.over.wait(ALIVE_S):
+            self.tell("alive")
+            n += 1
+            if n % PING == 0:
+                try:
+                    self.ws.ping()
+                except (OSError, ConnectionError):
+                    return
 
     # ------------------------------------------------------------------------------------------------------ listening
     def _hears(self, pcm: bytes) -> None:
@@ -400,6 +436,9 @@ class Session:
             if kind == "voice":                              # whatever the turn under way is
                 self._follows(e)
                 continue
+            if kind == "learned":
+                self.learned = {k: e[k] for k in ("print", "weight", "here", "level")}
+                continue
             if kind == "start":
                 over = self.heard_now or self.quiet_at is not None and self.position() - self.quiet_at < ECHO_AFTER_S * RATE_IN
                 nobody = self._is_echo()
@@ -465,7 +504,7 @@ class Session:
             self.slowed = True
             self.voice.too_slow()
         elif self.who == "near":
-            self.sample, self.clean = self.cut(e["from"], e["to"]), e["clean"]
+            self.sample, self.clean, self.learned = self.cut(e["from"], e["to"]), e["clean"], None
         self.tell("voice", how=e["how"], who="" if e["how"] == "slow" else self.who)
 
     def _mine(self, e: dict, said: dict | None, kept: tuple | None) -> bool:
@@ -540,7 +579,8 @@ class Session:
         self.events.put({"e": "anew"})
 
     def _anew(self) -> None:
-        mic, self.lost, self.sample, self.clean = self.mic, [], b"", False         # nobody is followed yet
+        mic, self.lost = self.mic, []
+        self.sample, self.clean, self.learned = b"", False, None                   # nobody is followed yet
         try:
             self._open()
             mic.close()
@@ -655,6 +695,8 @@ class Session:
                         self.ws.send_binary(struct.pack("<II", ident, k) + pcm)
                         with self.cv:
                             self.sent[ident] = self.sent.get(ident, 0.0) + len(pcm) / 2 / RATE_OUT
+                    else:
+                        self.tell("sent", id=ident, k=k)
                 finally:
                     sound.close()                            # interrupted: the companion stops computing it
             except (VoiceError, CompanionError) as e:

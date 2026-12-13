@@ -126,6 +126,9 @@ class Client:
             m = (*struct.unpack("<II", m[:8]), m[8:])
         else:
             m = json.loads(m)
+            if m["type"] == "alive":
+                self.alive = getattr(self, "alive", 0) + 1
+                return self.next()
         self.got.append(m)
         return m
 

@@ -17,6 +17,7 @@ import numpy as np
 from serve.tests import test_voice_session as S
 from serve.tests.voice_fakes import SMALL_EAR, sound
 from serve.tests.voice_room import ME, OTHER, RATE, TV, room, voice
+from serve.util.websocket import BACK
 from serve.voice_companions import Detectors, Microphone
 from serve.voice_people import MOST, People
 from serve.voice_session import LEAD_S
@@ -280,6 +281,69 @@ class Filtered(S.Case):
         c.until("heard")
         self.assertEqual([round(s, 1) for s in self.heard(c)][1:], [2.0])
         self.assertEqual(c.kinds().count("voice"), 1)
+
+    def cut(self, c):
+        """The client's link breaks: nothing says goodbye."""
+        c.ws.sock.shutdown(socket.SHUT_RDWR)
+        self.until(lambda: c.ready["talk"] not in [s.name for s in self.voice.sessions])
+
+    def goes_on(self, after, same):
+        """Another link: someone else speaks first, then the person."""
+        c = self.client(after=after)
+        self.assertEqual((c.ready["who"], c.ready["same"]), ("near", same))
+        c.hear(room(5, (OTHER, 1, 2, 0.16)).tobytes(), room(5, (ME, 1, 1.4, 0.16)).tobytes())
+        c.until("heard")
+        self.assertEqual(round(self.heard(c)[0], 1), 2.0 if same else 2.6)   # the person's words, or the other's
+        return c
+
+    def test_a_link_that_broke(self):
+        c = self.client()
+        self.assertFalse(c.ready["same"])
+        self.learned(c)
+        c.hear(room(5, (ME, 1, 2.4, 0.16)).tobytes())                        # a turn teaches more of it
+        c.until("heard")
+        self.cut(c)
+        self.assertEqual(sorted(self.voice._cut[c.ready["talk"]][1][2]), ["here", "level", "print", "weight"])
+        name = c.ready["talk"]
+        again = self.goes_on(name, True)
+        self.assertEqual(again.ready["talk"], name)                          # the same conversation
+        other = self.goes_on(name, True)                                     # the link broke again, before the client had heard of it
+        self.assertEqual([s.name for s in self.voice.sessions], [name])
+        self.cut(other)
+        self.goes_on(name, True)
+
+    def test_a_dead_link_that_this_server_has_not_noticed(self):
+        c = self.client()
+        self.learned(c)
+        others = [self.client() for _ in range(3)]                           # as many as there may be
+        d = self.client(after=c.ready["talk"])
+        self.assertTrue(d.ready["same"])
+        self.assertEqual(len(self.voice.sessions), 4)
+        self.assertEqual(c.until("closed")["type"], "closed")
+        self.until(lambda: len(self.voice.detectors.mics) == 4)              # and it left the detectors
+        self.assertEqual(self.voice._cut, {})
+        for x in (d, *others):
+            x.hear(room(3, (ME, 0.5, 1.4, 0.16)).tobytes())
+            x.until("heard")
+
+    def test_the_voice_of_one_who_left_is_not_kept(self):
+        for leave, kept in ((lambda c: c.ws.close(1000), False), (lambda c: c.ws.close(BACK), True), (lambda c: c.ws.sock.close(), True)):
+            c = self.client()
+            self.learned(c)
+            leave(c)
+            c.ws.rfile.close()
+            self.until(lambda: not self.voice.sessions)
+            self.assertEqual(c.ready["talk"] in self.voice._cut, kept)
+        with mock.patch("serve.voice.BACK_S", 0.0):
+            self.goes_on(c.ready["talk"], False)                             # too late
+        self.assertEqual(self.voice._cut, {})
+
+    def test_after_what_never_was(self):
+        for after in ("", "x", 3, [], {}, None, True):
+            c = self.client(after=after)
+            self.assertFalse(c.ready["same"], after)
+            self.cut(c)
+        self.assertEqual(self.voice._cut, {})                                # nobody was followed: nothing to keep
 
     def test_changed_during_a_conversation(self):
         """Who it listens to is changed on the page, where the conversation goes on: from the next sentence."""

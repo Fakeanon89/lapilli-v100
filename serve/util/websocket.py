@@ -20,6 +20,7 @@ import threading
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CONT, TEXT, BINARY, CLOSE, PING, PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 MESSAGE_MAX = 1 << 20                        # bytes of one message, its fragments together
+BACK = 4000                                  # a client's close code (4000 to 4999 are the applications'): its link is dead, it comes back by another
 # the codes a peer may send in a close frame (RFC 6455, 7.4); 1004 to 1006 and 1015 are never on the wire
 _CLOSE_OK = frozenset((1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014))
 
@@ -69,6 +70,18 @@ class WebSocket:
         self.closing = False                     # our close frame went out
         self.closed = False                      # nothing more can be read
         self.close_code: int | None = None       # the peer's, or ours when it broke the protocol
+
+    @property
+    def goodbye(self) -> bool:
+        """Whether the peer left on purpose, once receive() gave None: not a link that broke."""
+        return self.close_code not in (None, BACK)
+
+    def drop(self) -> None:
+        """The link is dead: whoever reads or writes it is let go at once. Nothing is said to the peer."""
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:                          # closed already
+            pass
 
     # -------------------------------------------------------------------------------------------------- sending
     def _send(self, opcode: int, payload: bytes) -> None:

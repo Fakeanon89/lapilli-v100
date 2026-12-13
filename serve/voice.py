@@ -35,6 +35,7 @@ IDLE_S = 600.0                               # the companions stop after this lo
 BUSY_S = 30.0                                # how long one more voice waits for one of those that speak to end its sentence
 WATCH_S = 5.0
 SESSIONS_MAX = 4                             # conversations at once: each microphone, the ear and the voice are shared
+BACK_S = 90.0                                # a conversation whose link broke is gone on with until then
 SLOW = 2                                     # after this many conversations in a row whose filter this processor could not keep up with, the
                                              # filter nobody asked for ("near") is left out, until it is asked for
 MOUTHS_MAX = 2                               # voices kept started: the one in use, and the one before (or another language's); Qwen3-TTS's
@@ -184,6 +185,7 @@ class Voice:
         self.slow = 0                                        # conversations in a row whose filter this processor could not keep up with
         self.broken = False                                  # it stopped the detectors, twice: everyone is heard until it is asked for again
         self._sessions_lock = threading.Lock()
+        self._cut: dict[str, tuple] = {}                     # the name of a conversation whose link broke -> (when, what it knew of the voice it followed)
         self._work = 0                                       # requests being answered outside a conversation (at_work)
         self._silent = threading.Condition(self._locks["mouth"])               # a voice has ended its sentence
         self.used = time.monotonic()
@@ -769,6 +771,7 @@ class Voice:
     def _watch(self) -> None:
         while not self._closing.wait(WATCH_S):
             with self._sessions_lock:                        # held while they stop: who comes meanwhile starts them again
+                self._forget()
                 if self.sessions or self._work:
                     self.used = time.monotonic()
                 if time.monotonic() - self.used <= IDLE_S or not any(self.running().values()):
@@ -785,16 +788,31 @@ class Voice:
         self.stop()
 
     # ------------------------------------------------------------------------------------------------------ the sessions
-    def enter(self, session) -> None:
+    def enter(self, session, after=None) -> None:
+        """after: the name of the conversation it goes on with, whose link broke: this server may not have noticed yet."""
         with self._sessions_lock:
             if not self.on:
                 raise VoiceError("the voice mode is off: turn it on in About > Voice", "off")
+            before = next((s for s in self.sessions if s.name == after), None)
+            if before is not None:
+                self.sessions.discard(before)
+                before.broken()
+                session.goes_on(after, *before.followed())
+            self._forget()
+            if isinstance(after, str) and after in self._cut:
+                session.goes_on(after, *self._cut.pop(after)[1])
             if len(self.sessions) >= SESSIONS_MAX:
                 raise VoiceError(f"{SESSIONS_MAX} voice conversations are open on this server already", "busy")
             self.sessions.add(session)
 
+    def _forget(self) -> None:
+        """Nobody came back to these conversations. (Under the sessions' lock.)"""
+        self._cut = {k: x for k, x in self._cut.items() if time.monotonic() - x[0] < BACK_S}
+
     def left(self, session) -> None:
         with self._sessions_lock:
+            if session in self.sessions and session.sample and not session.ws.goodbye:
+                self._cut[session.name] = time.monotonic(), session.followed()
             self.sessions.discard(session)
         if session.who and not session.slowed and session.position() > 60 * RATE_IN:
             self.slow = 0                                    # it was a moment when the processor had too much to do

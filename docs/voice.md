@@ -33,12 +33,16 @@ Safari, on an iPhone or an iPad, accepts the page after its warning and then ref
 The conversation then goes over plain requests by itself, a tenth of a second later. We have no iPhone: this was tried in WebKit, Firefox and
 Chromium on a computer, the WebSocket refused.
 
+**When the Wi-Fi stalls**, nothing is closed, and a browser may take minutes to know it. So the server says something every four seconds, and a
+page that gets nothing for ten opens another connection by itself. The conversation goes on: the same voice is listened to, and the answer
+resumes at the sentence that was cut. After thirty seconds without the server, the page says so and gives the keyboard back.
+
 ## Who it listens to
 
 A microphone hears a television, and everyone in the room. **Who it listens to**, in the card, says what becomes of them:
 
-- **One voice** (the default): the voice that starts the conversation. Nothing is to be recorded: its first words are its sample, and are
-  forgotten with the conversation.
+- **One voice** (the default): the voice that starts the conversation. Nothing is to be recorded: its first words are its sample, kept in
+  memory only, and forgotten with the conversation.
 - **My voice**: the voices recorded on this machine, and no other. You read a few sentences once, in the card, with the microphone you use.
   Up to eight people can be recorded, and each is heard in turn (a short word over the model's voice, from another than the last one heard,
   may be missed). **With a television on, this is the one to choose**: nothing then depends on who speaks first.

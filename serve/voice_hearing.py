@@ -188,6 +188,13 @@ class Voice:
         """How loud it is in this microphone."""
         self.level, self.gain = loud, gain(loud)
 
+    def learned(self) -> dict:
+        return {"print": [round(float(x), 5) for x in self.print], "weight": self.weight, "here": self.here, "level": self.level}
+
+    def recall(self, learned: dict) -> None:
+        self.print, self.weight, self.here = np.array(learned["print"], dtype=np.float32), learned["weight"], learned["here"]
+        self.hear(learned["level"])
+
 
 class _Making:
     """A voice being made ready beside the microphone's work: its network hears again the sound it begins in."""
@@ -225,6 +232,8 @@ class Hearing:
       {"e": "voice", "how", "from", "to", "clean"}    who is listened to has changed: "first", "louder", "known", "asked"; from, to: where
                                                       that voice was heard; clean: nobody else was there. "slow": everyone, this processor
                                                       cannot keep up with the filter
+      {"e": "learned", "print", "weight", "here", "level"}    "near": what its turns have taught of that voice since; given back with its
+                                                      sample ("learned"), it is known as well by another microphone
     and give(position, sound) gives that voice alone (int16), for the ear: what it says of a position replaces what it said before."""
 
     def __init__(self, tools: Tools, want: dict, say, give=None, voices=()):
@@ -266,6 +275,8 @@ class Hearing:
             x = voices[0][: len(voices[0]) // FRAME * FRAME]  # followed it
             self.voice = Voice(tools, nearest(x, np.array([db(f) for f in x.reshape(-1, FRAME)])), True)
             self.voice.calm = want.get("clean") is True
+            if want.get("learned"):
+                self.voice.recall(want["learned"])
         if self.voice is not None:
             self.stream = tools.isolator.stream(self.voice.kept)
 
@@ -574,6 +585,8 @@ class Hearing:
         # took nothing away
         if who["s"] >= 1.0 and (who["like"] >= 0.55 or not self.voice.calm and self.voice.weight < 4 and who["taken"] < 1.0 and abs(who["under"]) < 4.0):
             self.voice.learn(mark, who["s"], who["db"])
+            if self.who == "near":
+                self.say({"e": "learned", **self.voice.learned()})
         elif self.voice.level is None:
             self.voice.hear(who["db"])
         return True

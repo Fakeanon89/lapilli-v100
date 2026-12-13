@@ -1,5 +1,6 @@
 """(Lapilli, v0.14, the voice) Who in the room is heard: a television that never stops, someone nearer, two people, a button held down; with
 the stand-ins of voice_room.py."""
+import json
 import random
 import threading
 import unittest
@@ -411,6 +412,20 @@ class Near(Room):
         self.assertTrue(all(b <= e + 0.5 for (_, b), e in zip(turns, (7, 12))), turns)
         self.assertEqual(np.abs(self.alone[turns and int(turns[0][0] * RATE): int(3.9 * RATE)]).max(initial=0), 0)
 
+    def test_another_microphone_knows_the_voice_as_well(self):
+        """Its sample, and what its turns have taught since: the link of a conversation broke, or the detectors stopped."""
+        self.hear(room(16, (ME, 1, 2, 0.4), (ME, 6, 3, 0.2), (ME, 11, 3, 0.2)), {"who": "near"})
+        kept, one = [e for e in self.said if e["e"] == "learned"], self.h.voice
+        self.assertGreaterEqual(len(kept), 2)
+        self.assertGreater(one.weight, 7)
+        want = {"who": "near", "clean": True, "learned": {k: x for k, x in json.loads(json.dumps(kept[-1])).items() if k != "e"}}
+        for learned, as_well in ((want, True), ({**want, "learned": None}, False)):
+            self.hear(room(8, (OTHER, 1, 2, 0.2), (ME, 5, 1.4, 0.2)), learned, [voice(ME, 2, 0.4).astype(np.float32)])
+            self.assertEqual([round(a) for a, _ in self.turns()], [5])
+            first = next(e for e in self.said if e["e"] == "who")            # as the first turn was judged: all that was known
+            self.assertEqual(first["known"] > 7, as_well)
+            self.assertEqual(round(first["under"] + first["db"]) == round(one.level), as_well)
+
     def test_someone_nearer_takes_the_place_of_the_television(self):
         x = room(16, (TV, 1.5, 3, 0.06), (ME, 7, 3, 0.4), (TV, 12, 3, 0.06))
         self.hear(x, {"who": "near"})
@@ -535,7 +550,8 @@ class Near(Room):
         x = room(14, (ME, 2, 10, 0.4))
         self.hear(x, {"who": "near", "hold": True}, words=False, tools=tools(prints=strict))
         self.h.commit()
-        self.h.heard(self.said[-1]["from"], self.said[-1]["to"])
+        end = next(e for e in reversed(self.said) if e["e"] == "end")
+        self.h.heard(end["from"], end["to"])
         # the second time, the network lets the end of their words through: they are heard from the moment the button was held all the same
         for y in (room(2.5, (OTHER, 0.3, 2, 0.4)), room(4, (OTHER, 0.3, 1.5, 0.4), (ME + 1, 1.8, 2, 0.4))):
             for i in range(0, len(y), FRAME):

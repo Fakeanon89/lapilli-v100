@@ -412,7 +412,35 @@ class Speaking(Case):
         self.assertNotIn("saying", c.kinds())
 
 
+    def test_each_sentence_ends(self):
+        c = self.client()
+        c.tell("say", id=1, text="Une première phrase. Une deuxième phrase. ")
+        c.tell("said", id=1)
+        c.until("spoken")
+        got = [m if isinstance(m, tuple) else (m["type"], m.get("k")) for m in c.got[1:]]
+        self.assertEqual([x for i, x in enumerate(got) if len(x) == 2], [("saying", 0), ("sent", 0), ("saying", 1), ("sent", 1), ("spoken", None)])
+        self.assertEqual({x[1] for x in got[got.index(("saying", 0)): got.index(("sent", 0))] if len(x) == 3}, {0})
+
+    def test_one_that_is_cut_does_not(self):
+        c = self.client()
+        c.tell("say", id=1, text="slowly " * 50 + ". ")
+        c.until("saying")
+        c.tell("hush")
+        c.tell("say", id=2, text="Autre chose. ")
+        c.tell("said", id=2)
+        c.until("spoken")
+        self.assertEqual([(m["id"], m["k"]) for m in c.got if isinstance(m, dict) and m["type"] == "sent"], [(2, 0)])
+
+
 class Trouble(Case):
+    def test_signs_of_life_from_the_start(self):
+        """The companions take a while to start: the client knows that its link is good."""
+        warm = self.voice.warm
+        with mock.patch.object(voice_session, "ALIVE_S", 0.05), mock.patch.object(self.voice, "warm", lambda *a: (time.sleep(0.5), warm(*a))):
+            c = Client(self, self.port)
+            c.until("ready")
+            self.assertGreater(c.alive, 4)
+
     def test_wrong_messages(self):
         c = self.client()
         for text in ("not json", "[]", '{"type": "other"}', '{"type": "say"}', '{"type": "say", "id": 0, "text": "x"}',
@@ -513,7 +541,7 @@ class Requests(Case):
         self.assertEqual((len(self.voice.sessions), self.voice.talks), (0, {}))
 
     def test_the_client_vanishes(self):
-        with mock.patch.object(voice_session, "BEAT_S", 0.1):
+        with mock.patch.object(voice_session, "ALIVE_S", 0.1):
             c = self.client()
             c.ws.down.sock and c.ws.down.sock.close()
             c.ws.rfile.close()                                               # the answer's connection cut, nothing said
@@ -524,16 +552,17 @@ class Requests(Case):
             self.assertEqual(len(self.voice.sessions), 0)                    # seen at the next sign of life
 
     def test_signs_of_life(self):
-        with mock.patch.object(voice_session, "BEAT_S", 0.05), mock.patch.object(voice_session, "SILENT_S", 0.5):
+        with mock.patch.object(voice_session, "ALIVE_S", 0.05), mock.patch.object(voice_session, "SILENT_S", 0.5):
             c = self.client()
-            end = time.monotonic() + 1.2                                     # it says nothing, but gives them back
-            got = threading.Thread(target=c.ws.receive)
+            got = threading.Thread(target=c.until, args=("bye",))            # it says nothing, but gives them back
             got.start()
+            end = time.monotonic() + 1.2
             while time.monotonic() < end:
                 self.assertEqual(len(self.voice.sessions), 1)
                 time.sleep(0.05)
             self.voice.change({"on": False})
             got.join(5)
+            self.assertGreater(c.alive, 10)
 
     def test_what_is_refused(self):
         c = self.client()

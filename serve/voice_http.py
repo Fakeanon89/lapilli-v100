@@ -76,12 +76,14 @@ class Talk:
         self.lock = threading.Lock()
         self.box = Box()
         self.over = False
+        self.goodbye = False                                 # the client left on purpose: not a link that broke
         self.fresh = threading.Event()                       # a message went out, and nothing after it yet
         threading.Thread(target=self._push, daemon=True, name="voice-push").start()
 
     def take(self, body: bytes) -> None:
         """A request of the client's."""
         for kind, data in messages(body):
+            self.goodbye |= kind == b"C"
             if not self.box.put(None if kind == b"C" else data.decode("utf-8") if kind == b"T" else data if kind == b"B" else b"", len(data), 5.0):
                 raise ValueError("more than this conversation can read")
 
@@ -133,6 +135,12 @@ class Talk:
 
     def ping(self, data: bytes = b"") -> None:
         self._send(b"P", b"")
+
+    def drop(self) -> None:
+        """The link is dead (as WebSocket.drop)."""
+        self.over = True
+        self._wake()
+        self.fresh.set()
 
     def close(self, code: int = 1000, reason: str = "") -> None:
         try:

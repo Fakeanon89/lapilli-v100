@@ -10,11 +10,15 @@
 //    what was still being written if it was words;
 //  - a sentence that goes on is one message: someone who speaks again before they heard the answer (or just its first second) had
 //    not finished; their words join their message and the answer starts again.
+// And a link that breaks (a Wi-Fi that stalls closes nothing, and a browser may take minutes to know it) is opened again: the same voice is
+// listened to, and the answer goes on from the sentence that was cut.
 "use strict";
 
 const Voix = (() => {
   const RATE = 24000;
   const REPRISE_S = 1.0;                             // an answer heard for less than this was not listened to: the sentence goes on
+  const MUET_MS = 10000, RENOUER_MS = 30000;         // the server says something every four seconds: silent for this long, the link is dead;
+                                                     // how long another one is tried
   let serveur = null;                                // what /metrics says: {on, rev, sessions}; null: this server has no voice
   let choix = {thinking: false, style: null, hands_free: true, language: "auto"};   // its settings, read when a conversation opens
   let s = null;                                      // the conversation under way
@@ -22,6 +26,7 @@ const Voix = (() => {
   // ---------------------------------------------------------------------------------------------------- what the page shows
   const ETATS = {
     prepare: ["Getting ready…", "Je me prépare…"],
+    renoue: ["Reconnecting…", "Je me reconnecte…"],
     ecoute: ["I'm listening", "Je t'écoute"],
     ecouteSeul: ["I'm listening to you only", "Je n'écoute que toi"],
     appuie: ["Hold the orb, or the space bar, to talk", "Garde l'orbe appuyé, ou la barre d'espace, pour parler"],
@@ -36,7 +41,7 @@ const Voix = (() => {
     if (!s) return;
     s.etat = etat;
     $("voix").dataset.etat = etat;
-    const t = tr(...(ETATS[etat === "appuie" && estTactile() ? "appuieDoigt" : etat === "ecoute" && s.seul ? "ecouteSeul" : etat]));
+    const t = tr(...(ETATS[etat === "appuie" && estTactile() ? "appuieDoigt" : etat === "ecoute" && s.seul ? "ecouteSeul" : etat === "prepare" && s.fil ? "renoue" : etat]));
     if ($("voix-etat").textContent !== t) $("voix-etat").textContent = t;
   }
   function repos() {                                 // the state when nobody speaks
@@ -46,7 +51,7 @@ const Voix = (() => {
   }
 
   // ------------------------------------------------------------------------------------------------------ the connection
-  const dire = (type, x = {}) => { if (s && s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({type, ...x})); };
+  const dire = (type, x = {}) => { if (s && s.pret && s.ws.readyState === 1) s.ws.send(JSON.stringify({type, ...x})); };
 
   /** Why this page cannot have the microphone, or null: browsers give it to a secure page only. */
   function empechement() {
@@ -88,7 +93,8 @@ const Voix = (() => {
     const non = empechement();
     if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
     const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
-                     niveau: 0, vu: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null, avant: [], relache: 0, attente: []};
+                     niveau: 0, mesures: {}, flux: null, micro: null, voix: null, ctx: null, veille: null, avant: [], relache: 0, attente: [],
+                     fil: "", liens: 0, signe: 0, coup: 0, depuis: 0, rompu: 0, essais: 0};
     $("saisie-form").hidden = true;
     $("voix").hidden = false;
     $("voix-micro").setAttribute("aria-pressed", "false");
@@ -153,8 +159,8 @@ const Voix = (() => {
       enVol = false;
     }
     l.send = (x) => { file.push(trame(typeof x === "string" ? T : B, x)); pousser(); };
-    l.close = () => {
-      if (l.readyState === 1) poster(trame(C, ""), {keepalive: true}).catch(() => {});
+    l.close = (code) => {
+      if (l.readyState === 1 && code !== REVIENT) poster(trame(C, ""), {keepalive: true}).catch(() => {});
       l.readyState = 3;
       c.abort();
     };
@@ -183,13 +189,16 @@ const Voix = (() => {
     return l;
   }
 
+  const REVIENT = 4000;                              // what a dead link is closed with: the server keeps the voice it was listening to
   function brancher(moi) {
-    const debut = {type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient, tongue: LANGUE};
+    const debut = {type: "start", key: memoire.lire("cle", "") || undefined, hold: moi.tient, tongue: moi.langue || LANGUE, after: moi.fil || undefined};
+    moi.signe = performance.now();
     const u = new URL("api/voice/ws", location.href);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
     u.hash = "";
     const recevoir = ({data}) => {
       if (s !== moi) return;
+      moi.signe = performance.now();
       if (typeof data === "string") recu(JSON.parse(data));
       else {
         const id = new DataView(data).getUint32(0, true);
@@ -198,7 +207,8 @@ const Voix = (() => {
     };
     const finir = (e) => {
       if (s !== moi) return;
-      fermer(moi.adieu || (e.code === 1008 ? tr("The server refused: check the API key (About > Page settings).", "Le serveur a refusé\u00a0: vérifie la clé d'API (À propos › Réglages de la page).")
+      if (moi.fil && !moi.adieu && e.code !== 1008) renouer(moi);
+      else fermer(moi.adieu || (e.code === 1008 ? tr("The server refused: check the API key (About > Page settings).", "Le serveur a refusé\u00a0: vérifie la clé d'API (À propos › Réglages de la page).")
         : tr("The connection to the server was lost.", "La connexion avec le serveur a été perdue.")));
     };
     let ouverte = false;
@@ -211,9 +221,38 @@ const Voix = (() => {
     ws.onclose = (e) => (ouverte ? finir(e) : secours());      // refused before it was open
   }
 
+  function delier(x, code) {
+    if (!x.ws) return;
+    x.ws.onclose = x.ws.onmessage = null;
+    try { if (code) x.ws.close(code); else x.ws.close(); } catch (e) { /* closed already */ }
+  }
+  /** The link broke, or says nothing any more: another one, and the conversation goes on. */
+  function renouer(moi) {
+    const t = performance.now();
+    if (!moi.rompu || (moi.pret && t - moi.depuis > 2 * MUET_MS)) { moi.rompu = t; moi.essais = 0; }      // (the last one had held)
+    delier(moi, REVIENT);
+    moi.pret = moi.parole = false;
+    moi.signe = t;
+    if (t - moi.rompu > RENOUER_MS) { fermer(tr("The connection to the server was lost.", "La connexion avec le serveur a été perdue.")); return; }
+    reprendre();                                     // what had come of the answer is heard
+    setTimeout(() => { if (s === moi) brancher(moi); }, Math.min(3000, 400 * moi.essais++));
+  }
+  /** The new link is there: it says the rest of the answer, from the sentence that was cut. */
+  function redire() {
+    const r = s.rep, p = r && r.phrases[r.phrases.length - 1];
+    if (!r) return;
+    if (r.joue) dire("playing", {on: true, late: retard()});
+    if (r.dite) return;                              // all its sound had come
+    if (p && !p.entiere) r.phrases.pop();
+    r.id = ++s.id;                                   // its sound is counted anew, after what had come
+    r.base = r.recu;
+    dire("say", {id: r.id, text: r.texte.slice(p ? p.ou + (p.entiere ? p.texte.length : 0) : 0)});
+    if (r.ecrite) dire("said", {id: r.id});
+  }
+
   function lacher(x) {
     if (x.flux) for (const p of x.flux.getTracks()) { p.onended = null; p.stop(); }
-    if (x.ws) { x.ws.onclose = null; try { x.ws.close(); } catch (e) { /* closed already */ } }
+    delier(x);
     if (x.ctx) x.ctx.close().catch(() => {});
     if (x.veille) x.veille.release().catch(() => {});
   }
@@ -248,7 +287,10 @@ const Voix = (() => {
 
   function recu(m) {
     if (m.type === "ready") {
-      s.pret = true; s.langue = m.tongue; s.oreille = m.ear; s.nom = m.voice; s.seul = m.who === "known";
+      const suite = !!s.fil;
+      s.pret = true; s.langue = (suite && s.langue) || m.tongue; s.oreille = m.ear; s.nom = m.voice; s.seul = m.who === "known" || !!m.same;
+      s.fil = m.talk; s.liens++; s.depuis = performance.now();
+      if (suite) redire();
       repos();
     } else if (m.type === "voice") {                 // the filter has the voice it follows; or it cannot; or the setting was changed
       s.seul = m.who === "known" || !!m.who && m.how !== "set";
@@ -285,7 +327,13 @@ const Voix = (() => {
       s.mesures = {oreille: m.ms, parole: m.seconds, fin: performance.now() - 1000 * (m.quiet || 0)};      // fin: their last word
       if (m.text.trim()) tour(m.text.trim()); else reprendre();
     } else if (m.type === "saying") {
-      if (s.rep && s.rep.id === m.id) s.rep.phrases.push({texte: m.text, debut: s.rep.recu});
+      const r = s.rep;
+      if (r && r.id === m.id) {
+        const p = r.phrases[r.phrases.length - 1], a = p ? p.ou + p.texte.length : 0, i = r.texte.indexOf(m.text, a);
+        r.phrases.push({texte: m.text, debut: r.recu, ou: i < 0 ? a : i, entiere: false});
+      }
+    } else if (m.type === "sent") {
+      if (s.rep && s.rep.id === m.id && s.rep.phrases.length) s.rep.phrases[s.rep.phrases.length - 1].entiere = true;
     } else if (m.type === "spoken") {
       if (s.rep && s.rep.id === m.id) { s.rep.dite = true; s.rep.total = m.s; finReponse(); }
     } else if (m.type === "error") {
@@ -356,16 +404,18 @@ const Voix = (() => {
 
   // called by lapilli.js: an answer begins, its words, its end
   function commence(en) {
-    if (!s || !s.pret) return;
+    if (!s || !(s.pret || s.fil)) return;            // (the link being opened again will say it)
     if (s.rep) { dire("hush"); s.voix.port.postMessage({ordre: "vider"}); }
-    s.rep = {id: ++s.id, m: en.m, c: en.c, entendu: 0, recu: 0, phrases: [], debute: false, dite: false, finie: false, joue: false};
+    // texte: what was given to be said; base: the seconds that came by the links before this one
+    s.rep = {id: ++s.id, m: en.m, c: en.c, texte: "", ecrite: false, base: 0, entendu: 0, recu: 0, phrases: [], debute: false, dite: false, finie: false, joue: false};
     s.coupee = null;
     repos();
   }
-  function ecrit(texte) { if (s && s.rep) dire("say", {id: s.rep.id, text: texte}); }
+  function ecrit(texte) { if (s && s.rep) { s.rep.texte += texte; dire("say", {id: s.rep.id, text: texte}); } }
   function finit(m) {
     if (!s || !s.rep || s.rep.m !== m) return;
     if (m.arretee) { taire(); return; }              // stopped by hand: the voice too
+    s.rep.ecrite = true;
     dire("said", {id: s.rep.id});
   }
   /** The request of a spoken answer: without thinking unless the settings say so (it starts sooner), and before the requests that wait
@@ -390,11 +440,12 @@ const Voix = (() => {
     if (r.debute || !r.total) { r.finie = true; s.rep = null; repos(); }
   }
 
+  const retard = () => s.ctx.outputLatency || s.ctx.baseLatency || 0;      // the loudspeaker's own, in seconds
   /** What the loudspeaker says: an answer starts, how much of it was heard, nothing more to play. */
   function joue(d) {
     const r = s.rep;
     if (d.debut != null) {
-      dire("playing", {on: true, late: s.ctx.outputLatency || s.ctx.baseLatency || 0});
+      dire("playing", {on: true, late: retard()});
       if (r && d.debut === r.id) {
         r.joue = true;
         if (!r.debute) {
@@ -407,10 +458,10 @@ const Voix = (() => {
     }
     if (d.niveau != null) Orbe.niveau(d.niveau, false);
     for (const [id, sec] of d.joue || []) {
-      if (r && id === r.id && sec !== r.entendu) { r.entendu = sec; dire("played", {id, s: Math.round(sec * 100) / 100}); }
+      if (r && id === r.id && r.base + sec !== r.entendu) { r.entendu = r.base + sec; dire("played", {id, s: Math.round(sec * 100) / 100}); }
     }
     if (d.fin) {
-      dire("playing", {on: false, late: s.ctx.outputLatency || s.ctx.baseLatency || 0});
+      dire("playing", {on: false, late: retard()});
       if (r) { r.joue = false; if (!d.tenu) finReponse(); }
     }
   }
@@ -419,6 +470,10 @@ const Voix = (() => {
   const AVANT = 10;                                  // push to talk: the pieces kept from before the button, a third of a second
   function entendu(d) {
     for (const f of s.attente.splice(0)) f();        // (a timer would sleep for a second in a page behind another)
+    const t = performance.now();
+    if (t - s.coup > 1000) s.signe = t;              // this page slept: what came meanwhile is still to be read
+    s.coup = t;
+    if (t - s.signe > MUET_MS) { renouer(s); return; }
     if (s.coupe || s.rep) s.avant.length = 0;        // (not what the voice says)
     if (s.coupe) return;
     if (!s.tient || s.appui) {
@@ -503,7 +558,7 @@ const Voix = (() => {
   }
 
   return {ouvrir, fermer, releve, brancherPage, commence, ecrit, finit, corps, consigne, consigneDe, finConsigne, empechement, prise, refusMicro,
-          active: () => !!s, etat: () => (s ? s.etat : null), mesures: () => (s ? {...s.mesures} : null), serveur: () => serveur};
+          active: () => !!s, etat: () => (s ? s.etat : null), liens: () => (s ? s.liens : 0), mesures: () => (s ? {...s.mesures} : null), serveur: () => serveur};
 })();
 
 // ------------------------------------------------------------------------------------------------------------------ the orb
