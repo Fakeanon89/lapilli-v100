@@ -1313,7 +1313,7 @@ def main():
                          "a newer pack of the same model or the directory of its pieces (header.bin, experts.section, meta.section)")
     ap.add_argument("--force", action="store_true", help="overwrite --out")
     ap.add_argument("--dry-run", action="store_true",
-                    help="with --gguf: print every section's offset and size and write nothing")
+                    help="with --gguf (except inkling2): print every section's offset and size without writing the output pack")
     a = ap.parse_args()
     if a.experts_from:   # (Lapilli) nothing else goes with it: every option left at its default
         others = [k for k, v in vars(a).items() if k not in ("experts_from", "sections_from", "out", "force") and v != ap.get_default(k)]
@@ -1337,6 +1337,8 @@ def main():
     if a.experts_mxfp8 and (not a.checkpoint or a.sections_from):
         ap.error("--experts-mxfp8 goes with a gemma4 --checkpoint")
     a.trunk_bf16 = (a.trunk == "bf16")
+    if a.dry_run and (a.into or a.roll_back or a.undo_dir or a.verify):
+        ap.error("--dry-run goes with --gguf conversion only")
     if a.into or a.roll_back or a.undo_dir:
         if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + bool(a.drafter) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash2:
             ap.error("--into takes --undo-dir and one of --dspark, --dfly, --drafter or --roll-back, and nothing else")
@@ -1472,6 +1474,8 @@ def main():
         return
     src_arch = source_architecture(Path(a.gguf[0]))
     if src_arch in ("inkling2_loop", "inkling2"):
+        if a.dry_run:
+            ap.error("--dry-run is not supported for inkling2 GGUF conversions")
         import inkling2_gguf as IG
         IG.build(a, Job, source_paths, export_tokenizer, fingerprint, die)
         return
