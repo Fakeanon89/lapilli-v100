@@ -515,7 +515,7 @@ const VoixCarte = (() => {
         // its license is beside its name in the list above when it is one the settings need; here it is said before the download
         const i = etat.items[b.dataset.prendre];
         annonce("info", nomElement(b.dataset.prendre), tr(`License: ${i.plan.licenses.map((x) => licence(x.name)).join(", ")}.`, `Licence\u00a0: ${i.plan.licenses.map((x) => licence(x.name)).join(", ")}.`), 15000,
-                {libelle: tr("Accept and download", "Accepter et télécharger"), faire: () => telecharger([b.dataset.prendre])});
+                {libelle: tr("Accept and download", "Accepter et télécharger"), dessous: true, faire: () => telecharger([b.dataset.prendre])});
       } else if (b.dataset.effacer) {
         const k = b.dataset.effacer;
         effacer = null;

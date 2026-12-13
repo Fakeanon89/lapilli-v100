@@ -40,7 +40,8 @@ function annonce(genre, titre, texte = "", ms = 4000, action = null) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "btn btn--doux btn--petit"; b.textContent = action.libelle;
     b.onclick = () => { action.faire(); el.remove(); };
-    actions.appendChild(b);
+    if (action.dessous) { b.classList.add("annonce__geste"); el.querySelector(".annonce__corps").appendChild(b); }      // a long one: under the text
+    else actions.appendChild(b);
   }
   const x = document.createElement("button");
   x.type = "button"; x.className = "btn btn--icone"; x.title = tr("Close", "Fermer"); x.setAttribute("aria-label", tr("Dismiss notification", "Fermer la notification"));

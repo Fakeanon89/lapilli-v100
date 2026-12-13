@@ -1061,6 +1061,7 @@ div.outil__cle { margin: 0 0 6px; }
 .annonce__titre { font-weight: 650; color: var(--encre); }
 .annonce__actions { display: flex; align-items: center; gap: 4px; flex: none; margin-top: -4px; }
 .annonce__actions .btn--petit { height: 30px; }
+.annonce__geste { align-self: flex-start; margin-top: 8px; }
 .annonce__actions .btn--icone { width: 30px; height: 30px; }
 .annonce__actions .btn--icone .ic { width: 16px; height: 16px; }
 
