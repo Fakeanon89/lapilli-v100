@@ -160,6 +160,9 @@ const SERVEUR_FR = [
   [/^the conversation could not be written: (.*)$/, (e) => `la conversation n'a pas pu être écrite\u00a0: ${e}`],
   [/^the conversation could not be deleted: (.*)$/, (e) => `la conversation n'a pas pu être supprimée\u00a0: ${e}`],
   [/^the server's conversation state could not be written: (.*)$/, (e) => `l'état des conversations du serveur n'a pas pu être écrit\u00a0: ${e}`],
+  // the images' files that sd-cli makes here (serve/images_install.py)
+  [/^(.+): sd-cli made another file than the one measured, and it was removed\. .*$/s,
+   (f) => `${f}\u00a0: sd-cli a fait un autre fichier que celui qui a été mesuré, et il a été retiré. C'est une autre version de sd-cli\u00a0: docs/images.md donne le commit de stable-diffusion.cpp à compiler.`],
   // (v0.14) the voices recorded here (serve/voice_people.py)
   [/^the microphone heard almost nothing$/, () => "le micro n'a presque rien entendu\u00a0: parle plus fort, ou plus près"],
   [/^(\d+) s of speech were heard: (\d+) are needed$/, (a, b) => `${a}\u00a0s de voix entendues, il en faut au moins ${b}`],

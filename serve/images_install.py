@@ -329,7 +329,8 @@ class Installer:
             raise InstallError(f"{name}: sd-cli could not make it (exit code {code}; see {log}).")
         if out.stat().st_size != e["size"] or self._hash(out, state="verifying") != e["sha256"]:
             out.unlink(missing_ok=True)
-            raise InstallError(f"{name}: sd-cli made another file than the one measured (another sd-cli?): it was removed.")
+            raise InstallError(f"{name}: sd-cli made another file than the one measured, and it was removed. Another version of sd-cli does: "
+                               "docs/images.md gives the commit of stable-diffusion.cpp to build.")
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(out, dest)
         log.unlink(missing_ok=True)
