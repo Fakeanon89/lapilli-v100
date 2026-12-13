@@ -447,6 +447,14 @@ void Runtime::end_slot(int b, const char* fin) {
 
 void Runtime::drop_slot(int b) {
     BSlot& sl = bs[(size_t) b];
+    // (Lapilli) a checkpoint's bytes stay until its copy to the host has landed in them: a slot preempted for room right after
+    // its admission, then stopped, comes here with its turn checkpoint's copy under way
+    const auto land = [&](const std::vector<ConvCheckpoint>& chain) {
+        for (const ConvCheckpoint& c : chain)
+            if (ckd_inflight(c.state_a.data())) return ckd_finish();   // a failed save drops its own checkpoint from its chain
+    };
+    land(sl.checks);
+    if (b == 0 && slot0_solo()) land(solo_checks());
     sl.ids.clear();
     sl.imgs.clear();
     sl.checks.clear();
