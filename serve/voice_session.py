@@ -325,10 +325,12 @@ class Session:
             pass
 
     def broken(self) -> None:
-        """Its link broke, and its client is back with another: nothing more is said here, nor waited for."""
+        """Its link broke, and its client is back with another: nothing more is heard nor said here."""
         self.over.set()
         self.events.put(None)
         self.ws.drop()
+        if self.mic is not None:                             # at once: its thread may wait for a message for SILENT_S yet
+            self.mic.close()
         with self.cv:
             self.cv.notify_all()
 

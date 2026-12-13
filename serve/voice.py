@@ -796,7 +796,6 @@ class Voice:
             before = next((s for s in self.sessions if s.name == after), None)
             if before is not None:
                 self.sessions.discard(before)
-                before.broken()
                 session.goes_on(after, *before.followed())
             self._forget()
             if isinstance(after, str) and after in self._cut:
@@ -804,6 +803,8 @@ class Voice:
             if len(self.sessions) >= SESSIONS_MAX:
                 raise VoiceError(f"{SESSIONS_MAX} voice conversations are open on this server already", "busy")
             self.sessions.add(session)
+        if before is not None:
+            before.broken()
 
     def _forget(self) -> None:
         """Nobody came back to these conversations. (Under the sessions' lock.)"""

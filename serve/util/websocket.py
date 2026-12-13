@@ -77,7 +77,8 @@ class WebSocket:
         return self.close_code not in (None, BACK)
 
     def drop(self) -> None:
-        """The link is dead: whoever reads or writes it is let go at once. Nothing is said to the peer."""
+        """The link is dead: nothing more goes through it, and nothing is said to the peer. Whoever waits there is let go, under Windows at
+        the end of its timeout only."""
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:                          # closed already
