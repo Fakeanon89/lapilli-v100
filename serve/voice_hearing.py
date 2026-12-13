@@ -57,8 +57,12 @@ class Who:
     before_s: float = 0.3                    # what it hears first when someone speaks again: the beginning of a word is not loud
     calm: float = 0.35                       # a room is calm where the microphone's detector stayed under this, during these seconds before a
     calm_s: float = 1.5                      # turn: what is said then is one voice, and the microphone's sound is taken for it
+    even: float = 15.0                       # dB between the loud and the low moments of that silence: a television which the browser half
+                                             # takes away is not even, a fan is. Looked at until the room is known to be calm
+    after_s: float = 1.0                     # and from this long after the model's last word: the browser still takes the room for its echo
     far_calm: float = 10.0                   # unless it is this many dB under the voice listened to: a television that begins to speak;
-    far_alone: float = 30.0                  # and this many where nobody else was heard for a minute: that voice, from the other end of the room
+    far_alone: float = 30.0                  # and this many in a room that was seen silent, where nobody else was heard for a minute: that voice,
+                                             # from its other end
     alone_s: float = 60.0
     away: float = 1.2                        # seconds of it that the network takes away: whose voice it is is looked at without waiting for a pause
 
@@ -247,10 +251,12 @@ class Hearing:
         self.away = 0                                        # its frames that the network took away, since it was that voice for sure
         self.others: int | None = None                       # the frame at which someone else was heard last;
         self.strange = 0                                     # the frames of speech that the network has just taken away, over those it has not
+        self.hush, self.still = 0, None                      # the frames in a row without a word while the model is silent; where they were a calm
+                                                             # room last
         self.refused: tuple | None = None                    # the last words that were someone else's: (from, to)
         self.done = 0                                        # up to where what was said has been told: it is never told again
         self.pressed = 0                                     # where the button was let go last: what follows is the next time it is held
-        self.spoke = 0                                       # the frame up to which the model's voice spoke last
+        self.spoke = 0                                       # the frame from which the model's voice, which spoke last, is out of the room
         self.held = np.zeros(0, dtype=np.float32)            # the last sound of a quiet room, that the network has not heard
         self.looked = 0                                      # where a voice to listen to was looked for last
         self.known = [Voice(tools, v, False) for v in voices] if self.who == "known" else []
@@ -287,6 +293,9 @@ class Hearing:
             frame = self.raw.cut(len(self.p) * FRAME, (len(self.p) + 1) * FRAME)
             self.p.append(self.ears(pcm(frame * self.gain)))
             self.d.append(db(frame))
+            self.hush = self.hush + 1 if self.p[-1] < self.t.calm and not self.turns.playing and len(self.p) > self.spoke else 0
+            if self.hush >= int(self.t.calm_s * RATE) // FRAME and self._even(len(self.p)):
+                self.still = len(self.p)
         if self.making is not None and self.making.done.is_set():
             self._change()
         elif self.stream is not None:
@@ -298,7 +307,7 @@ class Hearing:
     def playing(self, on: bool) -> None:
         self.turns.playing = on
         if self.who and not on:
-            self.spoke = len(self.p)
+            self.spoke = len(self.p) + int(self.t.after_s * RATE) // FRAME
 
     def settle(self, at: int, silence: float) -> None:
         self._tell(self.turns.settle(at, silence))
@@ -322,6 +331,8 @@ class Hearing:
         if self.who:
             # the next time is another moment: nothing is known of its room, and it does not begin in this one
             self.pressed, self.sure, self.turns.floor = self.raw.end, None, self.raw.end
+            if self.turns.hold:
+                self.hush, self.still = 0, None
 
     def _whoever(self) -> list | None:
         """Nobody has recorded a voice, and someone else than the one who began holds the button: it is whoever holds it, as the microphone
@@ -373,7 +384,8 @@ class Hearing:
             if float(a @ b) < 0.25:                          # someone else answers: the voice that starts is the first one's, short as it was
                 self.making = _Making(self, self.first, pos, pos, "first", calm=True, words=self.first_at)
                 return
-        calm = self._silent_before(begin // FRAME + int(self.turns.t.pre_roll * RATE) // FRAME)
+        k = begin // FRAME + int(self.turns.t.pre_roll * RATE) // FRAME
+        calm = self._silent_before(k, self._others(k))
         self.first, self.first_calm = np.concatenate([self.first, x]), calm and (self.first_calm or not len(self.first))
         self.first_at = (self.first_at or (begin, end))[0], end
         if len(self.first) >= (self.t.enough if self.first_calm else self.t.enough_over) * RATE:
@@ -436,15 +448,20 @@ class Hearing:
         return self.sure is not None and 0 <= at - self.sure < self.t.calm_s * RATE
 
     def _silent_before(self, k: int, others: bool = False) -> bool:
-        """others: a television is on, or someone talks. While the model's voice speaks, the browser that takes it out of the microphone silences
-        the room too: that silence says nothing, and the television is back with the last word."""
+        """others: someone else may be there. While the model's voice speaks, the browser that takes it out of the microphone silences the room
+        too: that silence says nothing then, and a television is back with the last word."""
         n, run = int(self.t.calm_s * RATE) // FRAME, 0
         # up to a second before: the first word may be a soft one; since the button is held, when there is one
-        for p in self.p[max(self.pressed // FRAME, self.spoke if others else 0, k - n - RATE // FRAME): k]:
-            run = run + 1 if p < self.t.calm else 0
-            if run == n:
+        for i in range(max(self.pressed // FRAME, self.spoke if others else 0, k - n - RATE // FRAME), min(k, len(self.p))):
+            run = run + 1 if self.p[i] < self.t.calm else 0
+            if run >= n and (not others or self._even(i + 1)):
                 return True
         return False
+
+    def _even(self, k: int) -> bool:
+        """Whether the silence that ends at frame k is as loud all along."""
+        d = sorted(self.d[k - int(self.t.calm_s * RATE) // FRAME: k])
+        return d[len(d) * 9 // 10] - d[len(d) // 10] < self.t.even
 
     def _spoken(self, k: int, p: float) -> float:
         """The probability that frame k of what the network gives is the voice listened to; p: the detector's, of that sound. It is not where it
@@ -455,18 +472,26 @@ class Hearing:
         if calm and (self.voice.level is None or heard >= self.voice.level - (self.t.far_calm if self._others(k) else self.t.far_alone)):
             self.away += taken and self.p[k] >= self.turns.t.on
             return max(p, self.p[k])
-        if not self.turns.playing:                           # (the model's own voice is nobody)
-            self.strange = min(20, self.strange + 1) if taken and not calm and self.p[k] >= self.turns.t.on else max(0, self.strange - 1)
-            if self.strange >= 10:                           # a third of a second of it: not one syllable of that voice, said otherwise
-                self.others = k
+        self.strange = min(20, self.strange + 1) if taken and not calm and self.p[k] >= self.turns.t.on else max(0, self.strange - 1)
+        if self.strange >= 10:                               # a third of a second of it: not one syllable of that voice, said otherwise
+            self._someone(k)
         far = self.t.far_playing if self.turns.playing else self.t.far
         if taken or self.voice.level is not None and most < self.voice.level - far:
             return 0.0
         return max(p, self.p[k]) if self.out[-1] >= self.d[k] - self.t.same else p
 
+    def _someone(self, k: int) -> None:
+        """Someone else than the voice listened to is heard at frame k. While the model speaks it may be the model, come back from a
+        loudspeaker: it is nobody, but the room is not known to be silent any more."""
+        if self.turns.playing:
+            self.hush, self.still = 0, None
+        else:
+            self.others = k
+
     def _others(self, k: int) -> bool:
-        """Whether someone else was heard in the last minute before frame k."""
-        return self.others is not None and k - self.others < self.t.alone_s * RATE / FRAME
+        """Whether someone else may be there, a television: someone was heard in the last minute before frame k, or the room has not been
+        silent yet."""
+        return self.still is None or self.others is not None and k - self.others < self.t.alone_s * RATE / FRAME
 
     def _hear(self) -> None:
         """The turns, up to the last frame known."""
@@ -586,9 +611,8 @@ class Hearing:
         """These words are someone else's: forgotten. The turn ends where it was that voice last, if it was."""
         begin = who["from"]
         self.refused = begin, e["to"]
-        # surely someone else: that voice, said otherwise or from afar, is refused at times; and the model's own is nobody
-        if not self.turns.playing and (who["like"] < 0.12 or who["taken"] > 15):
-            self.others = e["to"] // FRAME
+        if who["like"] < 0.12 or who["taken"] > 15:          # surely someone else: that voice, said otherwise or from afar, is refused at times
+            self._someone(e["to"] // FRAME)
         if e["e"] == "pause":
             if self.sure is not None:
                 self.say({"e": "end", "from": e["from"], "to": self.sure, "why": "other", "p": e["p"]})

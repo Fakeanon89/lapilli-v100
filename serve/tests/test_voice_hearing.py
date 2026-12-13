@@ -133,8 +133,7 @@ class Known(Room):
         self.assertLess(np.abs(self.alone.astype(int)).max(), 0.91 * 32768)  # raised by 21 dB, it would break
 
     def test_in_a_calm_room_the_ear_hears_the_microphone(self):
-        hiss = (TV, 0, 13, 0.001)                            # what nobody takes for speech, and the network takes away
-        x = room(13, hiss, (ME, 2, 2, 0.4), (ME, 4.7, 1, 0.4), (TV, 8, 2, 0.06), (ME, 10.3, 2, 0.4))
+        x = room(13, (ME, 2, 2, 0.4), (ME, 4.7, 1, 0.4), (TV, 8, 2, 0.06), (ME, 10.3, 2, 0.4), fan=0.001)
         self.hear(x, {"who": "known"}, [self.me])
         turns = [(e["from"], e["to"]) for e in self.said if e["e"] == "who" and e["mine"]]
         self.assertEqual([round(a / RATE) for a, _ in turns], [2, 4, 10])
@@ -161,7 +160,7 @@ class Known(Room):
     def test_over_a_fan_the_print_is_the_better_of_the_two(self):
         def print_of(s):                                     # spoiled by a noise that never stops: not one silent moment
             return np.array([1.0, 0.0]) if np.abs(s[: len(s) // 512 * 512].reshape(-1, 512)).max(axis=1).min() < 1e-4 else np.array([0.0, 1.0])
-        self.hear(room(6, (TV, 0, 6, 0.015), (ME, 2, 2, 0.06)), {"who": "known"}, [self.me], tools=tools(prints=print_of))
+        self.hear(room(6, (ME, 2, 2, 0.06), fan=0.015), {"who": "known"}, [self.me], tools=tools(prints=print_of))
         who, = (e for e in self.said if e["e"] == "who")
         self.assertEqual((who["quiet"], who["mine"], who["like"]), (True, True, 1.0))
         self.assertLess(who["above"], 15)
@@ -420,7 +419,7 @@ class Near(Room):
 
     def test_from_afar_after_an_answer(self):
         """What the microphone hears while the model's voice speaks is the model's voice: nobody else was heard in the room."""
-        x = room(14, (ME, 1, 2, 0.4), (TV, 5, 2, 0.12), (ME, 10, 2, 0.05))
+        x = room(15, (ME, 1, 2, 0.4), (TV, 5, 2, 0.12), (ME, 11, 2, 0.05))
         for playing in (True, False):
             h = H.Hearing(self.tools, {"who": "known"}, (said := []).append, lambda at, pcm: None, [voice(ME, 8, 0.2).astype(np.float32)])
             for i in range(0, len(x), FRAME):
@@ -429,7 +428,7 @@ class Near(Room):
                 h.sound(x[i: i + FRAME].tobytes())
                 if said and said[-1]["e"] == "who":
                     h.settle(said[-1]["to"], 0.0)
-            self.assertEqual([round(e["from"] / RATE) for e in said if e["e"] == "start"], [1, 10] if playing else [1, 5])
+            self.assertEqual([round(e["from"] / RATE) for e in said if e["e"] == "start"], [1, 11] if playing else [1, 5])
 
     def test_a_television_after_an_answer(self):
         """While the model's voice speaks, the browser that takes it out of the microphone silences the whole room. That silence is not a calm
@@ -446,6 +445,32 @@ class Near(Room):
                 if e["e"] == "pause":
                     h.settle(e["to"], 0.0)
         self.assertEqual([round(e["from"] / RATE) for e in them if e["e"] == "start"], [1, 12])
+
+    def test_a_calm_room_is_seen_and_not_supposed(self):
+        """A television is on when the conversation opens, and the person speaks at once: nothing has shown it yet. The browser silences the room
+        during the answer; after it, a low voice is the television, and not that person from the other end of a calm room."""
+        x = room(16, (TV, 0, 16, 0.04), (ME, 0.3, 2, 0.4), (ME, 12, 2, 0.4))
+        x[round(2.5 * RATE): 9 * RATE] = 0
+        for who, voices in (("known", [voice(ME, 8, 0.2).astype(np.float32)]), ("near", [])):
+            h, n = H.Hearing(self.tools, {"who": who}, (said := []).append, lambda at, pcm: None, voices), 0
+            for i in range(0, len(x), FRAME):
+                if i in (3 * RATE // FRAME * FRAME, 9 * RATE // FRAME * FRAME):
+                    h.playing(i < 6 * RATE)
+                h.sound(x[i: i + FRAME].tobytes())
+                while n < len(said):
+                    e, n = said[n], n + 1
+                    if e["e"] == "pause":
+                        h.settle(e["to"], 0.0)
+                    elif e["e"] == "end":
+                        h.heard(e["from"], e["to"])
+            self.assertEqual([round(e["from"] / RATE) for e in said if e["e"] == "start"], [0, 12], who)
+
+    def test_a_silence_that_is_not_even(self):
+        """What a browser leaves of a television just after an answer is not speech any more, and not silence either."""
+        for loud, starts in ((0.0004, [0, 6]), (0.018, [0])):                # a room's own noise; scraps of a television, up to 30 dB over it
+            x = room(9, (ME, 0.3, 1.2, 0.4), (TV, 2.5, 3.4, loud), (ME, 6, 2, 0.05), fan=0.0005)
+            self.hear(x, {"who": "known"}, [voice(ME, 8, 0.2).astype(np.float32)])
+            self.assertEqual([round(a) for a, _ in self.turns()], starts)
 
     def test_who_may_take_whose_place(self):
         """Someone 8 dB louder takes the place of a voice that was talking when the microphone opened, with the very words that were refused; not

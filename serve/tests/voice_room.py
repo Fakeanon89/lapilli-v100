@@ -23,9 +23,10 @@ def voice(tone, seconds, level):
     return np.sin(2 * np.pi * tone * 31.25 * t / RATE) * level * (t % 4096 < 3072)
 
 
-def room(seconds, *said):
-    """said: (tone, when it starts, for how long, its level); the microphone's samples."""
-    x = np.zeros(round(seconds * RATE))
+def room(seconds, *said, fan=0.0):
+    """said: (tone, when it starts, for how long, its level); fan: the level of a noise that never stops, which nobody takes for speech and
+    the network takes away; the microphone's samples."""
+    x = np.sin(2 * np.pi * TV * 31.25 * np.arange(round(seconds * RATE)) / RATE) * fan
     for tone, at, long, level in said:
         a = round(at * RATE) // FRAME * FRAME
         x[a: a + round(long * RATE)] += voice(tone, long, level)
