@@ -121,6 +121,22 @@ class ReplyIdsTest(unittest.TestCase):
             with self.subTest(stream_tools=stream_tools):
                 self.assertEqual(self.read([("hm\n", False)] + self.CALL, stream_tools), ("hm\n", "", [("f", {"a": "x"})]))
 
+    def test_a_forced_call_follows_the_thinking_directly(self):
+        # (Lapilli) Qwen4 writes nothing between its thinking and a call: newlines put there came out as the answer, and the
+        # next turn, whose prompt has the call right behind the thinking, no longer went on from what the engine held
+        svc, rest = service(bpe()), "<parameter=a>\nx\n</parameter>\n</function>\n</tool_call>"
+        svc.engine.scripts = [svc.tok.encode(text + "<|im_end|>", parse_special=True) for text in ("hm</think>Hello", rest)]
+        asked = svc.tok.encode("x")
+        evs = [ev for kind, ev in svc.run(asked, True, self.TOOLS, 1024, {}, threading.Event(),
+                                          force=Qwen4().forced_opening("f")) if kind == "event"]
+        self.assertEqual("".join(e.text for e in evs if e.kind == "content"), "")
+        self.assertEqual([(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"], [("f", {"a": "x"})])
+        written = svc.tok.decode(svc.engine.requests[1][0][len(asked):])
+        turn = {"role": "assistant", "content": "", "reasoning_content": "hm", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "f", "arguments": {"a": "x"}}}]}
+        history = Qwen4Template().render([{"role": "user", "content": "x"}, turn], add_generation_prompt=False)
+        self.assertIn("<think>" + written + rest, history)
+
     def test_a_call_written_as_text_while_thinking_stays_thinking(self):
         call = "<tool_call>\n<function=f>\n<parameter=a>\nx\n</parameter>\n</function>\n</tool_call>"
         self.assertEqual(self.read([("hm\n" + call + "\n", False), ("</think>", True), ("done", False)]),

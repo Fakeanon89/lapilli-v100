@@ -94,6 +94,7 @@ class Qwen4(Qwen):
     reasoning_close = "</think>"
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.</think>"
     effort_turn = ""
+    call_newlines = 0           # a call follows the thinking's close or the answer directly
     strict_literals = True      # the encoder reads all message text as data: it never becomes a control token
     marked_controls = MARKED
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
