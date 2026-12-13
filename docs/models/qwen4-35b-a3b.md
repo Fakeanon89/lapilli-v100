@@ -21,6 +21,27 @@ Qwen's own FP8 checkpoint ([Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/
 one scale per 128 x 128 block, everything else BF16) converts with the same command too: each expert matrix is dequantized
 and rounded to NVFP4 once, and `meta.checkpoint` names the source as block FP8.
 
+### From a GGUF
+
+llama.cpp's GGUFs of this model convert too, and keep the experts in the GGUF's own format. The drafter, its draft vocabulary and
+the vision tower come from a pack of the same model, the official one for instance (the revision that the
+[README](../../README.md#qwen4-35b-a3b-on-one-v100) downloads):
+
+```sh
+python3 tools/convert/convert.py --gguf Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --sections-from Qwen4-35B-A3B-NVFP4.basalt \
+    --compat-bf16 --out Qwen4-35B-A3B-Q8_0.basalt
+python3 tools/convert/convert.py --verify Qwen4-35B-A3B-Q8_0.basalt --gguf Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
+```
+
+- **41 blocks:** these files keep the model's draft layer (next-n) as a 41st block. The converter leaves it out and says so; up to
+  Lapilli v0.14 it stayed in the pack, and the engine stopped with `the layer count is not whole groups of 4`.
+- **`--compat-bf16`:** the engine reads the hyper-connections' matrices, the GDN's alpha and beta and the n-gram embedding's value
+  projection in BF16, and an 8-bit GGUF stores them in Q8_0 (303 matrices in Unsloth's). The option turns them into BF16, with the
+  GGUF's rounding. Routers and indexer are kept exactly.
+- **Not `--mtp-source`:** `mtp_fetch.py` downloads Flash-Next's draft layer, which is 2,560 values wide. The converter refuses it here.
+- **Size:** Unsloth's `Q8_0` (60.0 GB) makes a pack of 61.5 GB, of which 34.2 GB are the 8-bit experts: more than one 32 GB card
+  holds, so the rest stays on a second card or in RAM.
+
 ## Architecture
 
 40 layers (30 gated delta-net, 10 QSA sparse attention with an indexer), hidden size 2,048, 16 attention heads (2 KV heads of

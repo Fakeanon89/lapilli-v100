@@ -17,8 +17,12 @@ python3 tools/convert/convert.py --gguf MODEL-00001-of-0000N.gguf --mmproj MMPRO
     [--mtp-source DIR [--mtp-dense FILE]] [--draft-vocab FILE] [--compat-bf16] [--name NAME]
 ```
 
-`--help` describes every input. `--compat-bf16` converts GGUF projections stored as BF16 in another type. A pack built this way
-without the official tuned drafter is slower than the official file.
+`--help` describes every input. `--compat-bf16` converts GGUF projections stored in another type to the BF16 the engine reads. A
+pack built this way without the official tuned drafter is slower than the official file.
+
+`--mtp-source` is Flash-Next's draft layer, the one `mtp_fetch.py` downloads. For another model, `--sections-from PACK.basalt` takes
+the drafter and the vision tower from a pack of that model, in place of `--mmproj`, `--mtp-source` and `--draft-vocab`: see
+[Qwen4-35B-A3B from a GGUF](models/qwen4-35b-a3b.md#from-a-gguf).
 
 Each pack's sections, inputs and converter command are on the page for its model.
 
