@@ -91,6 +91,9 @@ The Turbo has no GGUF of its own: convert Comfy-Org's BF16 file (`diffusion_mode
 sd-cli.exe -M convert --diffusion-model qwen_image_2.1_turbo_bf16.safetensors -o <models>\diffusion_models\qwen_image_2.1_turbo-Q8_0.gguf --type q8_0
 ```
 
+`79dc7ca9` writes the same bytes under Linux and under Windows. A later version makes another file (`066b4a5`, of December 12, keeps
+64 normalization weights in BF16), and the page, which checks what it installs, refuses it.
+
 The BF16 file can go once the GGUF is made. Licenses: Qwen Image 2.1 is under the
 [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE); Qwen3-VL-8B-Instruct, the text
 encoder, under Apache 2.0.
