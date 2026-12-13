@@ -94,5 +94,5 @@ meta = dict(format="basalt-quality-v2-reference", vllm_version=vllm.__version__,
             ids=json.dumps([r["id"] for r in recs]), sources=json.dumps([r["source"] for r in recs]), score_seconds=f"{score_s:.0f}")
 save_file(tensors, out, metadata=meta)
 n1 = int(sum((r["roles"] == 1).sum() for r in recs)); n2 = int(sum((r["roles"] == 2).sum() for r in recs))
-print(f"EXTRACT_DONE convs={len(recs)} tokens={len(tensors["tokens"])} assistant={n1} other={n2} entries={len(tensors["topk_ids"])} "
-      f"mean_k={len(tensors["topk_ids"])/max(1,(row_len>0).sum()):.1f} size={os.path.getsize(out)/1e6:.1f}MB score_seconds={score_s:.0f}")
+print(f"EXTRACT_DONE convs={len(recs)} tokens={len(tensors['tokens'])} assistant={n1} other={n2} entries={len(tensors['topk_ids'])} "
+      f"mean_k={len(tensors['topk_ids'])/max(1,(row_len>0).sum()):.1f} size={os.path.getsize(out)/1e6:.1f}MB score_seconds={score_s:.0f}")

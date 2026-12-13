@@ -191,4 +191,4 @@ with open(os.path.join(args.out, "corpus_smoke.jsonl" if SMOKE else "corpus.json
     for c in convs:
         f.write(json.dumps(dict(id=c["id"], source=c["source"], ids=c["ids"])) + "\n")
 tot = sum(c["ngen"] for c in convs)
-print(f"GEN_DONE convs={len(convs)} generated_tokens={tot} total_tokens={sum(len(c["ids"]) for c in convs)} gen_seconds={gen_s:.0f}")
+print(f"GEN_DONE convs={len(convs)} generated_tokens={tot} total_tokens={sum(len(c['ids']) for c in convs)} gen_seconds={gen_s:.0f}")

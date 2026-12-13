@@ -202,9 +202,9 @@ if __name__ == "__main__":
     pr = per_row(d)
     mask = {"assistant": d["role"] == 1, "other": d["role"] == 2, "all": d["role"] > 0}[a.role]
     out, info = summarize(d, pr, mask, a.boot)
-    print(f"rows={info["n_rows"]} conversations={info["n_convs"]} role={a.role}  (+- = conversation bootstrap, {a.boot} resamples)")
+    print(f"rows={info['n_rows']} conversations={info['n_convs']} role={a.role}  (+- = conversation bootstrap, {a.boot} resamples)")
     print("====== KL divergence statistics (top-K + leftover bucket) ======")
-    print(fmt("Mean KLD", out["KLD"]), f"   (per-token naive +- {info["kld_naive_se"]:.6f})")
+    print(fmt("Mean KLD", out["KLD"]), f"   (per-token naive +- {info['kld_naive_se']:.6f})")
     for k, v in info["kld_pct"].items(): print(f"  {k:8s} KLD {v:12.6f}")
     print("====== Token statistics ======")
     print(fmt("Same top p", (out["top1"][0] * 100, out["top1"][1] * 100)), "%")
@@ -225,6 +225,6 @@ if __name__ == "__main__":
         pp = paired(d, pr, d2, pr2, mask, a.boot); res["paired"] = pp
         print("====== Paired A (test) vs B (test2), same positions ======")
         for k, v in pp.items():
-            print(f"{k}: A={v["A"]:.6f}+-{v["A_se"]:.6f}  B={v["B"]:.6f}+-{v["B_se"]:.6f}  A-B={v["diff"]:.6f}  "
-                  f"paired +-{v["diff_paired_se"]:.6f}  unpaired +-{v["diff_unpaired_se"]:.6f}  (ratio {v["diff_unpaired_se"]/max(v["diff_paired_se"],1e-12):.2f}x)")
+            print(f"{k}: A={v['A']:.6f}+-{v['A_se']:.6f}  B={v['B']:.6f}+-{v['B_se']:.6f}  A-B={v['diff']:.6f}  "
+                  f"paired +-{v['diff_paired_se']:.6f}  unpaired +-{v['diff_unpaired_se']:.6f}  (ratio {v['diff_unpaired_se']/max(v['diff_paired_se'],1e-12):.2f}x)")
     if a.json: json.dump(res, open(a.json, "w"), indent=1)
