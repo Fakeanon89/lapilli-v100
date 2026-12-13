@@ -221,7 +221,8 @@ class Session:
             self.voice.no_filter()
 
     def _open_mic(self) -> None:
-        self.who, voices = self.voice.listened()
+        detectors = self.voice.listening()                   # first: files of theirs that are being removed are waited for
+        self.who, voices = self.voice.listened() if detectors.filters else ("", [])
         if self.who == "near" and self.sample:
             voices = [self.sample]
         now = self.now = object()
@@ -242,10 +243,10 @@ class Session:
             self._sound.clear()
             self._base, self._alone = 0, bytearray() if self.who else None
             self.opened, self.given = time.monotonic(), 0
-            self.mic = self.voice.listening().microphone(lambda e: self._event(e) if self.now is now else None,
-                                                         lambda at, pcm: self._only(at, pcm) if self.now is now else None,
-                                                         voices, hold=self.hold, patience=self.voice.settings["patience"],
-                                                         **({"who": self.who, "clean": self.clean} if self.who else {}))
+            self.mic = detectors.microphone(lambda e: self._event(e) if self.now is now else None,
+                                            lambda at, pcm: self._only(at, pcm) if self.now is now else None,
+                                            voices, hold=self.hold, patience=self.voice.settings["patience"],
+                                            **({"who": self.who, "clean": self.clean} if self.who else {}))
         if self.heard_now:
             self.mic.playing(True)
 

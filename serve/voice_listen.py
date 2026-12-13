@@ -40,8 +40,8 @@ SETTLED, BETWEEN, AT = struct.Struct("<Qf"), struct.Struct("<QQ"), struct.Struct
 OPEN, SOUND, PLAYING, COMMIT, CLOSE, SETTLE, FORGET, VOICE, HEARD, LISTEN = range(1, 11)
 READY, EVENT, ALONE = 20, 21, 22
 PAYLOAD_MAX = 1 << 24
-BEHIND_S, JUDGED_S, TOO_SLOW = 1.0, 4.0, 0.9 # the filter is late from this many seconds of sound that wait for it; when it has heard this many
-                                             # while late, and one took more than this part of a second, this processor cannot keep up with it
+BEHIND_S, TOO_SLOW, JUDGED_S = 1.0, 0.9, 4.0 # the filter is late from this many seconds of sound that wait for it; when, late, it takes more than
+                                             # this part of a second to hear one, and again, for this long, this processor cannot keep up
 
 
 def read_message(f):
@@ -99,7 +99,7 @@ class Microphone:
     def __init__(self, tools, want: dict, voices: list, say, give):
         self.inbox: queue.SimpleQueue = queue.SimpleQueue()
         self.waits = 0                                       # bytes of sound received and not heard yet
-        self.took, self.sound = 0.0, 0.0                     # since it is late: seconds spent hearing, seconds of sound heard
+        self.slow, self.took = 0, 0.0                        # the last seconds of sound that were heard too slowly, in a row: how many, and for how long
         self.gone = False                                    # closed: what it has not heard yet is for nobody
         self.lock = threading.Lock()
         self.args = tools, want, voices, say, give
@@ -156,22 +156,22 @@ class Microphone:
                     return
 
     def _hear(self, h, sound: bytes) -> None:
-        t0 = time.perf_counter()
+        late = len(sound) >= BEHIND_S * 32000
+        if not late:
+            self.slow, self.took = 0, 0.0
         for i in range(0, len(sound), 32000):                # a second at a time: what waited may be long
             if self.gone:
                 return
-            h.sound(sound[i: i + 32000])
+            piece, t0 = sound[i: i + 32000], time.perf_counter()
+            h.sound(piece)
+            took = time.perf_counter() - t0
             with self.lock:
-                self.waits -= len(sound[i: i + 32000])
-        # the machine may have done something else for a moment: how fast it catches up says whether it is fast enough
-        if len(sound) < BEHIND_S * 32000:
-            self.took = self.sound = 0.0
-            return
-        self.took, self.sound = self.took + time.perf_counter() - t0, self.sound + len(sound) / 32000
-        with self.lock:
-            waits = self.waits / 32000
-        if h.who and waits > BEHIND_S and self.sound > JUDGED_S and self.took > TOO_SLOW * self.sound:
-            h.everyone()
+                self.waits -= len(piece)
+                waits = self.waits / 32000
+            if late and len(piece) == 32000:                 # the machine may have done something else for a moment: then it catches up
+                self.slow, self.took = (self.slow + 1, self.took + took) if took > TOO_SLOW else (0, 0.0)
+                if h.who and waits > BEHIND_S and self.slow > 1 and self.took > JUDGED_S:
+                    h.everyone()
 
 
 class Microphones:

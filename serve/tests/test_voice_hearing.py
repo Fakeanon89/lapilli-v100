@@ -232,11 +232,11 @@ class Known(Room):
 
     def test_a_busy_moment_is_not_a_slow_processor(self):
         """The machine does something else for four seconds, then the filter catches up: it is judged once it has. One that never keeps up is
-        found out in a few seconds."""
-        for pause, cost, slow in ((4.0, 0.4, False), (0.0, 1.3, True)):
+        found out in a few seconds, the slower the sooner."""
+        for pause, cost, slow in ((4.0, 0.4, 0), (0.0, 1.3, 14), (0.0, 3.0, 10)):
             clock, heard, given_up = [0.0], [0.0], []
             mic = voice_listen.Microphone.__new__(voice_listen.Microphone)
-            mic.waits, mic.took, mic.sound, mic.gone, mic.lock = 0, 0.0, 0.0, False, threading.Lock()
+            mic.waits, mic.slow, mic.took, mic.gone, mic.lock = 0, 0, 0.0, False, threading.Lock()
 
             def spend(seconds):
                 clock[0] += seconds                                          # and the microphone goes on meanwhile
@@ -251,8 +251,8 @@ class Known(Room):
                     if mic.waits < 1024:
                         spend(0.032)
                     mic._hear(h, bytes(mic.waits))
-            self.assertEqual(bool(given_up), slow, (pause, cost))
-            self.assertTrue(not slow or given_up[0] < 15, given_up)
+            self.assertEqual(bool(given_up), slow > 0, (pause, cost))
+            self.assertTrue(not slow or given_up[0] < slow, (pause, cost, given_up))
 
 
 class Family(Room):

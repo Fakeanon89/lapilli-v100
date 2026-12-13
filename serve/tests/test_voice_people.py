@@ -323,8 +323,12 @@ class Filtered(S.Case):
             self.voice.stop()                                # what the removal of any item begins with
             c.until("silence")
         self.assertEqual(self.voice.state()["who_off"], "")
-        self.voice.here.discard("filter")
-        self.voice.stop()
+
+        def remove(key):
+            time.sleep(0.5)                                  # files take a moment: the conversation starts its detectors again after that
+            self.voice.here.discard(key)
+        self.voice.installer.remove = remove
+        self.voice.remove("filter")
         m = c.until("voice")
         self.assertEqual((m["how"], m["who"], self.voice.state()["who_off"]), ("set", "", ""))
         c.hear(room(5, (TV, 1, 1.4, 0.16)).tobytes())

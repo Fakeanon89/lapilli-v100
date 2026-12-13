@@ -96,7 +96,7 @@ const VoixMoi = (() => {
    *  desk; and well over the quietest tenth, the room's own noise. */
   function parole(niveaux) {
     const t = Float32Array.from(niveaux).sort(), dixieme = Math.floor(t.length / 10);
-    const seuil = Math.max(0.001, 0.1 * t[t.length - 1 - dixieme], 4 * t[dixieme]);
+    const seuil = Math.max(0.001, 0.1 * t[t.length - 1 - dixieme], 2 * t[dixieme]);
     return t.reduce((n, x) => n + (x > seuil), 0) * 0.032;
   }
   function piece(d) {
