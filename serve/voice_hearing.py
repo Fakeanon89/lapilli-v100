@@ -188,14 +188,16 @@ class Voice:
 class _Making:
     """A voice being made ready beside the microphone's work: its network hears again the sound it begins in."""
 
-    def __init__(self, hearing: "Hearing", sound: np.ndarray, begin: int, since: int, how: str, voice: Voice | None = None, calm: bool = False):
+    def __init__(self, hearing: "Hearing", sound: np.ndarray, begin: int, since: int, how: str, voice: Voice | None = None, calm: bool = False,
+                 words: tuple | None = None):
         """sound: the sample; begin: where that voice began to speak; since: the position the turns are made again from; calm: nobody else is
-        in the sample."""
+        in the sample; words: where the sample was said, when it is not from there to here."""
         self.since, self.how, self.voice, self.done, self.failed = since, how, voice, threading.Event(), None
         raw, tools = hearing.raw, hearing.tools
         # from a second before its first word: a network that begins in the middle of one may take the voice for the background
         self.at = max(raw.first, raw.end - AGAIN_S * RATE, min(begin - RATE, since))
-        before, self.begin, self.end = raw.cut(self.at, raw.end).copy(), begin, raw.end
+        before, self.end = raw.cut(self.at, raw.end).copy(), raw.end
+        self.words = words or (begin, raw.end)
 
         def work():
             try:
@@ -238,7 +240,8 @@ class Hearing:
         self.out = array("f")                                # the dB of the voice alone, of the last frames
         self.making: _Making | None = None
         self.first = np.zeros(0, dtype=np.float32)           # the first words, when they are too few for a sample;
-        self.first_calm = False                              # whether they were said in a calm room
+        self.first_calm = False                              # whether they were said in a calm room;
+        self.first_at: tuple | None = None                   # and where
         self.sure: int | None = None                         # up to where the turn under way is the voice listened to
         self.room, self.quiet = -120.0, False                # the dB of the room just before it began; whether nobody spoke in it
         self.away = 0                                        # its frames that the network took away, since it was that voice for sure
@@ -323,9 +326,8 @@ class Hearing:
     def _whoever(self) -> list | None:
         """Nobody has recorded a voice, and someone else than the one who began holds the button: it is whoever holds it, as the microphone
         hears them."""
-        began = self.turns.state != "idle"
-        begin = self.turns.begin if began else self.pressed
-        if self.raw.end - begin < RATE // 4 or self._whose(begin, self.raw.end)[0]["mine"]:
+        began, begin = self.turns.state != "idle", self.pressed
+        if self.raw.end - begin < RATE // 4 or began and self._whose(self.turns.begin, self.raw.end)[0]["mine"]:
             return None
         self.turns.nobody()
         if not any(p >= self.turns.t.on for p in self.p[begin // FRAME:]):
@@ -342,12 +344,20 @@ class Hearing:
         self.give(at, pcm(self.stream.rest()[: self.raw.end - at]))
 
     def _who_pressed(self) -> bool:
-        """The button is let go, and several voices are recorded here: whether it was held by another than the one listened to last, who is
-        now. No more sound comes until it is held again: that voice is waited for."""
+        """The turn is ended by hand, and several voices are recorded here: whether it is another's than the one listened to last, who is now.
+        With a button no more sound comes until it is held again: that voice is waited for. Without one, what was said before this turn may
+        be anybody's."""
+        hold = self.turns.hold
+        begin = self.pressed if hold else self.turns.begin if self.turns.state != "idle" else self.raw.end
         if self.making is None and len(self.known) > 1:
-            x = nearest(*self._said(self.pressed, self.raw.end))
-            if len(x) >= RATE // 2:
-                self._other_known(self.tools.prints(x * gain(level(x))), self.pressed, self.pressed)
+            sound, d = self._said(begin, self.raw.end)
+            x = nearest(sound, d)
+            if len(x) < RATE // 2:                           # a short sentence: all the speech there is in it
+                a = begin // FRAME
+                said = [k for k in range(len(d)) if self.p[a + k] >= self.turns.t.on] if len(d) else []
+                x = np.concatenate([sound[k * FRAME: (k + 1) * FRAME] for k in said]) if said else x
+            if len(x) >= RATE // 4:                          # one of those recorded here holds the button: the most alike is the one
+                self._other_known(self.tools.prints(x * gain(level(x))), begin, begin, 0.0 if hold else 0.35)
         if self.making is None or not self.making.done.wait(5.0):
             return False
         self._change()
@@ -361,10 +371,11 @@ class Hearing:
         if self.first_calm and min(len(x), len(self.first)) >= RATE // 2:
             a, b = (self.tools.prints(y * gain(level(y))) for y in (self.first, x))
             if float(a @ b) < 0.25:                          # someone else answers: the voice that starts is the first one's, short as it was
-                self.making = _Making(self, self.first, pos, pos, "first", calm=True)
+                self.making = _Making(self, self.first, pos, pos, "first", calm=True, words=self.first_at)
                 return
         calm = self._silent_before(begin // FRAME + int(self.turns.t.pre_roll * RATE) // FRAME)
         self.first, self.first_calm = np.concatenate([self.first, x]), calm and (self.first_calm or not len(self.first))
+        self.first_at = (self.first_at or (begin, end))[0], end
         if len(self.first) >= (self.t.enough if self.first_calm else self.t.enough_over) * RATE:
             self.making = _Making(self, self.first, begin, pos, "first", calm=self.first_calm)
 
@@ -444,9 +455,10 @@ class Hearing:
         if calm and (self.voice.level is None or heard >= self.voice.level - (self.t.far_calm if self._others(k) else self.t.far_alone)):
             self.away += taken and self.p[k] >= self.turns.t.on
             return max(p, self.p[k])
-        self.strange = min(20, self.strange + 1) if taken and not calm and self.p[k] >= self.turns.t.on else max(0, self.strange - 1)
-        if self.strange >= 10:                               # a third of a second of it: not one syllable of that voice, said otherwise
-            self.others = k
+        if not self.turns.playing:                           # (the model's own voice is nobody)
+            self.strange = min(20, self.strange + 1) if taken and not calm and self.p[k] >= self.turns.t.on else max(0, self.strange - 1)
+            if self.strange >= 10:                           # a third of a second of it: not one syllable of that voice, said otherwise
+                self.others = k
         far = self.t.far_playing if self.turns.playing else self.t.far
         if taken or self.voice.level is not None and most < self.voice.level - far:
             return 0.0
@@ -554,7 +566,7 @@ class Hearing:
         self.say({"e": "who", "from": e["from"], "to": e["to"], "mine": False, "like": round(like, 3), "under": 0.0})
         self.refused, pos = (e["from"], e["to"]), self.turns.pos
         self.turns.nobody()
-        self.making = _Making(self, self.first, pos, pos, "first", calm=True)
+        self.making = _Making(self, self.first, pos, pos, "first", calm=True, words=self.first_at)
         return True
 
     def _look_at_it(self) -> None:
@@ -574,7 +586,8 @@ class Hearing:
         """These words are someone else's: forgotten. The turn ends where it was that voice last, if it was."""
         begin = who["from"]
         self.refused = begin, e["to"]
-        if who["like"] < 0.12 or who["taken"] > 15:          # surely someone else: that voice, said otherwise or from afar, is refused at times
+        # surely someone else: that voice, said otherwise or from afar, is refused at times; and the model's own is nobody
+        if not self.turns.playing and (who["like"] < 0.12 or who["taken"] > 15):
             self.others = e["to"] // FRAME
         if e["e"] == "pause":
             if self.sure is not None:
@@ -631,13 +644,15 @@ class Hearing:
         sound = nearest(*self._said(begin, end * FRAME))
         self._other_known(self.tools.prints(sound * gain(level(sound))), begin, max(0, begin - 8 * FRAME))
 
-    def _other_known(self, mark: np.ndarray, begin: int, since: int) -> None:
+    def _other_known(self, mark: np.ndarray, begin: int, since: int, least: float = 0.35) -> None:
         """This print was someone's whom the network takes out: another voice recorded here takes its place, when it is surely that one."""
         others = [v for v in self.known if v is not self.voice]
         if not others or self.making is not None:
             return
+        if self.turns.hold:                                  # whoever holds the button spoke from the moment it was held
+            begin = since = self.pressed
         best = max(others, key=lambda v: v.like(mark))
-        if best.like(mark) >= max(0.35, self.voice.like(mark) + 0.1):
+        if best.like(mark) >= max(least, self.voice.like(mark) + 0.1):
             self.making = _Making(self, mark, begin, since, "known", best)
 
     def _change(self) -> None:
@@ -648,17 +663,19 @@ class Hearing:
             raise new.failed
         out = np.concatenate([new.out, new.stream.push(self.raw.cut(new.end, self.raw.end) * new.gain) / new.gain])
         self.voice, self.stream, self.first, self.held = new.voice, new.stream, np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32)
-        since = -(-max(min(new.since, self.turns.pos), self.done, new.at) // FRAME) * FRAME
+        since = -(-max(min(max(new.since, self.pressed), self.turns.pos), self.done, new.at) // FRAME) * FRAME
         self.sure, self.away = None, 0
         self.alone.start(new.at, out)
         self.give(since, pcm(self.alone.cut(since, self.alone.end) * self.gain))
         under_way, self.vad, self.out = self.turns.state != "idle", self.tools.vad(), array("f")
-        for i in range(max(new.at, since - RATE // 2) // FRAME + 1, since // FRAME):     # the detector hears what comes just before, too
+        # the detector hears what comes just before, too
+        for i in range(max(new.at, since - RATE // 2) // FRAME + 1, min(since, self.alone.end) // FRAME):
             x = self.alone.cut(i * FRAME, (i + 1) * FRAME)
             self.vad(pcm(x * self.gain))
             self.out.append(db(x))
         self.turns.again(since, pcm(self.alone.cut(since - 9 * RATE, since) * self.gain))
-        self.say({"e": "voice", "how": new.how, "from": max(new.begin, new.end - 10 * RATE), "to": new.end, "clean": new.voice.calm})
+        a, b = new.words
+        self.say({"e": "voice", "how": new.how, "from": max(a, b - 10 * RATE), "to": b, "clean": new.voice.calm})
         said, say = [], self.say
         self.say = lambda e: (said.append(e["e"]), say(e))
         try:

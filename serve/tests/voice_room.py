@@ -40,8 +40,16 @@ def session(name):
 
 
 def detector():
-    """Speech is a loud frame, whatever the voice."""
-    return lambda frame: 0.95 if np.abs(frame).max() > 0.02 * 32768 else 0.02
+    """Speech is a loud frame, whatever the voice. As the real one does, it takes whole frames only."""
+    def heard(frame):
+        assert len(frame) == FRAME, len(frame)
+        return 0.95 if np.abs(frame).max() > 0.02 * 32768 else 0.02
+    return heard
+
+
+def strict(x):
+    """Prints that say one thing: whose tone it is, whatever the syllables."""
+    return np.eye(3, dtype=np.float32)[{ME: 0, OTHER: 1}.get(ort.tone(np.asarray(x, dtype=np.float32)), 2)]
 
 
 def tools(apart=lambda f: f(), prints=None, over=0.97):

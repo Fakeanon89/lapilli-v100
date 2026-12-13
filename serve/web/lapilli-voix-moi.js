@@ -9,8 +9,8 @@ const VoixMoi = (() => {
     en: "Hello, it's me. When I talk to you, listen to my voice only. Tonight the television may be on, or someone may be chatting next to me. Tomorrow morning I will ask you for the weather, a recipe, or a little help with my work.",
   };
   const ASSEZ_S = 12, MOINS_S = 6, TROP_S = 60;      // seconds of speech that fill the bar; from which one may stop; of sound at most
-  let r = null;                                      // the recording under way: {flux, ctx, sons, fort, parle, clos, envoi}; clos: its sound is
-                                                     // whole, and waits for "I am done"
+  let r = null;                                      // the recording under way: {flux, ctx, sons, niveaux, parle, clos, envoi}; clos: its sound
+                                                     // is whole, and waits for "I am done"
   let ouvert = false, apres = null, note = "";
   const $m = (x) => $("vx-moi-" + x);
 
@@ -29,7 +29,7 @@ const VoixMoi = (() => {
     $m("nom").disabled = vif && r.envoi;
     if (vif) {
       $m("plein").style.width = `${Math.min(100, 100 * r.parle / ASSEZ_S)}%`;
-      const t = r.envoi ? tr("Saving…", "Enregistrement…") : r.parle < MOINS_S ? tr("I'm listening: read the text", "Je t'écoute : lis le texte") : r.parle < ASSEZ_S ? tr("That's good, go on to the end", "C'est bien, continue jusqu'au bout") : tr("That is enough: press I am done", "Ça suffit : appuie sur J'ai fini");
+      const t = r.envoi ? tr("Saving…", "Enregistrement…") : r.clos ? tr("That is enough, the microphone is off: press I am done", "Ça suffit, le micro est coupé\u00a0: appuie sur J'ai fini") : r.parle < MOINS_S ? tr("I'm listening: read the text", "Je t'écoute\u00a0: lis le texte") : r.parle < ASSEZ_S ? tr("That's good, go on to the end", "C'est bien, continue jusqu'au bout") : tr("That is enough: press I am done", "Ça suffit\u00a0: appuie sur J'ai fini");
       if ($m("etat").textContent !== t) $m("etat").textContent = t;
     }
     const n = note || (non ? `${non.titre}. ${non.texte}` : "");
@@ -70,7 +70,7 @@ const VoixMoi = (() => {
     if (r) return;
     note = Voix.active() ? tr("A voice conversation is open: close it first.", "Une conversation à voix haute est ouverte\u00a0: ferme-la d'abord.") : "";
     if (note) { dessiner(); return; }
-    const moi = r = {flux: null, ctx: null, sons: [], fort: 0, parle: 0, clos: false, envoi: false};
+    const moi = r = {flux: null, ctx: null, sons: [], niveaux: [], parle: 0, clos: false, envoi: false};
     dessiner();
     try {
       const ctx = moi.ctx = new AudioContext();
@@ -92,11 +92,19 @@ const VoixMoi = (() => {
       dessiner();
     }
   }
+  /** The seconds of speech in what was heard so far, as the server counts them: within 20 dB of its loudest fifth, whatever knocked on the
+   *  desk; and well over the quietest tenth, the room's own noise. */
+  function parole(niveaux) {
+    const t = Float32Array.from(niveaux).sort(), dixieme = Math.floor(t.length / 10);
+    const seuil = Math.max(0.001, 0.1 * t[t.length - 1 - dixieme], 4 * t[dixieme]);
+    return t.reduce((n, x) => n + (x > seuil), 0) * 0.032;
+  }
   function piece(d) {
     r.sons.push(new Int16Array(d.son));
-    r.fort = Math.max(r.fort * 0.99, d.niveau);      // how loud one speaks now: a knock on the desk is forgotten in a moment
-    if (d.niveau > 0.001 && d.niveau > r.fort * 0.1) r.parle += 0.032;
-    if (r.sons.length * 0.032 < TROP_S) { if (r.sons.length % 4 === 0) dessiner(); return; }
+    r.niveaux.push(d.niveau);
+    const plein = r.sons.length * 0.032 >= TROP_S;
+    if (plein || r.sons.length % 4 === 0) r.parle = Math.max(r.parle, parole(r.niveaux));
+    if (!plein) { if (r.sons.length % 4 === 0) dessiner(); return; }
     if (r.parle >= MOINS_S) clore();                 // enough: it waits for "I am done"
     else { lacher(); note = tr("The microphone heard almost nothing in a minute: check it, then start again.", "Le micro n'a presque rien entendu en une minute\u00a0: vérifie-le, puis recommence."); }
     dessiner();

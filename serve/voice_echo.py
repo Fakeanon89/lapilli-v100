@@ -76,6 +76,13 @@ class Echo:
         self.delay: float | None = None      # what the voice's echo comes back after, once it is known
         self.clues: list[tuple] = []         # the last sounds very like the voice: (where, the delay of each)
 
+    def moved(self, by: int) -> None:
+        """Another microphone goes on from here: its position 0 is this one of the old one's."""
+        with self.lock:
+            for span in self.spans:
+                span[1:] = [None if at is None else at - by for at in span[1:]]
+            self.clues = [(at - by, delay) for at, delay in self.clues]
+
     def says(self, ident: int, text: str) -> None:
         """The voice begins this sentence of this answer."""
         with self.lock:

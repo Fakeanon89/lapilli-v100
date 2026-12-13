@@ -212,8 +212,9 @@ const VoixCarte = (() => {
     segments($v("qui"), [["near", tr("One voice", "Une voix")], ["known", tr("My voice", "Ma voix")], ["all", tr("Everyone", "Tout le monde")]], choisi, fixe("who"));
     $v("qui-note").textContent = etat.who_off === "slow" ? tr("This server's processor is too slow to leave the other voices out: it hears everyone.",
       "Le processeur de ce serveur est trop lent pour ignorer les autres voix\u00a0: il entend tout le monde.")
-      : etat.who_off === "failed" && choisi !== "all" ? tr("The filter stopped twice, and it hears everyone: Monitor > Logs says why. Choose again to try it again.",
-        "Le filtre s'est arrêté deux fois, et il entend tout le monde\u00a0: Moniteur › Journal dit pourquoi. Choisis de nouveau pour le réessayer.")
+      : etat.who_off === "failed" && choisi !== "all" ? tr("The filter stopped twice, and it hears everyone: Monitor > Logs says why.",
+        "Le filtre s'est arrêté deux fois, et il entend tout le monde\u00a0: Moniteur › Journal dit pourquoi.") + " " +
+          (fixe("who") ? tr("Restart this server to try it again.", "Redémarre ce serveur pour le réessayer.") : tr("Choose again to try it again.", "Choisis de nouveau pour le réessayer."))
       : choisi === "near" ? tr("It follows the voice that starts the conversation and ignores the others. With a television on, record your voice instead.",
       "Il suit la voix qui commence la conversation et ignore les autres. Avec une télé allumée, enregistre plutôt ta voix.")
       : choisi === "all" ? tr("It hears the whole room, a television too.", "Il entend toute la pièce, la télé aussi.")

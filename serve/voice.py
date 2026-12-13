@@ -171,7 +171,7 @@ class Voice:
         self.rev = int(time.time() * 1000)                   # moves with every change: the open pages read the state again
         self.kept = self._load()
         # one lock a companion: starting the ear does not hold the voice back
-        self._locks = {"listen": threading.Lock(), "ear": threading.Lock(), "mouth": threading.Lock()}
+        self._locks = {"listen": threading.RLock(), "ear": threading.Lock(), "mouth": threading.Lock()}
         self.detectors: Detectors | None = None
         self.ear_now: tuple | None = None                    # (what it was chosen from, its Place, its process)
         # (language, voice), or ("*", engine) for the voices one process speaks -> (what its place was chosen from, its Place, its process)
@@ -845,7 +845,8 @@ class Voice:
         self._people(self.people.add, name, pcm)
         if "who" not in self.cfg.fixed:
             return self.change({"who": "known"})
-        self._anew()
+        if self.settings["who"] == "known":
+            self._anew()
         self.touch()
         return self.state()
 
@@ -865,14 +866,16 @@ class Voice:
         self._people(self.people.remove, ident)
         if not self.people.all() and self.kept.get("who") == "known" and "who" not in self.cfg.fixed:
             return self.change({"who": "near"})
-        self._anew()
+        if self.settings["who"] == "known":
+            self._anew()
         self.touch()
         return self.state()
 
     def remove(self, key: str) -> dict:
-        """Delete an item's files; what runs from them stops first."""
-        self.stop()
-        self.installer.remove(key)
+        """Delete an item's files; what runs from them stops first, and the detectors of a conversation start again after that only."""
+        with self._locks["listen"]:
+            self.stop()
+            self.installer.remove(key)
         self.touch()
         return self.state()
 

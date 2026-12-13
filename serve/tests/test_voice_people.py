@@ -2,6 +2,7 @@
 listens to them, or to the voice that starts it, through this server's own HTTP. Voices are tones here (voice_room.py)."""
 import base64
 import json
+import socket
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ import numpy as np
 from serve.tests import test_voice_session as S
 from serve.tests.voice_fakes import SMALL_EAR, sound
 from serve.tests.voice_room import ME, OTHER, RATE, TV, room, voice
-from serve.voice_companions import Detectors
+from serve.voice_companions import Detectors, Microphone
 from serve.voice_people import MOST, People
 from serve.voice_session import LEAD_S
 
@@ -125,6 +126,12 @@ class Filtered(S.Case):
             time.sleep(0.02)
             c.tell("played", id=0, s=0)                                      # (refused: an answer to read)
             c.next()
+
+    def until(self, happened, seconds=10):
+        end = time.monotonic() + seconds
+        while not happened():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.01)
 
     def heard(self, c):
         return [m["seconds"] for m in c.got if isinstance(m, dict) and m["type"] == "heard" and m["text"]]
@@ -290,6 +297,38 @@ class Filtered(S.Case):
         c.hear(room(5, (TV, 1, 1.4, 0.16)).tobytes())
         c.until("heard")
         self.assertEqual(len(self.heard(c)), 3)
+        self.voice.change({"who": "near"})                                   # the voice that starts now, not the one it followed before
+        self.assertEqual(c.until("voice")["who"], "near")
+        c.hear(room(5, (OTHER, 1, 2, 0.16)).tobytes())
+        self.assertEqual(round(c.until("heard")["seconds"], 1), 2.6)
+
+    def test_changed_while_the_voice_speaks(self):
+        """The new microphone is told that the voice is heard: it takes more to interrupt it."""
+        told, playing = [], Microphone.playing
+        with mock.patch.object(Microphone, "playing", lambda m, on: told.append((m.ident, on)) or playing(m, on)):
+            c = self.client()
+            c.tell("playing", on=True)
+            self.until(lambda: told)
+            self.voice.change({"who": "all"})
+            c.until("voice")
+            c.tell("playing", on=False)
+            self.until(lambda: len(told) > 2)
+        (a, first), (b, second), (d, last) = told
+        self.assertEqual((first, second, last, a != b, b == d), (True, True, False, True, True))
+
+    def test_files_removed_during_a_conversation(self):
+        """Stopped because the page asked for it: the filter is not to blame, and the conversation goes on."""
+        c = self.client()
+        for _ in range(3):
+            self.voice.stop()                                # what the removal of any item begins with
+            c.until("silence")
+        self.assertEqual(self.voice.state()["who_off"], "")
+        self.voice.here.discard("filter")
+        self.voice.stop()
+        m = c.until("voice")
+        self.assertEqual((m["how"], m["who"], self.voice.state()["who_off"]), ("set", "", ""))
+        c.hear(room(5, (TV, 1, 1.4, 0.16)).tobytes())
+        self.assertTrue(c.until("heard")["text"])
 
     def test_set_when_the_server_was_started(self):
         self.voice.cfg.fixed["who"] = "known"
@@ -303,7 +342,8 @@ class Filtered(S.Case):
         self.assertEqual((s["settings"]["who"], len(s["people"]), self.voice.listened()), ("all", 1, ("", [])))
 
     def test_a_client_faster_than_time(self):
-        """No microphone gives more than a second of sound a second: past a minute ahead, this one waits; the others do not."""
+        """No microphone gives more than a second of sound a second: past a minute ahead, it is not heard, which is said once; and it can
+        leave."""
         c = self.client()
         s = next(iter(self.voice.sessions))
 
@@ -316,9 +356,12 @@ class Filtered(S.Case):
         other = self.client()
         other.hear(room(5, (ME, 1, 2, 0.16)).tobytes())
         self.assertTrue(other.until("heard")["text"])
-        time.sleep(0.5)
+        self.assertEqual(c.until("error")["code"], "fast")
+        c.tell("played", id=0, s=0)                                          # (refused: an answer to read)
+        self.assertEqual(c.until("error")["code"], "")
         self.assertLess(s.given / RATE, LEAD_S + 10)
-        c.close()
+        c.ws.sock.shutdown(socket.SHUT_RDWR)                                 # without a word
+        self.until(lambda: s not in self.voice.sessions, 5)
 
     def test_a_processor_too_slow(self):
         """Said at each conversation, it would tire anyone: after two in a row, the filter nobody asked for is left out."""
@@ -368,6 +411,16 @@ class Filtered(S.Case):
             s.verdicts[n + 1] = {"mine": False, "under": 15.0}
             self.assertFalse(s._mine({"e": "pause", "from": 0, "to": n + 1, "who": True}, None, None))
         self.assertIs(c.until("crowd")["recorded"], True)
+        c.close()
+        self.voice.cfg.fixed["who"] = "near"                                 # set when the server was started: the page can change nothing
+        c = self.client()
+        s = next(x for x in self.voice.sessions if not x.over.is_set())
+        for n in range(3):
+            s.verdicts[n + 1] = {"mine": False, "under": 15.0}
+            self.assertFalse(s._mine({"e": "pause", "from": 0, "to": n + 1, "who": True}, None, None))
+        c.tell("played", id=0, s=0)
+        c.until("error")
+        self.assertNotIn("crowd", c.kinds())
 
     def test_a_voice_followed_while_the_models_own_comes_back(self):
         """Over loudspeakers, the turn under way is the model's voice and is forgotten: not what is said meanwhile of who is listened to."""

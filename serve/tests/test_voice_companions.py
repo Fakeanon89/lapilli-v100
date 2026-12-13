@@ -90,7 +90,7 @@ class Listening(Case):
         m = li.microphone(ev.append)
         li.proc.kill()
         self.wait(lambda: ev)
-        self.assertEqual(ev, [{"e": "lost"}])
+        self.assertEqual(ev, [{"e": "lost", "asked": False}])
         with self.assertRaisesRegex(K.CompanionError, "stopped"):
             for _ in range(50):                                             # the pipe may take one more write
                 m.sound(sound(0.1))

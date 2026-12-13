@@ -73,6 +73,24 @@ class Likeness(unittest.TestCase):
         self.assertTrue(all(echo for s, echo in said if s < 3.0), said)
         self.assertFalse(any(echo for s, echo in said if s > 3.3), said)                     # they began at 3 s
 
+    def test_another_microphone_goes_on(self):
+        """The detectors start again while the voice speaks: its echo is known at once, at the new microphone's own positions."""
+        e, by, said = E.Echo(), 0, []
+        back = np.concatenate([np.zeros(2 * RATE_IN), room(talk(1, 6.0, RATE_IN), RATE_IN)])
+        e.says(3, "Bonjour, il est 14 h 30.")
+        e.sent(3, pcm(talk(1, 6.0, RATE_OUT)))
+        e.playing(True, 2 * RATE_IN)
+        for k in range(120):
+            p = int((2 + k * 0.05) * RATE_IN)
+            if k == 60:
+                before, by = e.delay, p
+                e.moved(p)
+            e.heard(3, k * 0.05, p - by)
+            if k > 16 and k % 3 == 0:
+                said.append(e.begins(pcm(back[p - 6400: p]), p - by))
+        self.assertTrue(all(said), said)
+        self.assertEqual((e.sentences(), abs(e.delay - before) < 0.03), (["Bonjour, il est 14 h 30."], True))
+
     def test_the_delay_moves(self):
         """A sound card lost a moment: the echo comes back later from then on, and two words are enough to know it."""
         x = talk(1, 6.0, RATE_IN)

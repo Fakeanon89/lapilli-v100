@@ -36,7 +36,9 @@ To the client:
     binary: id and k (4 bytes each, little-endian), then 16-bit mono samples at `rate`
     {"type": "spoken", "id": 3}                                answer 3 has been said whole (its sound is all sent)
     {"type": "error", "what": "ear", "code": ..., "message": ...}   it goes on without that sentence ("voice": without the sound
-                                                               of the rest of that answer)
+                                                               of the rest of that answer; "message": without what it speaks of; with
+                                                               "fast": a microphone gives a second of sound a second, and what comes
+                                                               more than a minute ahead is not heard)
     {"type": "bye", "why": ...}                                then the connection closes"""
 from __future__ import annotations
 
@@ -106,9 +108,10 @@ class Session:
         self.who = ""                                        # who it listens to: "known", "near", or everyone
         self.slowed = False                                  # this processor could not keep up with the filter
         self.sample, self.clean = b"", False                 # of the voice that began, and whether nobody else is in it: whom to follow if the
-                                                             # detectors must start again
+                                                             # detectors stop by themselves
         self.lost: list[float] = []                          # when they stopped
         self.opened, self.given = 0.0, 0                     # when the microphone was opened; the samples it has given since
+        self.fast = False                                    # it gave more than time does, which was said
         self.now = None                                      # which one it is: what one before still says is for nobody
         self.other: dict | None = None                       # the last words refused, should they be the person's after all
         self.others: collections.deque | None = collections.deque(maxlen=CROWD)        # when the last ones were; None once it was said
@@ -229,15 +232,22 @@ class Session:
         for e in waiting:
             if e is None or e["e"] == "anew":
                 self.events.put(e)
+        with self.judged:
+            self.verdicts.clear()
         with self._sound_lock:
+            by = self._base + len(self._sound) // 2          # what is known of the voice in the room goes on from there
+            self.echo.moved(by)
+            self.quiet_at = None if self.quiet_at is None else self.quiet_at - by
+            self.echoes = None if self.echoes is None else collections.deque((at - by for at in self.echoes), maxlen=ECHOES)
             self._sound.clear()
             self._base, self._alone = 0, bytearray() if self.who else None
             self.opened, self.given = time.monotonic(), 0
-            self.echo, self.quiet_at = Echo(), None          # their positions were the ones of before
             self.mic = self.voice.listening().microphone(lambda e: self._event(e) if self.now is now else None,
                                                          lambda at, pcm: self._only(at, pcm) if self.now is now else None,
                                                          voices, hold=self.hold, patience=self.voice.settings["patience"],
                                                          **({"who": self.who, "clean": self.clean} if self.who else {}))
+        if self.heard_now:
+            self.mic.playing(True)
 
     def _event(self, e: dict) -> None:
         """What the listening companion says; a verdict of the filter goes past the events that wait for the ear."""
@@ -266,12 +276,11 @@ class Session:
                 if isinstance(ident, bool) or not isinstance(ident, int) or not 0 < ident < 1 << 32:
                     raise ValueError("id: a whole number above 0")
             if kind == "playing":
-                on = m.get("on") is True
-                self.mic.playing(on)
-                at = self.position()
+                on, at = m.get("on") is True, self.position()
+                self.late = min(1.0, max(0.0, float(m.get("late") or 0.0)))
                 self.heard_now, self.quiet_at = on, self.quiet_at if on else at
                 self.echo.playing(on, at)
-                self.late = min(1.0, max(0.0, float(m.get("late") or 0.0)))
+                self.mic.playing(on)
             elif kind == "played":
                 seconds = float(m["s"])
                 with self.cv:
@@ -314,10 +323,12 @@ class Session:
     # ------------------------------------------------------------------------------------------------------ listening
     def _hears(self, pcm: bytes) -> None:
         pcm = pcm[: len(pcm) // 2 * 2]
+        if (self.given + len(pcm) // 2) / RATE_IN - (time.monotonic() - self.opened) > LEAD_S:     # no microphone does that
+            if not self.fast:
+                self.fast = True
+                self.tell("error", what="message", code="fast", message=f"sound: it runs more than {LEAD_S:.0f} s ahead of time, and is not heard there")
+            return
         self.given += len(pcm) // 2
-        ahead = self.given / RATE_IN - (time.monotonic() - self.opened)
-        if ahead > LEAD_S:                                   # no microphone does that: it waits, and nobody else with it
-            self.over.wait(ahead - LEAD_S)
         with self._sound_lock:
             self._sound += pcm
             if self._alone is not None:
@@ -445,7 +456,7 @@ class Session:
                 ahead, said, kept, parts = None, None, None, []
             elif kind in ("lost", "anew"):
                 ahead, said, kept, parts, nobody = None, None, None, [], False
-                self._again() if kind == "lost" else self._anew()
+                self._again(e["asked"]) if kind == "lost" else self._anew()
 
     def _follows(self, e: dict) -> None:
         """Who is listened to has changed."""
@@ -470,7 +481,7 @@ class Session:
             self.other = None
             return True
         self.tell("silence")
-        if self.who == "near" and self.others is not None:
+        if self.who == "near" and self.others is not None and "who" not in self.voice.cfg.fixed:
             self.others.append(time.monotonic())
             if len(self.others) == CROWD and self.others[-1] - self.others[0] < CROWD_S:
                 self.others = None
@@ -506,17 +517,19 @@ class Session:
             parts.append((e["to"] - int(0.1 * RATE_IN), heard["text"]))
         return {**heard, "text": text}
 
-    def _again(self) -> None:
-        """The detectors stopped: started again, or the conversation ends."""
+    def _again(self, asked: bool) -> None:
+        """The detectors stopped, by themselves or because this server was asked to (files of theirs are removed): they are started again, or
+        the conversation ends."""
         if self.over.is_set():
             return
         filtered = bool(self.who)
         try:
-            self._count()
+            if not asked:
+                self._count()
             self._open()
             self.tell("silence")
             if filtered and not self.who:
-                self.tell("voice", how="failed", who="")
+                self.tell("voice", how="set" if asked else "failed", who="")
         except (VoiceError, CompanionError, OSError) as e:
             self.fail("listen", e)
             self.end("listen")
@@ -526,7 +539,7 @@ class Session:
         self.events.put({"e": "anew"})
 
     def _anew(self) -> None:
-        mic, self.lost = self.mic, []
+        mic, self.lost, self.sample, self.clean = self.mic, [], b"", False         # nobody is followed yet
         try:
             self._open()
             mic.close()
