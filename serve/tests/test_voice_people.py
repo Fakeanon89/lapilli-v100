@@ -104,6 +104,8 @@ class Filtered(S.Case):
         folder.mkdir(parents=True)
         for f in ("enroll.onnx", "chunk_int8.onnx", "campplus-zh-en.onnx"):
             (folder / f).write_bytes(b"x")
+        hear = self.voice.hear                               # a sentence: the sample of a voice is words
+        self.voice.hear = lambda *a, **kw: (h := hear(*a, **kw)) | ({"text": f"Voilà. {h['text']}"} if h["text"] else {})
 
     def post(self, path, **body):
         r = Request(f"http://127.0.0.1:{self.port}/api/voice{path}", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -217,6 +219,39 @@ class Filtered(S.Case):
         self.assertEqual(self.voice.change({"who": "near"})["who_off"], "")  # asked for: it is tried again
         self.assertEqual(c.until("voice")["who"], "near")
 
+    def test_a_filter_that_stops_them_as_the_microphone_opens(self):
+        """A quick machine: they are gone before the microphone is asked of them. The conversation begins all the same."""
+        opened, microphone = [], Detectors.microphone
+
+        def stops(d, *x, **want):
+            opened.append(want.get("who", ""))
+            if want.get("who"):
+                d.proc.kill()
+                raise d._died()
+            return microphone(d, *x, **want)
+        with mock.patch.object(Detectors, "microphone", stops):
+            c = self.client()
+            self.assertEqual((c.ready["who"], c.until("voice")["how"], opened), ("", "failed", ["near", "near", ""]))
+            c.hear(room(5, (TV, 1, 2, 0.16)).tobytes())
+            self.assertTrue(c.until("heard")["text"])
+            opened.clear()
+            self.voice.change({"who": "near"})                               # asked for during the conversation
+            self.assertEqual((c.until("voice")["how"], opened), ("failed", ["near", "near", ""]))
+
+    def test_a_cough_is_no_sample(self):
+        """« Ah ah ah ! » says the ear: not a voice to listen to from then on."""
+        hear, texts = self.voice.hear, iter(("Ah ah ah !", "Quelle heure est-il ?"))
+        self.voice.hear = lambda pcm, *a, **kw: {**hear(pcm, *a, **kw), "text": next(texts)}
+        c = self.client()
+        s, given = next(iter(self.voice.sessions)), []
+        s.mic.heard = lambda a, b: given.append(round((b - a) / RATE, 1))
+        for length in (2, 1.4):
+            c.hear(room(5, (ME, 1, length, 0.16)).tobytes())
+            c.until("heard")
+        c.tell("played", id=0, s=0)                                          # (refused: an answer to read)
+        c.until("error")
+        self.assertEqual([round(s) for s in given], [2])                     # the second one, « Quelle heure est-il ? »
+
     def test_detectors_that_stop_for_good(self):
         start = Detectors.start
 
@@ -321,6 +356,32 @@ class Filtered(S.Case):
         kinds = c.kinds()
         self.assertEqual((kinds.count("crowd"), kinds.count("silence"), len(self.heard(c))), (1, 5, 1))
         self.assertEqual([k for k in kinds if k in ("silence", "crowd")][:4], ["silence", "silence", "silence", "crowd"])
+        self.assertIs(next(m for m in c.got if isinstance(m, dict) and m["type"] == "crowd")["recorded"], False)
+
+    def test_a_room_where_others_talk_and_a_voice_is_recorded(self):
+        """Then there is nothing to record: the page offers to listen to that voice alone."""
+        self.record()
+        self.voice.change({"who": "near"})
+        c = self.client()
+        s = next(iter(self.voice.sessions))
+        for n in range(3):
+            s.verdicts[n + 1] = {"mine": False, "under": 15.0}
+            self.assertFalse(s._mine({"e": "pause", "from": 0, "to": n + 1, "who": True}, None, None))
+        self.assertIs(c.until("crowd")["recorded"], True)
+
+    def test_a_voice_followed_while_the_models_own_comes_back(self):
+        """Over loudspeakers, the turn under way is the model's voice and is forgotten: not what is said meanwhile of who is listened to."""
+        c = self.client()
+        s = next(iter(self.voice.sessions))
+        s._is_echo = lambda: True
+        c.hear(room(2, (ME, 0, 2, 0.16)).tobytes())
+        while s.given < 1.9 * RATE:                                          # it has arrived
+            time.sleep(0.01)
+        for e in ({"e": "start", "from": 0}, {"e": "voice", "how": "first", "from": 0, "to": 16000, "clean": True}, {"e": "pause", "from": 0, "to": 16000, "p": 1.0}):
+            s.events.put(e)
+        self.assertEqual(c.until("voice")["how"], "first")
+        self.assertTrue(s.sample and s.clean)
+        self.assertNotIn("heard", c.kinds())
 
     def test_what_someone_else_adds_to_a_sentence_is_left_out(self):
         self.record()

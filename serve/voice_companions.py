@@ -171,6 +171,10 @@ class Detectors(Process):
         self.ids = itertools.count(1)
         self.lock = threading.Lock()                         # one message at a time into its pipe
         self.about: dict = {}
+        self.gone = False                                    # its pipes are closed: a moment before it ends
+
+    def alive(self) -> bool:
+        return not self.gone and super().alive()
 
     def start(self, timeout: float = 120.0) -> None:
         # numpy's own threads: one. Its few small products woke sixteen of them at each pause, 80 ms each (measured)
@@ -200,6 +204,7 @@ class Detectors(Process):
                     mic.on_event(obj)
         except (OSError, ValueError):
             pass
+        self.gone = True
         ready.put({})
         for mic in list(self.mics.values()):                 # it is over: whoever listens is told
             mic.on_event({"e": "lost"})

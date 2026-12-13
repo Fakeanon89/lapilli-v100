@@ -314,11 +314,24 @@ class Near(Room):
 
     def test_the_voice_that_starts_when_another_answers_it(self):
         """A short question, and someone else in the room answers it: the sample is of the one who started, not of both."""
-        self.hear(room(16, (ME, 2, 0.9, 0.4), (OTHER, 5, 3, 0.4), (ME, 11, 2, 0.4)), {"who": "near"})
-        self.assertEqual(self.how(), ["first"])
-        self.assertEqual([round(a) for a, _ in self.turns()], [2, 5, 11])    # the second one was heard before the voice was known
-        self.assertGreater(self.h.voice.like(tools().prints(voice(ME, 3, 0.4).astype(np.float32))), 0.99)
-        self.assertEqual((self.h.voice.calm, round(self.h.voice.sure, 1)), (True, 0.4))
+        for tone, turns in ((ME + 1, [2, 5, 11]), (OTHER, [2, 11])):         # somewhat alike: heard before the voice was known; or not at all
+            self.hear(room(16, (ME, 2, 0.9, 0.4), (tone, 5, 3, 0.4), (ME, 11, 2, 0.4)), {"who": "near"})
+            self.assertEqual(self.how(), ["first"])
+            self.assertEqual([round(a) for a, _ in self.turns()], turns)
+            self.assertGreater(self.h.voice.like(tools().prints(voice(ME, 3, 0.4).astype(np.float32))), 0.99)
+            self.assertEqual((self.h.voice.calm, round(self.h.voice.sure, 1)), (True, 0.4))
+
+    def test_a_sneeze_after_a_short_question(self):
+        """It is like nobody, and the voice is hardly known: it is refused, and someone may say that it was them."""
+        self.hear(room(8, (ME, 2, 0.9, 0.4), (TV, 5, 0.5, 0.4)), {"who": "near"})
+        self.assertEqual([round(a) for a, _ in self.turns()], [2])
+        self.assertEqual([(round(e["from"] / RATE), e["mine"]) for e in self.said if e["e"] == "who"], [(5, False)])
+        self.h.listen()
+        self.h.sound(bytes(FRAME * 2))
+        self.assertEqual(self.how(), ["first", "asked"])
+        # said as soon as the microphone opens, those words may not be one person's: they refuse nothing
+        self.hear(room(8, (ME, 1, 0.9, 0.4), (TV, 5, 0.5, 0.4)), {"who": "near"})
+        self.assertEqual([round(a) for a, _ in self.turns()], [1, 5])
 
     def test_over_a_television_the_sample_is_longer(self):
         x = room(16, (TV, 0, 16, 0.06), (ME, 3, 1.5, 0.4), (ME, 8, 1.5, 0.4))
@@ -350,6 +363,22 @@ class Near(Room):
         self.hear(x, {"who": "near"})
         self.assertEqual(self.how(), ["first", "louder"])
         self.assertEqual([round(a) for a, _ in self.turns()], [1, 7])
+
+    def test_a_television_after_an_answer(self):
+        """While the model's voice speaks, the browser that takes it out of the microphone silences the whole room. That silence is not a calm
+        room's: the television is back with the last word, and it is nobody new."""
+        x = room(16, (TV, 0, 16, 0.18), (ME, 1, 2, 0.4), (ME, 12, 2, 0.4))
+        x[5 * RATE: 9 * RATE] = 0
+        them, h = [], H.Hearing(self.tools, {"who": "known"}, (said := []).append, lambda at, pcm: None, [voice(ME, 8, 0.2).astype(np.float32)])
+        for i in range(0, len(x), FRAME):
+            if i in (5 * RATE // FRAME * FRAME, 9 * RATE // FRAME * FRAME):
+                h.playing(i < 6 * RATE)
+            h.sound(x[i: i + FRAME].tobytes())
+            while said and (e := said.pop(0)):
+                them.append(e)
+                if e["e"] == "pause":
+                    h.settle(e["to"], 0.0)
+        self.assertEqual([round(e["from"] / RATE) for e in them if e["e"] == "start"], [1, 12])
 
     def test_who_may_take_whose_place(self):
         """Someone 8 dB louder takes the place of a voice that was talking when the microphone opened, with the very words that were refused; not
@@ -523,21 +552,24 @@ class Rules(unittest.TestCase):
             return H.judged(like, seconds, under, taken, above, sure, here, quiet, others)
         self.assertTrue(mine(0.25))                                          # recorded another day: its first words here
         self.assertFalse(mine(0.15))
-        self.assertFalse(mine(0.40, here=12))                      # heard for long here: someone else is told from it
+        self.assertFalse(mine(0.40, here=12))                                # heard for long here: someone else is told from it
         self.assertTrue(mine(0.43, here=12))
-        self.assertTrue(mine(0.25, here=12, taken=5, above=3))     # but not when a television covered it
-        self.assertFalse(mine(0.25, here=12, taken=5))             # in a quiet room, the network took away a voice
+        self.assertTrue(mine(0.25, here=12, taken=5, above=3))               # but not when a television covered it
+        self.assertFalse(mine(0.25, here=12, taken=5))                       # in a quiet room, the network took away a voice
         self.assertFalse(mine(0.25, taken=13))                               # and one that was almost all taken away is the television
-        self.assertTrue(mine(0.10, sure=0.25, here=2))                         # a voice little known refuses less
-        self.assertTrue(mine(0.10, seconds=0.3, here=12))          # and so does a word alone
+        self.assertTrue(mine(0.10, sure=0.25, here=2))                       # a voice little known refuses less
+        self.assertTrue(mine(0.10, seconds=0.3, here=12))                    # and so does a word alone
+        self.assertFalse(mine(0.02, seconds=0.3, sure=0.1))                  # but a sneeze is like nobody
+        self.assertTrue(mine(-0.10, sure=0))                                 # of a sample with a television in it, nothing is sure
         self.assertFalse(mine(0.35, under=10))                               # one much quieter than it must be it for sure
         self.assertFalse(mine(0.15, seconds=0.3, under=10))
         self.assertTrue(mine(0.46, under=30, taken=20))
         self.assertTrue(mine(0.30, seconds=0.3, under=14, here=12, quiet=True))      # the end of a sentence, in a calm room, may be that quiet
         self.assertFalse(mine(0.40, taken=30, quiet=True))                   # what the network takes away there is someone else
         self.assertTrue(mine(0.36, taken=30, sure=0.25, here=2, quiet=True))   # or a voice it hardly knows
-        self.assertTrue(mine(0.25, taken=30, above=8, quiet=True))           # or the noise of a fan
-        self.assertFalse(mine(0.05, taken=30, above=8, quiet=True))
+        self.assertTrue(mine(0.25, taken=30, above=8, quiet=True, others=False))        # or the noise of a fan
+        self.assertFalse(mine(0.05, taken=30, above=8, quiet=True, others=False))
+        self.assertFalse(mine(0.30, taken=28, above=-5, quiet=True))         # not where a television has just been heard
         self.assertFalse(mine(0.40, under=20, quiet=True))                   # a television that comes on
         self.assertTrue(mine(0.40, under=20, quiet=True, others=False))      # or that voice, from the other end of the room
         self.assertTrue(mine(0.40, under=18, taken=30, quiet=True, others=False))       # which the network takes away from there

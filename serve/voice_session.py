@@ -149,6 +149,8 @@ class Session:
             ear = self.voice.ear_now
             self.tell("ready", rate=RATE_OUT, lang=self.lang, tongue=self.tongue, hold=self.hold,
                       ear=ear[1].as_dict() if ear else None, voice=self.voice.settings["voice"][self.tongue], who=self.who)
+            if self.lost and self.voice.broken:              # the filter, as it opened
+                self.tell("voice", how="failed", who="")
             while not self.over.is_set() and (m := self.ws.receive()) is not None:
                 if isinstance(m, bytes):
                     self._hears(m)
@@ -195,11 +197,28 @@ class Session:
         self.hold = bool(start.get("hold", not s["hands_free"]))
         self.voice.enter(self)
         self.voice.warm(self.tongue)
-        self._open_mic()
+        self._open()
 
-    def _open_mic(self, plain: bool = False) -> None:
-        """plain: without the filter."""
-        self.who, voices = ("", []) if plain else self.voice.listened()
+    def _open(self) -> None:
+        """A microphone, on detectors that work: they may stop as it opens."""
+        while True:
+            try:
+                return self._open_mic()
+            except CompanionError as e:
+                self._count(e)
+
+    def _count(self, e: Exception | None = None) -> None:
+        """The detectors stopped. A second time within a minute, the filter is left out: its models may be what stops them; a third time is
+        too many."""
+        now = time.monotonic()
+        self.lost = [t for t in self.lost if now - t < LOST_S] + [now]
+        if len(self.lost) >= LOST:
+            raise e or CompanionError(f"the detectors stopped {LOST} times in a minute; their log: {self.voice.folder / 'logs/listen.log'}")
+        if len(self.lost) > 1 and self.who:
+            self.voice.no_filter()
+
+    def _open_mic(self) -> None:
+        self.who, voices = self.voice.listened()
         if self.who == "near" and self.sample:
             voices = [self.sample]
         now = self.now = object()
@@ -420,7 +439,7 @@ class Session:
                     to = said if said is not None else e["to"]
                     quiet = (self._base + len(self._sound) // 2 - to) / RATE_IN + (PAUSE_S if said is not None else 0.0)
                     self.tell("heard", **ahead, seconds=round((to - e["from"]) / RATE_IN, 2), quiet=round(max(0.0, quiet), 2))
-                    if ahead["text"] and self._alone is not None:
+                    if self._alone is not None and len(set(filter(str.isalpha, ahead["text"].lower()))) > 3:    # not « Ah ah ah ! », a cough
                         with contextlib.suppress(CompanionError):            # "lost" follows
                             self.mic.heard(e["from"], to)
                 ahead, said, kept, parts = None, None, None, []
@@ -488,18 +507,13 @@ class Session:
         return {**heard, "text": text}
 
     def _again(self) -> None:
-        """The detectors stopped: started again; a second time within a minute without the filter, whose models may be what stops them, which
-        is said; a third time ends the conversation."""
+        """The detectors stopped: started again, or the conversation ends."""
         if self.over.is_set():
             return
-        now, filtered = time.monotonic(), bool(self.who)
-        self.lost = [t for t in self.lost if now - t < LOST_S] + [now]
+        filtered = bool(self.who)
         try:
-            if len(self.lost) >= LOST:
-                raise CompanionError(f"the detectors stopped {LOST} times in a minute; their log: {self.voice.folder / 'logs/listen.log'}")
-            if len(self.lost) > 1 and filtered:
-                self.voice.no_filter()
-            self._open_mic()
+            self._count()
+            self._open()
             self.tell("silence")
             if filtered and not self.who:
                 self.tell("voice", how="failed", who="")
@@ -512,12 +526,12 @@ class Session:
         self.events.put({"e": "anew"})
 
     def _anew(self) -> None:
-        mic = self.mic
+        mic, self.lost = self.mic, []
         try:
-            self._open_mic()
+            self._open()
             mic.close()
             self.tell("silence")
-            self.tell("voice", how="set", who=self.who)
+            self.tell("voice", how="failed" if self.voice.broken else "set", who=self.who)
         except (VoiceError, CompanionError, OSError) as e:
             self.fail("listen", e)
             self.end("listen")

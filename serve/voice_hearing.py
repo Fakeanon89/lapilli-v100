@@ -28,6 +28,7 @@ from serve.voice_turn import FRAME, RATE, Timing, Turns
 KEPT_S, AGAIN_S = 62, 30                     # seconds of sound kept: more than the longest turn; and the most a new voice's network hears again
 LEVEL, MOST_DB = -28.0, 30.0                 # dB: what a voice is brought up to before a model hears it, and the most it is raised by. The
                                              # browser's own gain is off: it would raise a television each time the person is silent
+NOBODY = 0.08                                # under this, a sound is like nobody: four sneezes, dogs, doors in ten, one sentence in two hundred
 # vad(): a new detector, frame -> probability; complete(sound): whether a sentence is over; isolator, prints: voice_isolate.py's, or None
 # both; apart(f): runs f beside the microphone's own work
 Tools = namedtuple("Tools", "vad complete isolator prints apart", defaults=(None, None, lambda f: threading.Thread(target=f, daemon=True, name="voice-new").start()))
@@ -70,20 +71,22 @@ def judged(like: float, seconds: float, under: float, taken: float, above: float
       - a voice recorded another day, in another room, may be no more than 0.2 like itself; heard here for five seconds, 0.4. Someone else,
         as near, goes up to 0.45 as well. So the more is known of a voice, the more is refused;
       - not when the network took something away over a television: what is left of someone has another print;
-      - « Oui. » alone says little of who says it: it refuses less;
+      - « Oui. » alone says little of who says it: it refuses less. But a sneeze, a dog, a door are like nobody;
       - much quieter than that voice, or most of it taken away: a television, unless the print is its own for sure; or that voice, from
         farther away, where nobody else has been heard;
       - something taken away where the room was silent: there was nothing to take but a voice, someone else's. Over a fan or the rain, it is
-        the fan."""
+        the fan; but not where someone else has just been heard."""
     alone = min(1.0, max(0.0, (3.0 - taken) / 2.5))
     need = (0.2 + 0.22 * min(1.0, here / 5) * alone) * sure * min(1.0, seconds / 1.5)
     silent = min(1.0, max(0.0, (above - 12.0) / 8))
     if quiet and others:
-        need += 0.025 * max(0.0, under - 6.0) + 0.1 * silent * max(0.0, taken - 4.0)
+        need += 0.025 * max(0.0, under - 6.0) + 0.1 * max(0.0, taken - 4.0)
     elif quiet:                                              # from afar the network takes that voice for the background
         need += 0.008 * max(0.0, under - 6.0) + min(0.1, 0.01 * silent * max(0.0, taken - 4.0))
     else:
         need += 0.05 * max(0.0, under - 4.0) + 0.1 * max(0.0, taken - 9.0) + 0.1 * silent * max(0.0, taken - 2.0)
+    if sure > 0:
+        need = max(need, NOBODY)
     return need <= 0 or like >= min(0.3 + 0.15 * sure, need)
 
 
@@ -244,6 +247,7 @@ class Hearing:
         self.refused: tuple | None = None                    # the last words that were someone else's: (from, to)
         self.done = 0                                        # up to where what was said has been told: it is never told again
         self.pressed = 0                                     # where the button was let go last: what follows is the next time it is held
+        self.spoke = 0                                       # the frame up to which the model's voice spoke last
         self.held = np.zeros(0, dtype=np.float32)            # the last sound of a quiet room, that the network has not heard
         self.looked = 0                                      # where a voice to listen to was looked for last
         self.known = [Voice(tools, v, False) for v in voices] if self.who == "known" else []
@@ -290,6 +294,8 @@ class Hearing:
 
     def playing(self, on: bool) -> None:
         self.turns.playing = on
+        if self.who and not on:
+            self.spoke = len(self.p)
 
     def settle(self, at: int, silence: float) -> None:
         self._tell(self.turns.settle(at, silence))
@@ -412,16 +418,18 @@ class Hearing:
     def _calm(self, k: int) -> bool:
         """Whether what is said at frame k began after a moment when nobody spoke in the room, or right after words of that voice in a calm room:
         it is one voice. Not while the model's own voice speaks, which the microphone hears."""
-        return not self.turns.playing and (self.quiet and self._follows(k * FRAME) or self._silent_before(k))
+        return not self.turns.playing and (self.quiet and self._follows(k * FRAME) or self._silent_before(k, self._others(k)))
 
     def _follows(self, at: int) -> bool:
         """Whether this position comes right after words that were the voice listened to."""
         return self.sure is not None and 0 <= at - self.sure < self.t.calm_s * RATE
 
-    def _silent_before(self, k: int) -> bool:
+    def _silent_before(self, k: int, others: bool = False) -> bool:
+        """others: a television is on, or someone talks. While the model's voice speaks, the browser that takes it out of the microphone silences
+        the room too: that silence says nothing, and the television is back with the last word."""
         n, run = int(self.t.calm_s * RATE) // FRAME, 0
         # up to a second before: the first word may be a soft one; since the button is held, when there is one
-        for p in self.p[max(self.pressed // FRAME, k - n - RATE // FRAME): k]:
+        for p in self.p[max(self.pressed // FRAME, self.spoke if others else 0, k - n - RATE // FRAME): k]:
             run = run + 1 if p < self.t.calm else 0
             if run == n:
                 return True
@@ -468,6 +476,8 @@ class Hearing:
         for e in events:
             if self.who and e["e"] == "start":
                 self._around(e["from"])
+            if self.who and e["e"] == "pause" and self._is_nobody(e):
+                continue
             asked = self.who and self.voice is not None and self.stream is not None and not e.pop("any", False) \
                 and (e["e"] == "pause" or e["e"] == "end" and e["why"] in ("commit", "longest"))
             if asked:
@@ -529,6 +539,22 @@ class Hearing:
             self.voice.learn(mark, who["s"], who["db"])
         elif self.voice.level is None:
             self.voice.hear(who["db"])
+        return True
+
+    def _is_nobody(self, e: dict) -> bool:
+        """Whether what was said is a sneeze, a dog, a door: in a calm room where a voice has said too few words to be followed yet, like it
+        not at all. Those few words are its sample, then."""
+        if self.who != "near" or self.voice is not None or self.making is not None or not (self.quiet and self.first_calm) or len(self.first) < RATE // 2:
+            return False
+        a, b = (self.tools.prints(x * gain(level(x))) for x in (self.first, self.raw.cut(e["from"], e["to"])))
+        if (like := float(a @ b)) >= NOBODY:
+            return False
+        e["who"] = True
+        self.say(e)
+        self.say({"e": "who", "from": e["from"], "to": e["to"], "mine": False, "like": round(like, 3), "under": 0.0})
+        self.refused, pos = (e["from"], e["to"]), self.turns.pos
+        self.turns.nobody()
+        self.making = _Making(self, self.first, pos, pos, "first", calm=True)
         return True
 
     def _look_at_it(self) -> None:
