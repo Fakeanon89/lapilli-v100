@@ -465,7 +465,9 @@ class PackInstaller(Installer):
 
     def _convert_step(self, args: list[str], log: Path, pack: Path, total: int, pace: Pace) -> None:
         cmd = [self.python, "-B", str(self.converter()), *args]
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        # its lines name the pack: in UTF-8, as the log is read back, whatever the machine's code page (a folder it cannot
+        # write ended the converter on its last line, with the pack whole)
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8:replace")
         with open(log, "ab") as f:
             f.write(("\n$ " + " ".join(cmd) + "\n").encode("utf-8", "replace"))
             f.flush()

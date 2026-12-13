@@ -120,7 +120,7 @@ def digest(paths):
     for p in paths:
         h.update(Path(p).name.encode() + b"\0" + Path(p).read_bytes())
     return h.digest()
-print("stand-in converter", " ".join(a), flush=True)
+print("stand-in converter", ascii(" ".join(a)), flush=True)
 if "--into" in a:
     with open(val("--into"), "ab") as f:
         f.write(b"drafter:" + digest([val("--dspark")]))
@@ -149,6 +149,7 @@ with open(part, "wb") as f:
     else:
         f.write(data)
 os.replace(part, val("--out"))
+print("done: 1 sections ->", val("--out"), flush=True)      # the real one's last line too: it names the pack, once it is whole
 '''
 
 
@@ -509,6 +510,18 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), self.catalog["built"]["pack"]["sha256"])
         self.assertFalse((self.folder / ".install").exists())       # the sources, the log, the parts: gone
         self.assertEqual(self.added, ["built"])
+
+    def test_a_folder_outside_the_code_page(self):
+        """Windows' Python writes a file or a pipe in the machine's code page. The converter's last line names the pack: in a
+        folder with a character that page lacks it ended there with an error, the pack whole, and the pack was removed."""
+        self.folder = self.tmp / "mod\u00e8les \u6a21\u578b"
+        self.folder_obj = M.ModelsFolder(str(self.folder), self.root, python=sys.executable)
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}):       # what Windows' Python does by itself
+            self.folder_obj.install("built", True)
+            j = self.wait()
+        self.assertEqual((j["state"], j["error"]), ("done", None), j)
+        p = self.folder / "Built.basalt"
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), self.catalog["built"]["pack"]["sha256"])
 
     def test_two_steps_and_a_pack_it_uses(self):
         plan = self.folder_obj.installer.plan("two")
