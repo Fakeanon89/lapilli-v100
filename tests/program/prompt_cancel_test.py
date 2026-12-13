@@ -19,7 +19,11 @@ from batch_stop_test import Engine
 
 
 def generate(eng: Engine, slot: int, ids: list[int], cancel_after: int = -1, verb: str = "SGEN") -> tuple[int, list[str]]:
-    eng.send(f"{verb} {slot} 1 temperature=0 {','.join(map(str, ids))}")
+    rid = ""
+    if verb == "BGEN":   # a batch request carries its identity
+        eng.rid += 1
+        rid = f" {eng.rid}"
+    eng.send(f"{verb} {slot}{rid} 1 temperature=0 {','.join(map(str, ids))}")
     reused = -1
     stopped = False
     while True:
