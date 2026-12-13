@@ -859,10 +859,13 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
             return out;
         }
         std::string only;   // a named choice
+        bool required = false;   // any of the tools, but a call
         if (const JsonValue* tc = req.get("tool_choice")) {
             if (tc->is(Type::String) && tc->s == "none") return out;
-            if (tc->is(Type::String) && tc->s == "required") out.must_call = true;
+            if (tc->is(Type::String) && tc->s == "required") out.must_call = required = true;
             if (tc->is(Type::Object)) {
+                const JsonValue* ty = tc->get("type");
+                required = ty && ty->is(Type::String) && (ty->s == "any" || ty->s == "required");   // Anthropic's "any"
                 const JsonValue* fn = tc->get("function");
                 const JsonValue* nm = fn && fn->is(Type::Object) ? fn->get("name") : tc->get("name");
                 if (nm && nm->is(Type::String)) only = nm->s;
@@ -879,8 +882,13 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
         }
         collect_names(list, out.call_names);
         gbnf = tool_call_gbnf(list.dump(), ToolGrammarOptions{}, err);
-        if (!tool_form().trigger_pattern.empty()) out.triggers.patterns = {tool_form().trigger_pattern};
-        else out.triggers.words = {tool_form().trigger};
+        // The server writes the opening of a required call and the model the rest: the grammar holds the reply from that
+        // opening, where a trigger that goes past it would leave the model free until its own function tag.
+        const ToolForm& form = tool_form();
+        const bool at_opening = required && form.trigger.size() > form.call_open.size() &&
+                                form.trigger.compare(0, form.call_open.size(), form.call_open) == 0;
+        if (!form.trigger_pattern.empty()) out.triggers.patterns = {form.trigger_pattern};
+        else out.triggers.words = {at_opening ? form.call_open : form.trigger};
     } else {
         err = "grammar: unknown kind '" + kind->s + "'";
         return out;

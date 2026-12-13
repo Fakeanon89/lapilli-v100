@@ -828,6 +828,19 @@ int run_grammar_guard_test() {
         CHECK(name.begin(tools, nullptr, 0, err));
         const std::string other = "<tool_call>\n<function=g";
         CHECK(scan_text(name, other) == (int) char_ids(other).size() - 1);
+        // (Lapilli) a required call: the server writes "<tool_call>\n" and the model the rest, held to a call of one of the
+        // tools from there; under auto the same text stays free
+        const std::string opened = "<tool_call>\n{";
+        Guard offered(cv);
+        CHECK(offered.begin(tools, nullptr, 0, err) && scan_text(offered, opened) == -1);
+        for (const char* choice : {"\"required\"}", "{\"type\":\"any\"}}"}) {
+            const std::string required = tools.substr(0, tools.rfind("\"auto\"")) + choice;
+            Guard json(cv);
+            CHECK(json.begin(required, nullptr, 0, err) && scan_text(json, opened) == (int) char_ids(opened).size() - 1);
+            Guard made(cv);
+            CHECK(made.begin(required, nullptr, 0, err) &&
+                  scan_text(made, "<tool_call>\n<function=f>\n<parameter=flag>\ntrue\n</parameter>\n</function>\n</tool_call>") == -1);
+        }
         set_tool_form(saved_tf);
     }
 
