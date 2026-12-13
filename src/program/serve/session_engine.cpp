@@ -699,6 +699,21 @@ public:
         std::sort(idle.begin(), idle.end());
         return idle;
     }
+    /// (Lapilli) The prompt reads that gave way (BYIELD), slot `keep`'s aside, the longest paused first: each one's slot holds
+    /// the cells of the whole prompt until its request comes back.  pool_back takes them once no idle conversation is left:
+    /// a paused read waits for the running slots to end, so cells those need (or the request it gave way to) can come from
+    /// nowhere else, and holding them stopped every request for good.
+    std::vector<int> pool_paused(int keep) const {
+        std::vector<std::pair<double, int>> paused;
+        for (int b = 0; b < (int) bs.size(); ++b) {
+            const BSlot& sl = bs[(size_t) b];
+            if (b != keep && sl.cached && !sl.active && sl.partial) paused.emplace_back(sl.idle_busy, b);
+        }
+        std::sort(paused.begin(), paused.end());
+        std::vector<int> out;
+        for (const auto& p : paused) out.push_back(p.second);
+        return out;
+    }
     /// True when idle conversation `b` (a batch slot, -1: the solo session's) stayed in VRAM in its current idle spell because
     /// neither RAM nor the disk tier keeps it (pool_park's yield, park_idle_slot): the pool's yields do not offer it again
     /// there - their wish comes back at every window, and a capture refused once is not tried, nor RAM shed for it, at each.
@@ -764,8 +779,16 @@ public:
         }
         session().kv_trim(0);
         set_active(active);
-        if (b >= 0) bs[(size_t) b].cached = false;
-        else live_ok = false;
+        const bool paused = b >= 0 && bs[(size_t) b].partial;   // a read that gave way: what it read leaves like a conversation
+        if (b >= 0) {
+            BSlot& sl = bs[(size_t) b];
+            sl.cached = false;
+            sl.partial = false;
+            sl.partial_prompt.clear();
+            sl.partial_imgs.clear();
+        } else {
+            live_ok = false;
+        }
         ids.clear();
         imgs.clear();
         cks.clear();
@@ -773,8 +796,8 @@ public:
         char where[64];
         if (to_ram) std::snprintf(where, sizeof where, "to RAM (%.0f MiB)", (double) bytes / 1048576.0);
         else std::snprintf(where, sizeof where, "%s", on_disk ? "kept on disk only" : keep ? "dropped (RAM below its floor)" : "dropped (below the token minimum)");
-        basalt::log::info("basalt serve", "KV pool: %s's idle conversation of %lld tokens left VRAM %s in %.0f ms; %s", who.c_str(),
-                          (long long) tokens, where, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
+        basalt::log::info("basalt serve", "KV pool: %s's %s of %lld tokens left VRAM %s in %.0f ms; %s", who.c_str(),
+                          paused ? "paused prompt read" : "idle conversation", (long long) tokens, where, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                           sessions_[0]->kv_pool_line().c_str());
         if (to_ram) report_conversations();
         return true;
@@ -794,6 +817,11 @@ public:
                                   (long long) positions, s.kv_pool_line().c_str());
             noted = true;
             pool_park(idle.second, false);
+            r = s.kv_back(positions);
+            if (r.status != basalt::model::Status::Refused) return r;
+        }
+        for (const int paused : pool_paused(b)) {   // (Lapilli) then the reads that gave way: each goes on from what it had read
+            pool_park(paused, false);
             r = s.kv_back(positions);
             if (r.status != basalt::model::Status::Refused) return r;
         }
