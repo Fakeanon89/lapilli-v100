@@ -432,8 +432,13 @@ class TestCMakeInvariants(unittest.TestCase):
         cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertLess(cmake.index("add_subdirectory(tools/vision)"),
                         cmake.index("basalt_gpu_test(NAME hy4_encoder_parity COMMAND hy4_encoder_parity)"))
-        self.assertLess(cmake.index("find_package(Python3 3.12 COMPONENTS Interpreter QUIET)"),
+        # (Lapilli) the oldest Python is the one the server accepts, the same in all the places that name it (upstream asks for 3.12)
+        oldest = re.search(r"sys\.version_info < \((\d+), (\d+)\)", (ROOT / "serve" / "server.py").read_text(encoding="utf-8"))
+        python = ".".join(oldest.groups())
+        self.assertLess(cmake.index(f"find_package(Python3 {python} COMPONENTS Interpreter QUIET)"),
                         cmake.index("if(BASALT_STDIN_STOP_MODEL AND Python3_Interpreter_FOUND)"))
+        for readme in ("README.md", "README.fr.md"):
+            self.assertIn(f"Python {python}+", (ROOT / readme).read_text(encoding="utf-8"), readme)
         self.assertIn(".venv/Scripts/python.exe", cmake)
         self.assertIn('BASALT_BENCH_BUILD_TYPE="$<CONFIG>"', cmake)
         # Every standalone add_test outside _basalt_labelled_test must carry a cpu/gpu label.
