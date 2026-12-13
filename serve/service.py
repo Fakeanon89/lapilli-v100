@@ -274,6 +274,7 @@ class Service:
         self.last_timings = None                         # last request's timings
         self.last_request_at = None                      # last request start or finish
         self.started_at = time.time()
+        self.totals_since = self.started_at             # when the counters began: the saved ones span earlier runs
         self.status_lock = threading.Lock()
         self.monitor = Monitor(self)
         self.accounting = self
@@ -316,7 +317,7 @@ class Service:
         saved = totals_load_file(self.totals_path)
         if saved:
             with self.status_lock:
-                snap = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
+                snap = {"since": int(self.totals_since), "requests": self.requests_done, **self.totals}
                 merged = totals_add_saved(snap, saved)
                 for k in ("prompt", "reused", "written", "prompt_ms", "decode_ms"):
                     if k in merged:
@@ -324,7 +325,7 @@ class Service:
                 if "requests" in merged:
                     self.requests_done = merged["requests"]
                 if "since" in merged:
-                    self.started_at = merged["since"]
+                    self.totals_since = merged["since"]
             cli_set = pricing_cli or set()
             field_to_cli = {"cost_input_per_million": "cost_in",
                             "cost_output_per_million": "cost_out",
@@ -343,7 +344,7 @@ class Service:
             return
         from serve.totals import totals_write_file, totals_with_cost
         try:
-            snap = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
+            snap = {"since": int(self.totals_since), "requests": self.requests_done, **self.totals}
             totals_with_cost(snap, self.cost_input_per_million, self.cost_output_per_million,
                              self.cost_cache_write_per_million, self.cost_cache_hit_per_million)
             # Save the raw cache rates, not the resolved ones: a None rate stays null in the
@@ -1540,7 +1541,7 @@ class Service:
             # parallel: generating while any slot decodes, though the newest request may still wait or read
             decoding = any(st.get("first_token") is not None for st, _ in self.live_reqs.values())
             hist = list(self.history)
-            totals = {"since": int(account.started_at), "requests": account.requests_done, **account.totals}
+            totals = {"since": int(account.totals_since), "requests": account.requests_done, **account.totals}
             from serve.totals import totals_with_cost
             totals_with_cost(totals, account.cost_input_per_million, account.cost_output_per_million,
                              account.cost_cache_write_per_million, account.cost_cache_hit_per_million)
@@ -1583,7 +1584,8 @@ class Service:
         return {**({"slots": rows if self.loaded() else []} if include_slots else {}),
                 "engine": engine, "live": live, "requests": hist[::-1][:REQUESTS_SHOWN], "best": best,
                 "gaps": console.gaps() if console is not None else None,
-                "totals": totals, "conversation": dict(getattr(self.engine, "conversation", None) or {}),
+                "started": int(self.started_at), "totals": totals,
+                "conversation": dict(getattr(self.engine, "conversation", None) or {}),
                 # the engine's expert map (STATS; as upstream Basalt) and its tiers' occupancy (Lapilli)
                 "experts_map": console.expert_map() if full_map and console is not None and self.loaded() else None,
                 "experts_live": self._expert_summary(),

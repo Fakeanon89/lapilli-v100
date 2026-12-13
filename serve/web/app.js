@@ -87,7 +87,7 @@ function setState(s, label) { $("#state").dataset.s = s; text($("#state"), label
 /* ---- session figures ---- */
 const big = n => !num(n) ? "-" : n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : kt(n);
 const dur = ms => !num(ms) || ms <= 0 ? "-" : ms < 60000 ? `${Math.round(ms / 1000)} s` : ms < 3600000 ? `${Math.round(ms / 60000)} min` : `${(ms / 3600000).toFixed(1)} h`;
-const uptime = () => M && M.totals && num(M.totals.since) ? dur(Date.now() - M.totals.since * 1000) : "-";
+const uptime = () => M && num(M.started) && M.started > 0 ? dur(Date.now() - M.started * 1000) : "-";
 // the state word, annotated by the phase: exactly one running request (with several, one request's phase would stand for all)
 function stateWord(live, name) {
   const p = live.phase;

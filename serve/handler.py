@@ -943,7 +943,7 @@ def make_handler(target: Service | Router):
                             setattr(shown, attr, val)
                         if shown.totals_path:
                             shown._save_totals()
-                        totals = {"since": int(shown.started_at), "requests": shown.requests_done, **shown.totals}
+                        totals = {"since": int(shown.totals_since), "requests": shown.requests_done, **shown.totals}
                         totals_with_cost(totals, shown.cost_input_per_million, shown.cost_output_per_million,
                                          shown.cost_cache_write_per_million, shown.cost_cache_hit_per_million)
                     self._json(200, {"status": "ok", "changed": list(updates), "totals": totals})
@@ -971,7 +971,7 @@ def make_handler(target: Service | Router):
                         prev = totals_reset_file(shown.totals_path)
                         shown.totals = {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
                         shown.requests_done = 0
-                        shown.started_at = time.time()
+                        shown.totals_since = time.time()
                         shown._save_totals()
                     self._json(200, {"status": "reset", "previous": str(prev) if prev else None})
                     return

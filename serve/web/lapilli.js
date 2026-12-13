@@ -974,7 +974,7 @@ async function relever() {
       const avant = mesures;
       mesures = await r.json();
       // a server that restarted may serve a newer page
-      const depuis = mesures.totals && mesures.totals.since;
+      const depuis = mesures.started;      // (the totals' own date spans restarts)
       if (depuis && depuisServeur && depuis !== depuisServeur) verifierPage();
       if (depuis) depuisServeur = depuis;
       if (geste && geste.apres != null && numero > geste.apres) geste = null;   // (v0.7) a reading after the answer: the server's own state
