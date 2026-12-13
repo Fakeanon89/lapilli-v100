@@ -25,7 +25,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <sstream>
@@ -1949,8 +1951,19 @@ void SessionRuntime::enc_command(const std::string& cmd) {
         std::string word;
         in >> word;
         std::vector<std::string> words;
-        while (in >> word) words.push_back(word);
-        if (words.empty() || words.size() % 2 != 0) fail = "expected: ENC <image> <out> ...";
+        constexpr const char* usage = "expected: ENC <image> <out> ...";
+        for (;;) {
+            in >> std::ws;
+            if (in.eof()) break;
+            if (!(in >> std::quoted(word)) || word.empty()) { fail = usage; break; }
+            const int next = in.peek();
+            if (next != std::char_traits<char>::eof() && !std::isspace(static_cast<unsigned char>(next))) {
+                fail = usage;
+                break;
+            }
+            words.push_back(word);
+        }
+        if (words.empty() || words.size() % 2 != 0) fail = usage;
         for (size_t i = 0; i + 1 < words.size() && fail.empty(); i += 2) {
             std::vector<uint8_t> bytes;
             if (std::FILE* fi = basalt::platform::open_file_utf8(words[i], "rb")) {
