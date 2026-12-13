@@ -139,10 +139,10 @@ does. Off, the default, the voice runs nothing.
 - **It starts to answer 0.7 s after your last word**, with Qwen3.6-35B-A3B on one V100, the ear on the other and the voice on
   the processor: six questions, from the end of the sentence to the first sound of the answer, 0.70 to 0.78 s, and 1.4 s for
   one that sounded unfinished.
-- **The chat model keeps its speed**: that model writes a conversation at 279 tokens/s without the voice, 277 with the ear and
-  a voice working without a pause on the other V100, 278 with both on the processor. The Flash-Next, which computes experts
-  on the processor too, goes from 96 to 95. On its own card they would take half of
-  its speed, so the server never puts them there by itself.
+- **The chat model keeps its speed**: that model writes a conversation at 277 tokens/s without the voice, and at 277 with an
+  ear, a voice and the filter below all working without a pause on the processor. The Flash-Next, which computes experts on
+  the processor too, goes from 97 to 95 beside the filter alone, and to 94 beside the three. On the model's own card an ear and
+  a voice would take half of its speed, so the server never puts them there by itself.
 - **It listens to you, not to the television.** A microphone hears the whole room: with a French television on, 12 dB under the
   person, 116 of its words were written down each minute, and the answer waited 8 s for it to be silent. The voice mode follows
   the voice that starts the conversation, or yours once you have recorded it in the page (a few sentences, kept on your machine).

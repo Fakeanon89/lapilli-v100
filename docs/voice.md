@@ -6,8 +6,8 @@ they are said, and you can go on typing in it.
 
 Everything runs on your machine. What you say is written down there, by a model of yours, and no sound leaves it.
 
-The chat model does not change: what you said reaches it as a typed message does. Its engine, its speed and its answers are the same. Off,
-the default, the voice runs nothing and loads nothing.
+The chat model does not change: what you said reaches it as a typed message does. Its engine and its answers are the same, and its speed is
+within the 3% measured [below](#on-which-card-or-on-the-processor). Off, the default, the voice runs nothing and loads nothing.
 
 Back to the [README](../README.md).
 
@@ -102,11 +102,22 @@ last one.
 ### On which card, or on the processor
 
 By default, never on a card the chat model uses: an ear or a voice working there without a pause takes a third of its speed, the two half of
-it. On the other card, or on the processor, they take nothing from Qwen3.6-35B-A3B, and 1% from Qwen3.8-Flash-Next, which computes experts on
-the processor too. On a machine with two V100s
-and a model on one of them, the large ear goes to the other; with a model on both, or a single card, everything runs on the processor.
-When the chat model loads on a card an ear or a voice sits on, they leave it first, and go on elsewhere: one of Qwen3-TTS's voices, which
-needs a card, then gives its place to Pocket TTS's until a card is free again.
+it. On a machine with two V100s and a model on one of them, the large ear goes to the other; with a model on both, or a single card,
+everything runs on the processor. When the chat model loads on a card an ear or a voice sits on, they leave it first, and go on elsewhere:
+one of Qwen3-TTS's voices, which needs a card, then gives its place to Pocket TTS's until a card is free again.
+
+What the voice takes from the chat model when everything runs on the processor (an i9-14900K), in tokens/s of `basalt-bench` for a
+conversation, a structured answer and prose. Each program worked without a pause for the whole measure, the filter on a television that never
+stopped talking: a real conversation asks less of them.
+
+| Beside the chat model | Qwen3.6-35B-A3B | Qwen3.8-Flash-Next |
+|---|---|---|
+| nothing | 277, 496, 259 | 97, 185, 91 |
+| the filter that listens to one voice | 279, 496, 259 | 95, 184, 91 |
+| the filter, the ear and a voice | 277, 494, 257 | 94, 183, 89 |
+
+Qwen3.8-Flash-Next computes experts on the processor too; the differences on the other model are those of one run to the next. On the other
+card, the ear or the voice takes nothing from the model either.
 
 If one of them stops on a card, whatever the reason, the processor hears or says that same sentence and goes on. No card is tried again by
 itself: **More settings** says which program stopped and where, **Monitor > Logs** says why, and **Try the card again** does.

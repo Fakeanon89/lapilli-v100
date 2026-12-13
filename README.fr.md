@@ -145,10 +145,10 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
 - **Elle commence à répondre 0,7 s après votre dernier mot**, avec Qwen3.6-35B-A3B sur une V100, l'oreille sur l'autre et la
   voix sur le processeur : six questions, de la fin de la phrase au premier son de la réponse, 0,70 à 0,78 s, et 1,4 s pour
   une qui semblait inachevée.
-- **Le modèle garde sa vitesse** : il écrit une conversation à 279 jetons/s sans la voix, 277 avec l'oreille et une voix au
-  travail sans pause sur l'autre V100, 278 avec les deux sur le processeur. Le Flash-Next, qui calcule lui aussi des experts sur
-  le processeur, passe de 96 à 95. Sur sa propre carte, elles lui prendraient la
-  moitié de sa vitesse : le serveur ne les y met jamais de lui-même.
+- **Le modèle garde sa vitesse** : il écrit une conversation à 277 jetons/s sans la voix, et à 277 avec une oreille, une voix et
+  le filtre ci-dessous, tous les trois au travail sans pause sur le processeur. Le Flash-Next, qui calcule lui aussi des experts
+  sur le processeur, passe de 97 à 95 à côté du filtre seul, et à 94 à côté des trois. Sur la carte du modèle, une oreille et
+  une voix lui prendraient la moitié de sa vitesse : le serveur ne les y met jamais de lui-même.
 - **Elle vous écoute, vous, et pas la télé.** Un micro entend toute la pièce : avec une télé française, 12 dB plus faible que la
   personne, 116 de ses mots étaient écrits chaque minute, et la réponse attendait 8 s qu'elle se taise. Le mode vocal suit la voix
   qui commence la conversation, ou la vôtre une fois enregistrée dans la page (quelques phrases, gardées sur votre machine). Avec
