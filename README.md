@@ -154,6 +154,8 @@ does. Off, the default, the voice runs nothing.
   by synthetic voices), one was lost.
 - **It does not answer itself.** Through a loudspeaker it hears its own voice come back and tells it from yours, so that you
   can interrupt it without a headset. Tried in Chrome and Firefox, in a simulated room.
+- **A Wi-Fi that stalls does not end it.** The page notices within ten seconds, opens another connection by itself, goes on
+  listening to the same voice, and the answer resumes at the sentence that was cut.
 - **French and English**, or either one: each answer is read by the voice of its own language.
 - **From a phone**: browsers give the microphone to https pages only, so the server also answers https, at the same address,
   with one switch. On an iPhone, Safari refuses a page's WebSocket when the server made its own certificate: the conversation

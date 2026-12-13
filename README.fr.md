@@ -160,6 +160,8 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
   de vraies personnes, les autres par des voix de synthèse), une perdue.
 - **Elle ne se répond pas à elle-même.** Par un haut-parleur, sa voix lui revient dans le micro : elle la distingue de la vôtre,
   et vous pouvez l'interrompre sans casque. Essayé dans Chrome et Firefox, dans une pièce simulée.
+- **Un Wi-Fi qui se fige ne l'arrête pas.** La page s'en aperçoit en dix secondes, ouvre d'elle-même une autre connexion, continue
+  d'écouter la même voix, et la réponse reprend à la phrase qui a été coupée.
 - **Français et anglais**, ou les deux : chaque réponse est lue par la voix de sa langue.
 - **Depuis un téléphone** : les navigateurs ne donnent le micro qu'aux pages en https ; le serveur répond donc aussi en https, à
   la même adresse, par un interrupteur. Sur un iPhone, Safari refuse le WebSocket d'une page dont le serveur a fait le
