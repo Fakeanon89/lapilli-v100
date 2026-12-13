@@ -2325,7 +2325,8 @@ function elementMessage(m, i) {
     if (m.texte) {
       const b = document.createElement("div");
       b.className = "bulle";
-      b.textContent = m.texte;
+      // what was said: in French, « ? » does not begin a line (a typed message may be code, and stays as it is)
+      b.textContent = m.parle ? m.texte.replace(/ (?=[?!:;»%])/g, "\u00a0").replace(/« /g, "«\u00a0") : m.texte;
       el.appendChild(b);
     }
     const meta = document.createElement("div");
