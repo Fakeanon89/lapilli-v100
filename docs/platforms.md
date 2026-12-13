@@ -1,46 +1,45 @@
 # Platforms
 
-Linux x64 and Windows x64 with NVIDIA Blackwell (sm_120), and Arm64 with an integrated Blackwell GPU (sm_121): Linux on the DGX
-Spark and Windows on Arm on the RTX Spark laptops, described in [arm64](arm64.md). Linux x64 is where the engine is tested and
-benchmarked. CI builds all but Windows on Arm and runs the CPU tests on each. The GPU tests and the quality suite need a card.
+Lapilli is Basalt for NVIDIA V100 cards (compute capability 7.0, sm_70), on Windows x64 and Linux x64. Windows is where it is
+built, tested and measured: every figure of the [benchmarks](benchmarks.md) and every quality gate comes from there. Under Linux
+its users build it, or run the [container image](#container-image); their reports are in the [community](community.md) pages.
 
-The main card is always sm_120, with one exception in the multi-GPU tier: when built with `-DPEER_ADA=ON`, a second card of sm_89 (Ada) can be a Flash-Next, GLM-5.3-Flash, DeepSeek or Hy4-flash peer that holds and
-computes experts (`gpu-mode peer`, [GPUs](configuration/gpus.md#an-older-peer-card)); every other path and every other
-architecture is Blackwell-only.
+The engine's code for other cards stays in the sources as Basalt wrote it and is not built: the CMakeLists refuses any other
+compute capability. For a Blackwell card, or the Arm64 machines of [arm64](arm64.md), take
+[Basalt](https://github.com/jesdga95/basalt).
 
-| | Linux | Windows | Linux Arm64 |
-| --- | --- | --- | --- |
-| OS | x86-64, AVX2 (AVX-512 used when present) | Windows 10 1903+ x64 | Armv8.2 with the dot product, an integrated sm_121 GPU |
-| Compiler, build | GCC 13+, CMake 3.24+ | MSVC 19.44 (VS 2022), CMake 3.24+, Ninja | GCC 13+, CMake 3.24+ |
-| CUDA, Python | 13, 3.12+ | 13, 3.12+ | 13, 3.12+ |
+| | Windows | Linux |
+| --- | --- | --- |
+| OS | Windows 10 (1903 or newer) or 11, x64 | x86-64 |
+| CPU | AVX2 (AVX-512 used when present); the experts' CPU tier also runs on a CPU with AVX alone | the same |
+| Cards, driver | V100, a driver that supports CUDA 12.6 (tested: 561.17) | V100, a driver that supports CUDA 12.6 |
+| CUDA | 12.6 to 12.9 (CUDA 13 dropped the V100) | 12.6 to 12.9 |
+| Compiler, build | MSVC 19.44 (VS 2022), CMake 3.24+, Ninja | GCC 13 (the newest CUDA 12.6 takes), CMake 3.24+ |
+| Python | 3.10+ | 3.10+ |
 
 ## Release archives
 
-Each release carries `basalt-vX.Y.Z-linux-x64.tar.gz`, `basalt-vX.Y.Z-linux-arm64.tar.gz` (the DGX Spark's, built for 12.1) and
-`basalt-vX.Y.Z-windows-x64.zip`: `bin/` (`basalt`, `basalt-bench`,
-`basalt-probe`, `basalt-vision`), `serve/`, `tools/` (what the server imports), `data/`, `docs/`, `requirements.txt` and the licences.
-They hold no CUDA libraries and no Python environment. Needs:
+Each release carries one archive, `lapilli-v100-vX.Y.Z-v100.N-windows-x64.zip`: `bin\` (`basalt`, `basalt-bench`, `basalt-probe` and
+`basalt-vision`; `sd-server` and `sd-cli` for the [Images tab](images.md); `speech` for [the voice](voice.md)), `serve\`, `tools\`
+(what the server and the converter import), `data\`, `docs\`, `requirements.txt` and the licences. It is built for the seven model
+families of the [README](../README.md#build), and holds no CUDA libraries and no Python environment. Needs:
 
-- An NVIDIA driver of the R580 branch or newer. The archives are built with CUDA 13.0.2, whose Linux minimum is 580.95.05; NVIDIA
-  publishes no Windows minimum since 13.0, so use a current driver there.
-  On Linux, 615 builds before 615.71.09 make every reply loop endlessly: if output loops or looks garbled,
-  update the driver before anything else.
-- The CUDA 13 runtime libraries (cudart, cuBLAS) on the library path (`PATH` on Windows).
-- glibc 2.38 and a libstdc++ that provides `GLIBCXX_3.4.32` (GCC 13's), on the Linux archives. Both are built on
-  Ubuntu 24.04, so they will not start on Ubuntu 22.04 (glibc 2.35) and fail with
-  `version 'GLIBC_2.38' not found` and `version 'GLIBCXX_3.4.32' not found`. Build from source on such a host, or use a
-  container image; there is no older-baseline archive. A source build on Ubuntu 22.04 needs GCC 13+ and CMake 3.24+,
-  which that release does not ship (it has GCC 11.4 and CMake 3.22), so the toolchain has to be raised first.
-- Python 3.12+ with the requirements in a `.venv` at the archive's top directory, which `bin/basalt serve` uses when it is there:
+- An NVIDIA driver that supports CUDA 12.6.
+- The CUDA 12 runtime libraries on the `PATH` (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`): the CUDA Toolkit 12.6 to
+  12.9 installs them.
+- The Microsoft Visual C++ 2015-2022 Redistributable (x64).
+- Python 3.10+ with the requirements in a `.venv` at the archive's top directory, which `bin\basalt serve` uses when it is there:
 
-```sh
-cd basalt-vX.Y.Z-linux-x64                   # tar xzf the archive first; on Windows unzip it
-python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```bat
+py -3 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
 ```
 
-On Windows: `py -3.12 -m venv .venv` then `.venv\Scripts\pip install -r requirements.txt`. Then follow the README's quick start from the
-model download on: `bin/basalt serve --config basalt_config.json`. `bin/basalt-bench` starts the `basalt` beside it and
-reads the archive's `data/bench`.
+Then follow the README's quick start from the model download on. `bin\basalt-bench` starts the `basalt` beside it and reads the
+archive's `data\bench`.
+
+There is no Linux archive: build from source ([README](../README.md#build)) or use the container image. Ubuntu 22.04 ships GCC 11.4
+and CMake 3.22, so a source build there needs a newer toolchain first.
 
 ## Container image
 
@@ -88,31 +87,28 @@ frames decode on the CPU.
 - Large pages need "Lock pages in memory" (Administrators). Without it the engine uses 4 KiB pages and says so at start.
 - No shared arena files and no cgroup limits. `--ple-io direct` reads through the file cache.
 - `basalt serve` runs the Python server as a child.
-- A display-attached GPU can hit the driver's timeout (TDR). Raise `TdrDelay` under `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers`.
-- A card that drives the desktop has VRAM that moves between starts, so greedy output can differ run to run. Pin `expert-cache` and raise
-  `vram-reserve-mib` for reproducible output.
-- Quality is not measured on Windows, and there are no headline benchmark numbers for it. Report Windows problems as issues labelled `windows`.
+- The driver gives a V100 no virtual memory (CUDA VMM) under Windows, so the KV pool stays off there; under Linux it has it.
 
 ## Building on Windows
 
 From a Developer command prompt (or after `vcvarsall.bat x64`):
 
 ```bat
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBASALT_MODELS=all
-cmake --build build -j
-ctest --test-dir build -L cpu -j 8 --output-on-failure
+cmake -S . -B build70 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared -DBUILD_TESTING=ON ^
+  "-DBASALT_MODELS=qwen4exp;deepseek41;qwen35;qwen35moe;hy4flash;inkling2;gemma4"
+cmake --build build70
+ctest --test-dir build70 -L cpu -j 8 --output-on-failure
 ```
 
 The executables land in `bin/` whatever the generator is (a Visual Studio generator would otherwise put them in `bin/Release`, away from `data/`).
 
 `-DBASALT_MODELS` is required here as everywhere: `all`, or the ids of the models you want ([building](building.md#building-only-some-models)).
 
-If tests fail to create fixtures, point `TEMP` and `TMP` into the build tree. CUDA 13.2+ headers need `/Zc:preprocessor`; the CMakeLists
-passes it to nvcc's host compiler.
+If tests fail to create fixtures, point `TEMP` and `TMP` into the build tree.
 
 ## Numerics across the two builds
 
 The CPU expert kernel is compiled by MSVC on Windows and GCC on Linux. On one commit, `expert_parity` and `pool_test` give 0 failures
 on both, and the pool output matches the serial run bit for bit.
 
-Greedy tokens can differ across the builds. One build matches itself run to run, so the difference is the host compiler's CPU expert code. Quality of the Windows build has not been run ([quality](precision/quality-suite.md)).
+Greedy tokens can differ across the builds. One build matches itself run to run, so the difference is the host compiler's CPU expert code.

@@ -1,12 +1,15 @@
 # Arm64 and the integrated Blackwell GPU
 
+This page is [Basalt](https://github.com/jesdga95/basalt)'s, kept with its code: Lapilli builds for V100 cards on x86-64 only
+([platforms](platforms.md)).
+
 Basalt builds for Arm64 with an integrated Blackwell GPU of compute capability 12.1: on Linux, the GB10 of the DGX Spark and the
 machines built on it; on Windows on Arm, the N1X of the RTX Spark laptops. A build is for one CPU architecture and one compute
-capability. x86-64 with 12.0 is the default and is described in [platforms](platforms.md).
+capability. x86-64 with 12.0 is Basalt's default.
 
 ## Building
 
-Each release carries a `linux-arm64` archive built for 12.1 ([release archives](platforms.md#release-archives)); to build from source:
+Each of Basalt's releases carries a `linux-arm64` archive built for 12.1; to build from source:
 
 Needs CUDA 13, GCC 13+ and CMake 3.24+, as on x86.
 
