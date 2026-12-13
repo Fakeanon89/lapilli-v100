@@ -182,6 +182,17 @@ public:
     void sched_note();
     int sched_running_ = -1, sched_swapped_ = -1;
     int64_t preempted_total_ = 0;
+    /// (Lapilli) A request reads its prompt (Reading): the slots' windows run beside it or between its chunks, and one that
+    /// waits for room waits for that read too, instead of being ended for want of it.
+    bool reading_ = false;
+    struct Reading {
+        explicit Reading(SessionRuntime& rt) : rt_(rt), was_(std::exchange(rt.reading_, true)) {}
+        ~Reading() { rt_.reading_ = was_; }
+        Reading(const Reading&) = delete;
+        Reading& operator=(const Reading&) = delete;
+        SessionRuntime& rt_;
+        bool was_;
+    };
     bool slot_ready(int b) override { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; }
     basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
     void probe_command(const std::string& line, std::string& e) override {
@@ -1466,6 +1477,10 @@ bool SessionRuntime::next_batch_window() {
         if (!waited) basalt::log::info("basalt serve", "KV pool: slot %d waits at %lld positions for room (%s)", b, (long long) sl.p,
                                        r.message.c_str());
     }
+    if (ready == 0 && newest >= 0 && reading_) {   // (Lapilli) during a prompt read, whose room is backed already: its end makes room
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        return true;
+    }
     if (ready == 0 && newest >= 0) {
         basalt::log::warn("basalt serve", "KV pool: every running slot waits for room; slot %d's request ends at %lld positions",
                           newest, (long long) bs[(size_t) newest].p);
@@ -1561,6 +1576,7 @@ Flow SessionRequest::prepare_image() {
 // Positions at..to: text through the model's prompt path, or a short part before the last token as decode windows,
 // pictures as rows, then the checkpoint of a turn or root part.
 Flow SessionRequest::read_to(int64_t to) {
+    const SessionRuntime::Reading reading(rt_);
     // A shorter admitted request can still owe its first windows. Give it a bounded turn before the parked read.
     if (at == read_from && resumed_partial && rt_.session().prefill_yieldable()) {
         if (!prompt_first_windows(rt_.bs, [&] { return runtime_.halted(); },
