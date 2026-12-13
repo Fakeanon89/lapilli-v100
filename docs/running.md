@@ -163,7 +163,8 @@ server other people reach. The page's settings and its API key always stay in ea
 
 ## The voice
 
-Talk to the model and hear it answer, all on this machine: [the voice](voice.md). Off, the default, it runs nothing.
+Talk to the model and hear it answer, all on this machine: [the voice, step by step](voice-tutorial.md), then
+[all about it](voice.md). Off, the default, it runs nothing.
 
 ## https on the same address: `--https`
 

@@ -4,6 +4,11 @@ The Lapilli page has a voice mode: you speak, the model answers aloud, and you c
 the Send button. A spoken conversation is a conversation like the others: what you said and what was answered are written in the chat as
 they are said, and you can go on typing in it.
 
+**New to it? [The voice, step by step](voice-tutorial.md)** takes you from nothing to a conversation, with pictures
+([en français](voice-tutorial.fr.md)). This page says what each part is, and how it was measured.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="img/voice/how-dark.png"><img src="img/voice/how-light.png" alt="How the voice works: in the browser, the microphone and the loudspeaker; on the machine that runs Lapilli, whose voice it is, whether you have finished, the ear, your model, the voice; 0.7 s from your last word to its first sound" width="860"></picture></p>
+
 Everything runs on your machine. What you say is written down there, by a model of yours, and no sound leaves it.
 
 The chat model does not change: what you said reaches it as a typed message does. Its engine and its answers are the same, and its speed is
@@ -13,8 +18,8 @@ Back to the [README](../README.md).
 
 ## Turn it on
 
-In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: for French, 1.1 GB (what
-hears that someone speaks, whose voice it is, an ear, a voice), downloaded from their authors' own pages, each file checked by its size and
+In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: 1.0 GB for one language (what
+hears that someone speaks, whose voice it is, an ear, its voices), downloaded from their authors' own pages, each file checked by its size and
 its SHA-256. Then click the microphone in the chat, or **Talk now** in the card.
 
 - **Hands free** (the default): it hears when you have finished, and answers. Speak while it talks and it stops to listen.
@@ -50,7 +55,7 @@ A microphone hears a television, and everyone in the room. **Who it listens to**
 
 It may be changed during a conversation: it counts from the next sentence. With push to talk, **One voice** hears whoever holds the button.
 
-The voice listened to is taken out of the sound by a network, [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) v2 (Arbaz Siddiqui,
+The voice listened to is picked out of the sound by a network, [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) v2 (Arbaz Siddiqui,
 Apache 2.0); its loudness and its print ([CAM++](https://github.com/modelscope/3D-Speaker), Apache 2.0) tell what the network lets through.
 The ear, the end of your sentence and the interruptions are then made of that voice alone: the television does not answer for you, does not
 keep your turn open, and does not cut the answer. Where nobody else speaks, the ear gets your microphone's sound as it is: in a calm room the
