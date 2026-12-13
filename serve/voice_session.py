@@ -43,6 +43,7 @@ import json
 import queue
 import struct
 import threading
+import time
 import traceback
 
 from serve.voice import VoiceError
@@ -70,6 +71,7 @@ ECHO_AFTER_S = 0.5                           # a turn that begins this soon afte
 FROM_CLIENT = ("playing", "played", "commit", "say", "said", "hush", "listen")
 WHO_S = 1.0                                  # how long a verdict of the filter is waited for, once the ear has written: it comes long before
 AS_NEAR_DB = 6.0                             # a turn refused this little under the voice listened to may have been it: the page asks
+CROWD, CROWD_S = 3, 120.0                    # so many turns of someone else's within this time, and no voice recorded here: the page says how
 
 
 def silence_to_wait(p: float, left: bool, patience: float) -> float:
@@ -97,6 +99,7 @@ class Session:
         self.verdicts: dict[int, dict] = {}                  # of the filter, by pause: whether that turn is the voice listened to
         self.who = ""                                        # who it listens to: "known", "near", or everyone
         self.other: dict | None = None                       # the last words refused, should they be the person's after all
+        self.others: collections.deque | None = collections.deque(maxlen=CROWD)        # when the last ones were; None once it was said
         self.cv = threading.Condition()                      # guards what follows: the answers being said
         self.answers: dict[int, list] = {}                   # id -> [its sentences being cut, how many were queued]
         # (id, k, what the page shows, what is said, in which language); k None: its end
@@ -329,6 +332,7 @@ class Session:
         """The detectors' events, one after the other: what the client must know, and what was said."""
         parts: list = []                                     # of a long turn, what is written down already: (its end, its text)
         ahead, said = None, None                             # what was said up to the pause under way; where that pause was said
+        kept = None                                          # the same at the pause before: someone else may have spoken on from there
         nobody = over = False                                # the turn under way is the voice's echo: forgotten, its last events too;
                                                              # it began while the voice was heard
         while (e := self.events.get()) is not None and not self.over.is_set():
@@ -339,6 +343,7 @@ class Session:
             if nobody and kind != "lost":
                 continue
             if kind in ("start", "resume"):
+                kept = None if kind == "start" else (ahead, said) if ahead is not None else kept
                 ahead = said = None
                 if kind == "start":
                     parts = []
@@ -350,7 +355,7 @@ class Session:
             elif kind == "pause":
                 # written down at each pause: ready if nothing follows, and it is the words that say how long to wait for more
                 ahead, said = self._written(e, parts), e["to"]
-                if not self._mine(e, ahead):
+                if not self._mine(e, ahead, kept):           # the "end" that follows, if some of it was: where their words stop
                     ahead, said, parts = None, None, []
                     continue
                 wait = 0.0                                   # it could not be written (said): the next sentence is listened to
@@ -365,12 +370,18 @@ class Session:
                 except CompanionError:                       # "lost" follows
                     pass
             elif kind == "end":
+                if e["why"] == "other":
+                    if kept is None or kept[1] != e["to"]:   # the ear had not written them down
+                        kept = self._written(e, []), e["to"]
+                        if kept[0] is not None:
+                            kept[0].pop("open")
+                    ahead, said = kept
                 if ahead is None and e["why"] in ("commit", "longest"):      # no pause was asked, or they had gone on
                     self.tell("turn", why=e["why"])
                     if (ahead := self._written(e, parts)) is not None:
                         ahead.pop("open")
-                        if not self._mine(e, dict(ahead)):
-                            ahead["text"] = ""
+                        if not self._mine(e, dict(ahead), kept):
+                            ahead, said = kept or ({**ahead, "text": ""}, None)
                 elif ahead is not None and ahead["text"]:
                     self.tell("turn", why=e["why"])
                 if ahead is not None:
@@ -382,14 +393,15 @@ class Session:
                     if ahead["text"] and self._alone is not None:
                         with contextlib.suppress(CompanionError):            # "lost" follows
                             self.mic.heard(e["from"], to)
-                ahead, said, parts = None, None, []
+                ahead, said, kept, parts = None, None, None, []
             elif kind == "lost":
-                ahead, said, parts = None, None, []
+                ahead, said, kept, parts = None, None, None, []
                 self._again()
 
-    def _mine(self, e: dict, said: dict | None) -> bool:
-        """Whether this turn is the voice listened to, as the filter says while the ear writes. Someone else's is forgotten; words said as near
-        as that voice are told, and kept for a moment: they may be the person's, with a cold."""
+    def _mine(self, e: dict, said: dict | None, kept: tuple | None) -> bool:
+        """Whether this turn is the voice listened to, as the filter says while the ear writes: what it has said since its last pause, when
+        that one was (kept: its words). Someone else's is forgotten; words said as near as that voice are told, and kept for a moment: they
+        may be the person's, with a cold."""
         if not e.get("who"):
             return True
         with self.cv:
@@ -399,9 +411,15 @@ class Session:
             self.other = None
             return True
         self.tell("silence")
-        if said and said["text"] and v.get("under", 0.0) <= AS_NEAR_DB:
+        if self.who == "near" and self.others is not None:
+            self.others.append(time.monotonic())
+            if len(self.others) == CROWD and self.others[-1] - self.others[0] < CROWD_S:
+                self.others = None
+                self.tell("crowd")
+        words = said["text"].split()[len(kept[0]["text"].split()) if kept else 0:] if said else []
+        if words and v.get("under", 0.0) <= AS_NEAR_DB:
             said.pop("open", None)
-            self.other = {**said, "seconds": round((e["to"] - e["from"]) / RATE_IN, 2), "quiet": 0.0}
+            self.other = {**said, "text": " ".join(words), "seconds": round((e["to"] - e["from"]) / RATE_IN, 2), "quiet": 0.0}
             self.tell("other")
         return False
 

@@ -140,6 +140,7 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
 | La voix | 27 voix de Pocket TTS (MIT ; chaque voix a sa licence) | le processeur |
 | | ou 9 voix de Qwen3-TTS (Apache 2.0) | une V100 dont le modèle ne se sert pas |
 | La fin d'une phrase | Silero VAD et Smart Turn pour le ton de la voix, les mots eux-mêmes pour le reste | le processeur |
+| Qui elle écoute | VoxLock et CAM++ (Apache 2.0) : une voix, séparée des autres | le processeur |
 
 - **Elle commence à répondre 0,7 s après votre dernier mot**, avec Qwen3.6-35B-A3B sur une V100, l'oreille sur l'autre et la
   voix sur le processeur : six questions, de la fin de la phrase au premier son de la réponse, 0,70 à 0,78 s, et 1,4 s pour
@@ -1229,8 +1230,11 @@ MIT, comme Basalt ([LICENSE](LICENSE)). Lapilli repose sur le travail d'autres p
   voix ; [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) de Cohere Labs et
   [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) de l'équipe Qwen (Apache 2.0) ;
   [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) et
-  [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) de Pipecat (BSD 2-Clause). Mesurée sur MInDS-14 (PolyAI) et
-  FLEURS (Google), tous deux CC BY 4.0, et ESC-50 (Karol J. Piczak, CC BY-NC 3.0) : aucun n'est dans la version publiée.
+  [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) de Pipecat (BSD 2-Clause) ;
+  [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) d'Arbaz Siddiqui et
+  [CAM++](https://github.com/modelscope/3D-Speaker) de 3D-Speaker (Apache 2.0), qui reconnaissent votre voix parmi les
+  autres. Mesurée sur MInDS-14 (PolyAI), FLEURS (Google), MLS (Vineel Pratap et d'autres) et MediaSpeech (Rostislav
+  Kolobov et d'autres), tous CC BY 4.0, et ESC-50 (Karol J. Piczak, CC BY-NC 3.0) : aucun n'est dans la version publiée.
 - Les auteurs des modèles (Qwen, Google, DeepSeek, Tencent, Thinking Machines Lab, RadixArk, badtheorylabs, Wan-AI,
   Lightricks), et les paquets et fichiers : [ISTA-DASLab](https://huggingface.co/ISTA-DASLab) (le Coder à 192 experts),
   [Unsloth](https://huggingface.co/unsloth) (le brouillon DSpark, LTX-2.3 et d'autres fichiers en GGUF),

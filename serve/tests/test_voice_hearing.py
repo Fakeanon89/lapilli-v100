@@ -5,12 +5,13 @@ import unittest
 import numpy as np
 
 from serve import voice_hearing as H
-from serve.tests.voice_room import FRAME, ME, OTHER, RATE, TV, ort, room, session, tools, voice
+from serve.tests.voice_room import FRAME, ME, OTHER, RATE, TV, detector, ort, room, session, tools, voice
 
 
 class Room(unittest.TestCase):
-    def hear(self, x, want, voices=(), tools=None, words=True, pieces=FRAME):
-        """The whole sound through a microphone, as the page sends it; a sentence's end is settled at its pause, its words are a message."""
+    def hear(self, x, want, voices=(), tools=None, words=True, pieces=FRAME, silence=0.0):
+        """The whole sound through a microphone, as the page sends it; a sentence's end is settled at its pause (after this silence), its words
+        are a message."""
         said, alone = [], np.zeros(len(x) + 8 * RATE, dtype=np.int16)
 
         def give(at, pcm):
@@ -23,7 +24,7 @@ class Room(unittest.TestCase):
                 e = said[n]
                 n += 1
                 if e["e"] == "pause" and not (len(said) > n and said[n].get("mine") is False):
-                    h.settle(e["to"], 0.0)
+                    h.settle(e["to"], silence)
                 elif e["e"] == "end" and words:
                     h.heard(e["from"], e["to"])
         return said
@@ -90,6 +91,78 @@ class Known(Room):
         x = room(12, (ME, 1, 2, 0.4), (ME, 6, 2, 0.05))
         self.hear(x, {"who": "known"}, [self.me])
         self.assertEqual(len(self.turns()), 1)                               # 18 dB under it: not a frame of speech
+
+    def test_someone_else_speaks_on_where_a_sentence_stops(self):
+        t = tools(prints=lambda s: np.eye(2)[int(ort.tone(np.asarray(s, dtype=np.float32)) == OTHER)])
+        t.isolator.chunk = session("chunk_open.onnx")                        # a network that lets both through
+        x = room(16, (ME, 1, 2, 0.4), (OTHER, 3.6, 3, 0.4), (ME, 9, 1, 0.4), (ME, 10.6, 2, 0.4))
+        self.hear(x, {"who": "known"}, [self.me], tools=t, silence=1.5)
+        self.assertEqual([e["e"] for e in self.said], ["start", "pause", "who", "resume", "pause", "who", "end"] + ["start", "pause", "who", "resume", "pause", "who", "end"])
+        self.assertEqual([e["mine"] for e in self.said if e["e"] == "who"], [True, False, True, True])
+        first, second = (e for e in self.said if e["e"] == "end")
+        self.assertEqual((first["why"], first["from"], first["to"]), ("other", self.said[0]["from"], self.said[1]["to"]))      # its own words are kept
+        self.assertEqual((second["why"], round(second["from"] / RATE)), ("over", 9))
+        self.assertEqual(self.h.refused, (self.said[1]["to"], self.said[4]["to"]))           # « that was me »: those that were not
+
+    def test_a_quiet_microphone(self):
+        """The models, and the ear, hear a voice as loud as those they were taught; what is said of it stays the microphone's."""
+        me, loud = voice(ME, 8, 0.006).astype(np.float32), []
+        run = self.tools.isolator.enroll.run
+        self.tools.isolator.enroll.run = lambda names, feeds: loud.append(H.level(feeds["enroll"][0])) or run(names, feeds)
+        self.hear(room(9, (TV, 0, 9, 0.0006), (ME, 3, 2, 0.006)), {"who": "known"}, [me])
+        self.assertAlmostEqual(loud[0], H.LEVEL, delta=0.1)
+        self.assertEqual(len(self.turns()), 1)
+        ear = self.alone[3 * RATE: 5 * RATE].astype(np.float32) / 32768
+        self.assertAlmostEqual(H.level(ear), H.LEVEL, delta=1)
+        self.assertAlmostEqual(self.said[2]["db"], H.level(me), delta=1)
+        self.assertEqual((H.gain(-10), H.gain(-28), round(H.gain(-48), 6), H.gain(-200)), (1, 1, 10, 10 ** 1.5))        # never lowered, nor without end
+
+    def test_recorded_with_a_quieter_microphone(self):
+        self.hear(room(6, (ME, 2, 2, 0.4)), {"who": "known"}, [voice(ME, 8, 0.006).astype(np.float32)])
+        self.assertEqual(len(self.turns()), 1)
+        self.assertLess(np.abs(self.alone.astype(int)).max(), 0.91 * 32768)  # raised by 21 dB, it would break
+
+    def test_in_a_calm_room_the_ear_hears_the_microphone(self):
+        hiss = (TV, 0, 13, 0.001)                            # what nobody takes for speech, and the network takes away
+        x = room(13, hiss, (ME, 2, 2, 0.4), (ME, 4.7, 1, 0.4), (TV, 8, 2, 0.06), (ME, 10.3, 2, 0.4))
+        self.hear(x, {"who": "known"}, [self.me])
+        turns = [(e["from"], e["to"]) for e in self.said if e["e"] == "pause"]
+        self.assertEqual([round(a / RATE) for a, _ in turns], [2, 4, 10])
+        (a, b), (c, d), (e, f) = turns
+        np.testing.assert_array_equal(self.alone[a: b], x[a: b])
+        np.testing.assert_array_equal(self.alone[c: d], x[c: d])             # right after it: the room is still calm
+        self.assertGreater(np.abs(self.alone[e: f] - x[e: f].astype(int)).max(), 20)         # someone spoke just before: the network's own
+        self.assertEqual(np.abs(self.alone[5 * FRAME: a]).max(), 0)          # and between the turns, nothing
+
+    def test_in_a_calm_room_a_voice_may_play_another(self):
+        """The network takes away someone who laughs, whispers or reads a dialogue: where nobody else speaks, the print alone says who it is."""
+        t = tools(prints=lambda s: np.array([1.0, 0.0]))                     # the same person, whatever the tone
+        self.hear(room(5, (OTHER, 2, 1.5, 0.4)), {"who": "known"}, [self.me], tools=t)
+        self.assertEqual([round(a) for a, _ in self.turns()], [2])           # its first words here, too
+        x = room(9, (ME, 2, 1.5, 0.4), (OTHER, 6, 1.5, 0.4))
+        self.hear(x, {"who": "known"}, [self.me], tools=t)
+        self.assertEqual([round(a) for a, _ in self.turns()], [2, 6])
+        a, b = [(e["from"], e["to"]) for e in self.said if e["e"] == "pause"][1]
+        np.testing.assert_array_equal(self.alone[a: b], x[a: b])
+        self.hear(room(9, (TV, 0, 9, 0.04), (ME, 2, 1.5, 0.4), (OTHER, 6, 1.5, 0.4)), {"who": "known"}, [self.me], tools=t)
+        self.assertEqual([round(a) for a, _ in self.turns()], [2])           # over a television, what the network takes away is not heard
+
+    def test_someone_who_goes_on_and_on_holds_nothing_back(self):
+        x = room(16, (ME, 2, 1.5, 0.4), (OTHER, 4, 9, 0.4), (ME, 14, 1, 0.4))
+        self.hear(x, {"who": "known"}, [self.me], silence=1.5)
+        self.assertEqual([e["e"] for e in self.said], ["start", "pause", "who", "resume", "pause", "who", "end", "start", "pause", "who"])
+        refused, end = self.said[5], self.said[6]
+        self.assertEqual((refused["mine"], end["why"], end["to"]), (False, "other", self.said[1]["to"]))
+        self.assertLess((refused["to"] - 4 * RATE) / RATE, 2.0)              # said long before they stop
+        self.assertEqual(round(self.said[7]["from"] / RATE), 14)
+
+    def test_a_detector_that_doubts_what_the_network_gives(self):
+        def detectors():                                     # the first is the turns', the second the microphone's
+            made.append(1)
+            return (lambda frame: 0.3 if np.abs(frame).max() > 0.02 * 32768 else 0.0) if len(made) == 1 else detector()
+        made = []
+        self.hear(room(9, (TV, 0, 2, 0.08), (ME, 4, 2, 0.4)), {"who": "known"}, [self.me], tools=self.tools._replace(vad=detectors))
+        self.assertEqual([round(a) for a, _ in self.turns()], [4])           # a word the network took nothing from is a word
 
     def test_a_button_held_down(self):
         x = room(2.14, (TV, 0, 2.14, 0.04), (ME, 0.5, 1.64, 0.4))            # let go in the middle of a syllable
@@ -183,7 +256,7 @@ class Near(Room):
         self.assertEqual([round(a) for a, _ in self.turns()], [1, 11])       # someone else, as near, is not heard
 
     def test_a_first_word_too_short_for_a_sample(self):
-        self.hear(room(12, (ME, 1, 0.6, 0.4), (ME, 4, 0.9, 0.4), (OTHER, 8, 2, 0.4)), {"who": "near"})
+        self.hear(room(12, (ME, 1, 0.9, 0.4), (ME, 4, 1.5, 0.4), (OTHER, 8, 2, 0.4)), {"who": "near"})
         self.assertEqual(len(self.turns()), 2)
         self.assertEqual(self.how(), ["first"])
 
@@ -238,8 +311,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
 
     def test_judged(self):
-        def mine(like, seconds=2.0, under=0.0, taken=0.0, above=40.0, known=10.0, here=0.0):
-            return H.judged(like, seconds, under, taken, above, known, here)
+        def mine(like, seconds=2.0, under=0.0, taken=0.0, above=40.0, known=10.0, here=0.0, quiet=False):
+            return H.judged(like, seconds, under, taken, above, known, here, quiet)
         self.assertTrue(mine(0.25))                                          # recorded another day: its first words here
         self.assertFalse(mine(0.15))
         self.assertFalse(mine(0.40, known=20, here=12))                      # heard for long here: someone else is told from it
@@ -247,11 +320,14 @@ class Rules(unittest.TestCase):
         self.assertTrue(mine(0.25, known=20, here=12, taken=5, above=3))     # but not when a television covered it
         self.assertFalse(mine(0.25, known=20, here=12, taken=5))             # in a quiet room, the network took away a voice
         self.assertFalse(mine(0.25, taken=13))                               # and one that was almost all taken away is the television
-        self.assertTrue(mine(0.15, known=3, here=1))                         # a voice little known refuses less
+        self.assertTrue(mine(0.10, known=2, here=2))                         # a voice little known refuses less
         self.assertTrue(mine(0.10, seconds=0.3, known=20, here=12))          # and so does a word alone
         self.assertFalse(mine(0.35, under=10))                               # one much quieter than it must be it for sure
         self.assertFalse(mine(0.15, seconds=0.3, under=10))
         self.assertTrue(mine(0.46, under=30, taken=20))
+        self.assertTrue(mine(0.30, seconds=0.3, under=14, here=12, quiet=True))      # the end of a sentence, in a calm room, may be that quiet
+        self.assertFalse(mine(0.40, taken=30, quiet=True))                   # what the network takes away there is someone else
+        self.assertTrue(mine(0.36, taken=30, known=2, here=2, quiet=True))   # or a voice it hardly knows
 
     def test_nearest(self):
         x = np.concatenate([voice(TV, 3.2, 0.06), voice(ME, 1.6, 0.4) + voice(TV, 1.6, 0.06)])

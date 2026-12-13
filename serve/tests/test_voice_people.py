@@ -177,6 +177,37 @@ class Filtered(S.Case):
         c.until("heard")
         self.assertEqual(c.kinds().count("other"), 1)
 
+    def test_a_room_where_others_talk(self):
+        """Nobody has recorded a voice, and someone else's turns are refused again and again: the page says what to do, once."""
+        c = self.client()
+        s = next(iter(self.voice.sessions))
+        c.hear(room(4, (ME, 0.5, 2.4, 0.16)).tobytes())
+        c.until("heard")
+        wait = s._event
+        s.mic.on_event = lambda e: wait({**e, "mine": False, "under": 15.0} if e["e"] == "who" else e)
+        for _ in range(5):
+            c.hear(room(3, (ME, 0.5, 1.4, 0.16)).tobytes())
+            c.until("silence")
+        c.tell("played", id=0, s=0)                                          # (refused: an answer to read)
+        c.until("error")
+        kinds = c.kinds()
+        self.assertEqual((kinds.count("crowd"), kinds.count("silence"), len(self.heard(c))), (1, 5, 1))
+        self.assertEqual([k for k in kinds if k in ("silence", "crowd")][:4], ["silence", "silence", "silence", "crowd"])
+
+    def test_what_someone_else_adds_to_a_sentence_is_left_out(self):
+        self.record()
+        hear = self.voice.hear
+        self.voice.hear = lambda pcm, *a, **kw: {**hear(pcm, *a, **kw), "text": " ".join(f"mot{i}" for i in range(round(len(pcm) / 32000)))}
+        c = self.client()
+        # left in the air (it ends high), then a tone beside its own, which the network lets through and whose print is not the same
+        c.hear(room(9, (ME, 0.5, 2, 0.3), (ME + 1, 3.2, 3, 0.3)).tobytes())
+        h = c.until("heard")
+        self.assertEqual(h["text"], "mot0 mot1 mot2")
+        self.assertAlmostEqual(h["seconds"], 2.5, delta=0.2)
+        self.assertEqual(c.kinds(), ["ready", "speech", "speech", "silence", "other", "turn", "heard"])
+        c.tell("listen")                                                     # « that was me »: the rest
+        self.assertEqual(c.until("heard")["text"], "mot3 mot4 mot5")
+
     def test_push_to_talk(self):
         self.record()
         c = self.client(hold=True)

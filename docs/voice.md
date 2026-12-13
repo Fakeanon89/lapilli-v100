@@ -47,7 +47,8 @@ A microphone hears a television, and everyone in the room. **Who it listens to**
 The voice listened to is taken out of the sound by a network, [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) v2 (Arbaz Siddiqui,
 Apache 2.0); its loudness and its print ([CAM++](https://github.com/modelscope/3D-Speaker), Apache 2.0) tell what the network lets through.
 The ear, the end of your sentence and the interruptions are then made of that voice alone: the television does not answer for you, does not
-keep your turn open, and does not cut the answer.
+keep your turn open, and does not cut the answer. Where nobody else speaks, the ear gets your microphone's sound as it is: in a calm room the
+filter only says whose voice it is.
 
 TABLE
 

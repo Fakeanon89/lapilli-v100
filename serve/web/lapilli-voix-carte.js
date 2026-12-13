@@ -96,6 +96,8 @@ const VoixCarte = (() => {
     VoixMoi.ouvrir((e) => { if (e) { etat = e; vu = ++numero; } dessiner(); }, etat.people.length ? "" : tr("Me", "Moi"));
     dessiner();
   }
+  /** The same from a conversation: the card as it is now, then the text to read. */
+  async function inviter() { await lire(); if (etat) enregistrer(); }
   async function jouer(cle, chemin, corps) {
     if (son && son.cle === cle) { taire(); return; }  // a second touch stops it
     taire();
@@ -520,5 +522,5 @@ const VoixCarte = (() => {
     };
     $v("https").onclick = () => changer({https: !etat.door.on});
   }
-  return {montrer, releve, brancherPage, taire};
+  return {montrer, releve, brancherPage, taire, inviter};
 })();

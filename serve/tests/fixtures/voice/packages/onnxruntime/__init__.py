@@ -56,7 +56,7 @@ class InferenceSession:
             return [(frames * _WINDOW * -2 * mine[:, None]).astype(np.float32)[None], feeds["h"], feeds["c"]]
         if "print" in self.name or "campplus" in self.name:
             bands = feeds["x"][0].std(axis=0)                 # those where the sound comes and goes most
-            return [(bands / (bands.max() + 1e-9))[None] ** 40]
+            return [(bands / (bands.max() + 1e-9))[None] ** 60]
         if "vad" not in self.name:
             f = feeds["input_features"]
             assert f.shape == (1, 80, 800) and f.dtype == np.float32

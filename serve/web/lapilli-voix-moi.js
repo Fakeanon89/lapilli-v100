@@ -81,7 +81,7 @@ const VoixMoi = (() => {
   function piece(d) {
     r.sons.push(new Int16Array(d.son));
     r.fort = Math.max(r.fort * 0.9995, d.niveau);
-    if (d.niveau > 0.002 && d.niveau > r.fort * 0.1) r.parle += 0.032;
+    if (d.niveau > 0.001 && d.niveau > r.fort * 0.1) r.parle += 0.032;
     if (r.sons.length * 0.032 >= TROP_S) finir(); else if (r.sons.length % 4 === 0) dessiner();
   }
   async function finir() {

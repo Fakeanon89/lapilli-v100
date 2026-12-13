@@ -134,6 +134,7 @@ does. Off, the default, the voice runs nothing.
 | The voice | 27 voices of Pocket TTS (MIT; each voice has its license) | the processor |
 | | or 9 voices of Qwen3-TTS (Apache 2.0) | a V100 the chat model does not use |
 | The end of a sentence | Silero VAD and Smart Turn for how the voice sounds, the words themselves for the rest | the processor |
+| Who it listens to | VoxLock and CAM++ (Apache 2.0): one voice, taken out of the others | the processor |
 
 - **It starts to answer 0.7 s after your last word**, with Qwen3.6-35B-A3B on one V100, the ear on the other and the voice on
   the processor: six questions, from the end of the sentence to the first sound of the answer, 0.70 to 0.78 s, and 1.4 s for
@@ -1164,8 +1165,11 @@ MIT, like Basalt ([LICENSE](LICENSE)). Lapilli stands on the work of others:
   [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) by Cohere Labs and
   [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) by the Qwen team (Apache 2.0);
   [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) and
-  [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) by Pipecat (BSD 2-Clause). Measured on MInDS-14 (PolyAI) and
-  FLEURS (Google), both CC BY 4.0, and ESC-50 (Karol J. Piczak, CC BY-NC 3.0): none of them is in the release.
+  [Smart Turn](https://huggingface.co/pipecat-ai/smart-turn-v3) by Pipecat (BSD 2-Clause);
+  [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) by Arbaz Siddiqui and
+  [CAM++](https://github.com/modelscope/3D-Speaker) by 3D-Speaker (Apache 2.0), which tell your voice from the others.
+  Measured on MInDS-14 (PolyAI), FLEURS (Google), MLS (Vineel Pratap and others) and MediaSpeech (Rostislav Kolobov and
+  others), all CC BY 4.0, and ESC-50 (Karol J. Piczak, CC BY-NC 3.0): none of them is in the release.
 - The models' authors (Qwen, Google, DeepSeek, Tencent, Thinking Machines Lab, RadixArk, badtheorylabs, Wan-AI, Lightricks),
   and the packs and files: [ISTA-DASLab](https://huggingface.co/ISTA-DASLab) (the 192-expert Coder),
   [Unsloth](https://huggingface.co/unsloth) (the DSpark drafter, LTX-2.3 and other files in GGUF),

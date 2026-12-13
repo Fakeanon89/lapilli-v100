@@ -255,6 +255,10 @@ const Voix = (() => {
       if (s.etat === "ecoute") poser("ecoute");
     } else if (m.type === "other") {
       autre(true);
+    } else if (m.type === "crowd") {
+      annonce("info", tr("Someone else is talking in the room", "Quelqu'un d'autre parle dans la pièce"),
+        tr("Is a television on? Record your voice once, and it will listen to you only.", "Une télé est allumée\u00a0? Enregistre ta voix une fois, et il n'écoutera que toi."), 20000,
+        {libelle: tr("Record my voice", "Enregistrer ma voix"), faire: () => { fermer(); montrerVue("apropos"); VoixCarte.inviter(); }});
     } else if (m.type === "speech") {
       s.parole = true;
       if (s.rep && !s.tenu) { s.tenu = true; s.voix.port.postMessage({ordre: "tenir"}); }
