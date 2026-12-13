@@ -149,6 +149,10 @@ Tout tourne sur votre machine, à côté du modèle, qui ne change pas : ce que 
   travail sans pause sur l'autre V100, 278 avec les deux sur le processeur. Le Flash-Next, qui calcule lui aussi des experts sur
   le processeur, passe de 96 à 95. Sur sa propre carte, elles lui prendraient la
   moitié de sa vitesse : le serveur ne les y met jamais de lui-même.
+- **Elle vous écoute, vous, et pas la télé.** Un micro entend toute la pièce : avec une télé allumée, 180 de ses mots étaient
+  écrits chaque minute. Le mode vocal suit la voix qui commence la conversation, ou la vôtre une fois enregistrée dans la page
+  (quelques phrases, gardées sur votre machine) : par-dessus une télé française 12 dB plus faible que la personne, @@PHRASES@@ phrases
+  entendues, et @@TELE@@. Dans une pièce calme, l'oreille reçoit votre micro tel quel.
 - **Elle vous laisse réfléchir.** « Je voudrais, euh… » n'est pas une fin de phrase : elle attend. Sur 846 demandes de vraies
   personnes à une banque, elle n'a jamais pris une phrase finie pour une phrase en suspens.
 - **Un éternuement n'est pas un message.** Sur 2 000 bruits de tous les jours, 27 ont fini en mots ; sur 944 phrases courtes (80
@@ -710,7 +714,8 @@ le cache avant celui du tour de l'utilisateur.
 
 - **Vous pouvez parler au modèle et l'entendre répondre**, en français et en anglais, tout sur votre machine : [La
   voix](#la-voix). Elle est éteinte tant que vous ne l'allumez pas, dans About. Ce qui écoute et ce qui parle sont des
-  programmes à côté du moteur, jamais d'eux-mêmes sur la carte du modèle.
+  programmes à côté du moteur, jamais d'eux-mêmes sur la carte du modèle. Une télé dans la pièce est laissée de côté : elle
+  écoute une seule voix, la vôtre une fois enregistrée.
 - **https à la même adresse et au même port** (`--https`, ou l'interrupteur d'About, **Voice**). Les navigateurs ne donnent le
   micro qu'aux pages en https : un téléphone en a besoin. Le serveur fait son propre certificat, ou prend le vôtre
   (`--https-cert`, `--https-key`) ; `http://` répond toujours comme avant. Voir

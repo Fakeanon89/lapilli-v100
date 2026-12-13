@@ -58,6 +58,7 @@ AHEAD = {"creationflags": 0x8000} if os.name == "nt" else {}                 # A
 
 class Process:
     name = "companion"
+    ahead = True                                             # a step above the programs that compute all day (AHEAD)
 
     def __init__(self, log: Path):
         self.log = Path(log)
@@ -77,7 +78,7 @@ class Process:
             out.flush()
             try:
                 self.proc = lifeline.popen(args, env=env, cwd=cwd, stdin=subprocess.PIPE if pipes else subprocess.DEVNULL,
-                                           stdout=subprocess.PIPE if pipes else out, stderr=out, **AHEAD)
+                                           stdout=subprocess.PIPE if pipes else out, stderr=out, **(AHEAD if self.ahead else {}))
             except OSError as e:
                 raise CompanionError(f"{self.name} could not start: {e.strerror or e} ({args[0]})") from None
 
@@ -164,7 +165,8 @@ class Detectors(Process):
         # -E -s: neither this machine's Python variables nor a user's own packages reach it
         self.args = [python, "-E", "-s", "-m", "serve.voice_listen", "--packages", packages, "--threads", str(threads), "--vad", vad, "--turn", turn,
                      *(("--isolate", isolate, "--print", prints) if isolate else ())]
-        self.filters = bool(isolate)                         # it can listen to one voice only
+        self.filters = bool(isolate)                         # it can listen to one voice only. Over a television it then computes without a
+        self.ahead = not self.filters                        # pause: beside a chat model whose experts are on the processor, not before it
         self.mics: dict[int, Microphone] = {}
         self.ids = itertools.count(1)
         self.lock = threading.Lock()                         # one message at a time into its pipe

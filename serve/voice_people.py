@@ -53,14 +53,14 @@ class People:
     def add(self, name: str, pcm: bytes) -> dict:
         """A voice read into the microphone: 16 kHz, 16-bit, mono."""
         import numpy as np
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > NAME_MAX or any(ord(c) < 32 for c in name):
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > NAME_MAX or any(ord(c) < 32 or 0xD800 <= ord(c) < 0xE000 for c in name):
             raise ValueError(f"name: from 1 to {NAME_MAX} characters", "name")
         if len(self.all()) >= MOST:
             raise ValueError(f"{MOST} voices are recorded already: remove one first", "many")
         x = np.frombuffer(pcm[: int(MOST_S * RATE) * 2], dtype="<i2").astype(np.float32) / 32768.0
         n = len(x) // 320
         power = np.mean(np.square(x[: n * 320].reshape(n, 320)), axis=1) if n else np.zeros(1)
-        loud = float(np.mean(np.sort(power)[-max(1, n // 5):]))                # its speech: the loudest fifth
+        loud = float(np.median(np.sort(power)[-max(1, n // 5):]))              # its speech: the loudest fifth, whatever knocked on the desk
         if loud < 10 ** (-55 / 10):
             raise ValueError("the microphone heard almost nothing", "quiet")
         spoken = np.flatnonzero(power > loud / 100)                            # within 20 dB of it
@@ -69,16 +69,17 @@ class People:
         a, b = max(0, spoken[0] - 10) * 320, (spoken[-1] + 10) * 320
         ident = secrets.token_hex(4)
         self.folder.mkdir(parents=True, exist_ok=True)
-        part = self.folder / f"{ident}.part"
-        with wave.open(str(part), "wb") as w:
-            w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
-            w.writeframes(pcm[a * 2: b * 2])
-        self._about(ident, name.strip())
-        os.replace(part, self.folder / f"{ident}.wav")
+        part, about = self.folder / f"{ident}.part", self.folder / f"{ident}.json"
+        try:
+            with wave.open(str(part), "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+                w.writeframes(pcm[a * 2: b * 2])
+            about.write_text(json.dumps({"name": name.strip(), "made": round(time.time(), 3)}, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(part, self.folder / f"{ident}.wav")
+        except Exception:                                    # a disk that is full: nothing is left of it
+            part.unlink(missing_ok=True), about.unlink(missing_ok=True)
+            raise
         return next(x for x in self.all() if x["id"] == ident)
-
-    def _about(self, ident: str, name: str) -> None:
-        (self.folder / f"{ident}.json").write_text(json.dumps({"name": name, "made": round(time.time(), 3)}, ensure_ascii=False) + "\n", encoding="utf-8")
 
     def remove(self, ident: str) -> None:
         f = self._file(ident)

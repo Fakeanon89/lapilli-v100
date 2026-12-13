@@ -3,9 +3,11 @@ listens to them, or to the voice that starts it, through this server's own HTTP.
 import base64
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -14,7 +16,9 @@ import numpy as np
 from serve.tests import test_voice_session as S
 from serve.tests.voice_fakes import SMALL_EAR, sound
 from serve.tests.voice_room import ME, OTHER, RATE, TV, room, voice
+from serve.voice_companions import Detectors
 from serve.voice_people import MOST, People
+from serve.voice_session import LEAD_S
 
 
 def samples(x):
@@ -70,6 +74,18 @@ class Kept(unittest.TestCase):
                     f(ident)
         self.assertEqual(self.people.all(), [])
 
+    def test_nothing_is_left_of_what_fails(self):
+        good = samples(voice(ME, 8, 0.2))
+        self.refused("name", "\ud800", good)                                 # half a character: no file can hold it
+        with mock.patch("serve.voice_people.os.replace", side_effect=OSError("the disk is full")), self.assertRaises(OSError):
+            self.people.add("Zoé", good)
+        self.assertEqual(list(self.people.folder.iterdir()), [])
+
+    def test_a_knock_on_the_desk(self):
+        x = voice(ME, 8, 0.02)
+        x[: RATE // 20] = 0.99
+        self.assertAlmostEqual(self.people.add("Zoé", samples(x))["s"], 8.0, delta=0.4)
+
     def test_a_name_that_is_lost(self):
         got = self.people.add("Zoé", samples(voice(ME, 8, 0.2)))
         (self.people.folder / f"{got['id']}.json").write_text("{", encoding="utf-8")
@@ -96,6 +112,17 @@ class Filtered(S.Case):
 
     def record(self, tone=ME, name="Zoé"):
         return json.loads(self.post("/people", name=name, sound=base64.b64encode(samples(voice(tone, 8, 0.2))).decode()))
+
+    def learned(self, c):
+        """The first words of a conversation, and the filter has learned their voice, beside the microphone's work."""
+        c.hear(room(5, (ME, 1, 2.4, 0.16)).tobytes())
+        c.until("heard")
+        end = time.monotonic() + 10
+        while "voice" not in c.kinds() and time.monotonic() < end:
+            c.hear(sound(0.064))
+            time.sleep(0.02)
+            c.tell("played", id=0, s=0)                                      # (refused: an answer to read)
+            c.next()
 
     def heard(self, c):
         return [m["seconds"] for m in c.got if isinstance(m, dict) and m["type"] == "heard" and m["text"]]
@@ -129,14 +156,7 @@ class Filtered(S.Case):
     def test_the_voice_that_starts(self):
         c = self.client()
         self.assertEqual(c.ready["who"], "near")
-        c.hear(room(5, (ME, 1, 2, 0.16)).tobytes())
-        c.until("heard")
-        end = time.monotonic() + 10                                          # the filter learns the voice beside the microphone's work
-        while "voice" not in c.kinds() and time.monotonic() < end:
-            c.hear(sound(0.064))
-            time.sleep(0.02)
-            c.tell("played", id=0, s=0)                                      # (refused: an answer to read)
-            c.next()
+        self.learned(c)
         c.hear(room(6, (OTHER, 0.5, 2, 0.16), (ME, 4, 1.4, 0.16)).tobytes())
         c.until("heard")
         self.assertEqual(len(self.heard(c)), 2)
@@ -177,12 +197,120 @@ class Filtered(S.Case):
         c.until("heard")
         self.assertEqual(c.kinds().count("other"), 1)
 
+    def test_a_filter_that_does_not_load(self):
+        """A file that is damaged, a memory that is full: its detectors stop as soon as it is wanted. It is left out, which is said."""
+        (self.voice.folder / "filter/voxlock-v2/enroll.onnx").unlink()
+        starts, start = [], Detectors.start
+        p = mock.patch.object(Detectors, "start", lambda d, *x: starts.append(1) or start(d, *x))
+        p.start()
+        self.addCleanup(p.stop)
+        c = self.client()
+        self.assertEqual(c.ready["who"], "near")
+        c.hear(room(1, (ME, 0.2, 0.5, 0.16)).tobytes())
+        m = c.until("voice")
+        self.assertEqual((m["how"], m["who"], len(starts)), ("failed", "", 3))
+        c.hear(room(5, (TV, 1, 2, 0.16)).tobytes())
+        self.assertTrue(c.until("heard")["text"])                            # and everyone is heard
+        self.assertEqual((self.voice.state()["who_off"], self.voice.listened()), ("failed", ("", [])))
+        self.assertEqual(self.client().ready["who"], "")                     # the next conversation does not stop them again
+        (self.voice.folder / "filter/voxlock-v2/enroll.onnx").write_bytes(b"x")
+        self.assertEqual(self.voice.change({"who": "near"})["who_off"], "")  # asked for: it is tried again
+        self.assertEqual(c.until("voice")["who"], "near")
+
+    def test_detectors_that_stop_for_good(self):
+        start = Detectors.start
+
+        def stillborn(d, *x):
+            start(d, *x)
+            threading.Timer(0.2, d.proc.kill).start()
+        with mock.patch.object(Detectors, "start", stillborn):
+            c = self.client()
+            e = c.until("error")
+            self.assertEqual((e["what"], c.until("bye")["why"]), ("listen", "listen"))
+
+    def test_it_still_follows_the_same_voice_when_the_detectors_stop(self):
+        c = self.client()
+        self.learned(c)
+        self.voice.detectors.proc.kill()
+        c.until("silence")
+        c.hear(room(5, (OTHER, 1, 2, 0.16)).tobytes())                       # someone else speaks first
+        c.hear(room(5, (ME, 1, 1.4, 0.16)).tobytes())
+        c.until("heard")
+        self.assertEqual([round(s, 1) for s in self.heard(c)][1:], [2.0])
+        self.assertEqual(c.kinds().count("voice"), 1)
+
+    def test_changed_during_a_conversation(self):
+        """Who it listens to is changed on the page, where the conversation goes on: from the next sentence."""
+        c = self.client()
+        self.learned(c)
+        self.record(tone=OTHER)
+        m = c.until("voice")
+        self.assertEqual((m["how"], m["who"]), ("set", "known"))
+        c.hear(room(5, (ME, 1, 2, 0.16)).tobytes())                          # no more the one that started
+        c.hear(room(5, (OTHER, 1, 1.4, 0.16)).tobytes())
+        c.until("heard")
+        self.assertEqual([round(s, 1) for s in self.heard(c)][1:], [2.0])
+        self.voice.change({"who": "all"})
+        self.assertEqual(c.until("voice")["who"], "")
+        c.hear(room(5, (TV, 1, 1.4, 0.16)).tobytes())
+        c.until("heard")
+        self.assertEqual(len(self.heard(c)), 3)
+
+    def test_set_when_the_server_was_started(self):
+        self.voice.cfg.fixed["who"] = "known"
+        self.assertEqual(self.voice.listened(), ("near", []))                # nobody is recorded yet: the voice that starts
+        s = self.record()
+        self.assertEqual((s["settings"]["who"], self.voice.listened()[0]), ("known", "known"))
+        s = json.loads(self.post("/people/remove", id=s["people"][0]["id"]))
+        self.assertEqual((s["settings"]["who"], s["people"]), ("known", []))
+        self.voice.cfg.fixed["who"] = "all"
+        s = self.record()
+        self.assertEqual((s["settings"]["who"], len(s["people"]), self.voice.listened()), ("all", 1, ("", [])))
+
+    def test_a_client_faster_than_time(self):
+        """No microphone gives more than a second of sound a second: past a minute ahead, this one waits; the others do not."""
+        c = self.client()
+        s = next(iter(self.voice.sessions))
+
+        def flood():
+            try:
+                c.hear(bytes(300 * 32000))
+            except OSError:                                  # the test is over
+                pass
+        threading.Thread(target=flood, daemon=True).start()
+        other = self.client()
+        other.hear(room(5, (ME, 1, 2, 0.16)).tobytes())
+        self.assertTrue(other.until("heard")["text"])
+        time.sleep(0.5)
+        self.assertLess(s.given / RATE, LEAD_S + 10)
+        c.close()
+
+    def test_a_processor_too_slow(self):
+        """Said at each conversation, it would tire anyone: after two in a row, the filter nobody asked for is left out."""
+        for n in (1, 2):
+            c = self.client()
+            self.assertEqual(c.ready["who"], "near")
+            next(iter(self.voice.sessions))._event({"e": "voice", "how": "slow"})
+            self.assertEqual(c.until("voice")["how"], "slow")
+            c.close()
+            while self.voice.sessions:
+                time.sleep(0.01)
+            self.assertEqual((self.voice.slow, self.voice.state()["who_off"]), (n, "slow" if n == 2 else ""))
+        c = self.client()
+        self.assertEqual(c.ready["who"], "")
+        c.close()
+        self.record()                                                        # asked for: it is tried again
+        self.assertEqual((self.voice.slow, self.voice.listened()[0]), (0, "known"))
+        self.voice.too_slow(), self.voice.too_slow()
+        self.assertEqual(self.voice.listened()[0], "known")
+        self.assertEqual(self.voice.change({"who": "near"})["who_off"], "")
+        self.assertEqual(self.voice.listened()[0], "near")
+
     def test_a_room_where_others_talk(self):
         """Nobody has recorded a voice, and someone else's turns are refused again and again: the page says what to do, once."""
         c = self.client()
         s = next(iter(self.voice.sessions))
-        c.hear(room(4, (ME, 0.5, 2.4, 0.16)).tobytes())
-        c.until("heard")
+        self.learned(c)
         wait = s._event
         s.mic.on_event = lambda e: wait({**e, "mine": False, "under": 15.0} if e["e"] == "who" else e)
         for _ in range(5):

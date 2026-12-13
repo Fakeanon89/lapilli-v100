@@ -83,7 +83,8 @@ const Voix = (() => {
   const prise = (tous = false) => ({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: tous, channelCount: 1}});
 
   async function ouvrir() {
-    if (s || VoixMoi.active()) return;
+    if (s) return;
+    if (VoixMoi.active()) { VoixMoi.occupe(); return; }
     const non = empechement();
     if (non) { annonce("alerte", non.titre, non.texte, 0, non.action || null); return; }
     const moi = s = {ws: null, pret: false, etat: "prepare", coupe: false, parole: false, tenu: false, tient: false, appui: false, id: 0, rep: null,
@@ -249,16 +250,22 @@ const Voix = (() => {
     if (m.type === "ready") {
       s.pret = true; s.langue = m.tongue; s.oreille = m.ear; s.nom = m.voice; s.seul = m.who === "known";
       repos();
-    } else if (m.type === "voice") {                 // the filter has the voice it follows; or this processor cannot run it
-      s.seul = m.how !== "slow";
-      if (!s.seul) annonce("info", tr("It hears everyone now", "Il entend tout le monde maintenant"), tr("This server's processor is too slow to leave the other voices out.", "Le processeur de ce serveur est trop lent pour ignorer les autres voix."), 12000);
+    } else if (m.type === "voice") {                 // the filter has the voice it follows; or it cannot; or the setting was changed
+      s.seul = m.who === "known" || !!m.who && m.how !== "set";
+      autre(false);
+      if (m.how === "slow" || m.how === "failed") annonce("info", tr("It hears everyone now", "Il entend tout le monde maintenant"),
+        m.how === "slow" ? tr("This server's processor is too slow to leave the other voices out.", "Le processeur de ce serveur est trop lent pour ignorer les autres voix.")
+          : tr("The filter that leaves the other voices out stopped: Monitor > Logs says why.", "Le filtre des autres voix s'est arrêté\u00a0: Moniteur › Journal dit pourquoi."), 12000);
+      for (const p of s.flux ? s.flux.getAudioTracks() : []) p.applyConstraints(prise(!m.who).audio).catch(() => {});      // the browser's gain, where it may change
       if (s.etat === "ecoute") poser("ecoute");
     } else if (m.type === "other") {
       autre(true);
     } else if (m.type === "crowd") {
       annonce("info", tr("Someone else is talking in the room", "Quelqu'un d'autre parle dans la pièce"),
-        tr("Is a television on? Record your voice once, and it will listen to you only.", "Une télé est allumée\u00a0? Enregistre ta voix une fois, et il n'écoutera que toi."), 20000,
-        {libelle: tr("Record my voice", "Enregistrer ma voix"), faire: () => { fermer(); montrerVue("apropos"); VoixCarte.inviter(); }});
+        m.recorded ? tr("Is a television on? It can listen to your recorded voice only.", "Une télé est allumée\u00a0? Il peut n'écouter que ta voix enregistrée.")
+          : tr("Is a television on? Record your voice once, and it will listen to you only.", "Une télé est allumée\u00a0? Enregistre ta voix une fois, et il n'écoutera que toi."), 20000,
+        m.recorded ? {libelle: tr("My voice only", "Ma voix seulement"), faire: VoixCarte.maVoix}
+          : {libelle: tr("Record my voice", "Enregistrer ma voix"), faire: () => { fermer(); montrerVue("apropos"); VoixCarte.inviter(); }});
     } else if (m.type === "speech") {
       s.parole = true;
       if (s.rep && !s.tenu) { s.tenu = true; s.voix.port.postMessage({ordre: "tenir"}); }

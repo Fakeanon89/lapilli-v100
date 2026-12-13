@@ -39,22 +39,24 @@ A microphone hears a television, and everyone in the room. **Who it listens to**
 
 - **One voice** (the default): the voice that starts the conversation. Nothing is to be recorded: its first words are its sample, and are
   forgotten with the conversation.
-- **My voice**: the voices recorded on this machine, and no other. You read three sentences once, in the card, with the microphone you use.
-  Up to eight people can be recorded, and each is heard in turn. **With a television on, this is the one to choose**: nothing then depends
-  on who speaks first.
+- **My voice**: the voices recorded on this machine, and no other. You read a few sentences once, in the card, with the microphone you use.
+  Up to eight people can be recorded, and each is heard in turn (a short word over the model's voice, from another than the last one heard,
+  may be missed). **With a television on, this is the one to choose**: nothing then depends on who speaks first.
 - **Everyone**: no filter.
+
+It may be changed during a conversation: it counts from the next sentence. With push to talk, **One voice** hears whoever holds the button.
 
 The voice listened to is taken out of the sound by a network, [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) v2 (Arbaz Siddiqui,
 Apache 2.0); its loudness and its print ([CAM++](https://github.com/modelscope/3D-Speaker), Apache 2.0) tell what the network lets through.
 The ear, the end of your sentence and the interruptions are then made of that voice alone: the television does not answer for you, does not
 keep your turn open, and does not cut the answer. Where nobody else speaks, the ear gets your microphone's sound as it is: in a calm room the
-filter only says whose voice it is.
+filter only says whose voice it is, from the other end of the room too.
 
 TABLE
 
 When someone spoke as near as you and was not heard, the page says so for a few seconds: **That was me** has them listened to, from the words
-they have just said. A recording stays in the voice folder (`people/`), as sound, so that you can hear whose it is; the card plays it and
-removes it.
+they have just said. When others talk again and again, it offers **My voice**, or to record it. A recording stays in the voice folder
+(`people/`), as sound, so that you can hear whose it is; the card plays it and removes it.
 
 The filter runs on the processor, and takes COST of one core of an i9-14900K while someone speaks, next to nothing in a quiet room. A processor
 that cannot keep up with it says so, and everyone is heard. With the filter the page turns off the browser's own gain, which turns a

@@ -6,9 +6,10 @@ Runtime, the models) never enters the server, and a failure here never takes the
 The ear is another process (serve/voice_companions.py, Speech): it can be changed, or work for half a second, without a microphone
 noticing. This one talks through its own pipes only, nothing is opened on the network. Each message, both ways, is a length (4 bytes),
 a kind (1 byte), an id (4 bytes), then the payload. From the server:
-    VOICE    a voice recorded on this machine, for the microphone of this id, not open yet: 16 kHz, 16-bit, mono
-    OPEN     id of a microphone; JSON: {"hold": true} for push to talk, "who": "near" or "known" for the filter, and the names of
-             voice_turn.Timing and voice_hearing.Who to change
+    VOICE    a voice recorded on this machine, or the one a conversation followed, for the microphone of this id, not open yet: 16 kHz,
+             16-bit, mono
+    OPEN     id of a microphone; JSON: {"hold": true} for push to talk, "who": "near" or "known" for the filter, "clean": true when the
+             VOICE of "near" has nobody else in it, and the names of voice_turn.Timing and voice_hearing.Who to change
     SOUND    its sound: 16 kHz, 16-bit, mono, pieces of any size
     PLAYING  one byte: 1 while the voice speaks, 0 when it is silent (it takes more to interrupt it)
     COMMIT   the person says their turn is over (push to talk)
@@ -99,6 +100,7 @@ class Microphone:
         self.inbox: queue.SimpleQueue = queue.SimpleQueue()
         self.waits = 0                                       # bytes of sound received and not heard yet
         self.took, self.sound = 0.0, 0.0                     # seconds spent hearing, seconds of sound heard, the last ones mostly
+        self.gone = False                                    # closed: what it has not heard yet is for nobody
         self.lock = threading.Lock()
         self.args = tools, want, voices, say, give
         threading.Thread(target=self._run, daemon=True, name="microphone").start()
@@ -107,6 +109,8 @@ class Microphone:
         if kind == SOUND:
             with self.lock:
                 self.waits += len(data)
+        elif kind == CLOSE:
+            self.gone = True
         self.inbox.put((kind, data))
 
     def _run(self) -> None:
@@ -148,21 +152,24 @@ class Microphone:
                     h.heard(*BETWEEN.unpack(data))
                 elif kind == LISTEN:
                     h.listen()
-                elif kind == CLOSE:
+                if self.gone:
                     return
 
-
     def _hear(self, h, sound: bytes) -> None:
-        t0 = time.perf_counter()
-        h.sound(sound)
-        self.took, self.sound = self.took + time.perf_counter() - t0, self.sound + len(sound) / 32000
-        if self.sound > 8:
-            self.took, self.sound = self.took / 2, self.sound / 2
-        with self.lock:
-            self.waits -= len(sound)
-            waits = self.waits / 32000
-        if h.who and waits > BEHIND_S and self.sound > 2 and self.took > TOO_SLOW * self.sound:
-            h.everyone()
+        for i in range(0, len(sound), 32000):                # a second at a time: what waited may be long
+            piece = sound[i: i + 32000]
+            if self.gone:
+                return
+            t0 = time.perf_counter()
+            h.sound(piece)
+            self.took, self.sound = self.took + time.perf_counter() - t0, self.sound + len(piece) / 32000
+            if self.sound > 8:
+                self.took, self.sound = self.took / 2, self.sound / 2
+            with self.lock:
+                self.waits -= len(piece)
+                waits = self.waits / 32000
+            if h.who and waits > BEHIND_S and self.sound > 2 and self.took > TOO_SLOW * self.sound:
+                h.everyone()
 
 
 class Microphones:

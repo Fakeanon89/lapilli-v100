@@ -98,6 +98,8 @@ const VoixCarte = (() => {
   }
   /** The same from a conversation: the card as it is now, then the text to read. */
   async function inviter() { await lire(); if (etat) enregistrer(); }
+  /** "My voice" from a conversation, which goes on. */
+  async function maVoix() { await lire(); if (etat && etat.people.length) changer({who: "known"}); }
   async function jouer(cle, chemin, corps) {
     if (son && son.cle === cle) { taire(); return; }  // a second touch stops it
     taire();
@@ -208,12 +210,17 @@ const VoixCarte = (() => {
   function dessinerQui() {
     const r = etat.settings, gens = etat.people, choisi = VoixMoi.ouvert() && !gens.length ? "known" : r.who;
     segments($v("qui"), [["near", tr("One voice", "Une voix")], ["known", tr("My voice", "Ma voix")], ["all", tr("Everyone", "Tout le monde")]], choisi, fixe("who"));
-    $v("qui-note").textContent = choisi === "near" ? tr("It follows the voice that starts the conversation and ignores the others. With a television on, record your voice instead.",
+    $v("qui-note").textContent = etat.who_off === "slow" ? tr("This server's processor is too slow to leave the other voices out: it hears everyone.",
+      "Le processeur de ce serveur est trop lent pour ignorer les autres voix\u00a0: il entend tout le monde.")
+      : etat.who_off === "failed" && choisi !== "all" ? tr("The filter stopped twice, and it hears everyone: Monitor > Logs says why. Choose again to try it again.",
+        "Le filtre s'est arrêté deux fois, et il entend tout le monde\u00a0: Moniteur › Journal dit pourquoi. Choisis de nouveau pour le réessayer.")
+      : choisi === "near" ? tr("It follows the voice that starts the conversation and ignores the others. With a television on, record your voice instead.",
       "Il suit la voix qui commence la conversation et ignore les autres. Avec une télé allumée, enregistre plutôt ta voix.")
       : choisi === "all" ? tr("It hears the whole room, a television too.", "Il entend toute la pièce, la télé aussi.")
-        : gens.length ? tr("It listens to the voices recorded here only, even with a television on.", "Il n'écoute que les voix enregistrées ici, même avec une télé allumée.") : "";
+        : gens.length ? tr("It listens to the voices recorded here only, even with a television on.", "Il n'écoute que les voix enregistrées ici, même avec une télé allumée.")
+          : VoixMoi.ouvert() ? "" : tr("No voice is recorded here yet: for now, it follows the voice that starts.", "Aucune voix n'est enregistrée ici\u00a0: en attendant, il suit celle qui commence.");
     $v("gens").hidden = choisi !== "known" || !gens.length;
-    $v("gens-ligne").hidden = $v("gens").hidden || VoixMoi.ouvert();
+    $v("gens-ligne").hidden = choisi !== "known" || VoixMoi.ouvert();
     const lignes = gens.map((p) => {
       const nom = esc(p.name), sur = effacer === `people:${p.id}`;
       return `<div class="vx-fichier"${sur ? " data-sur" : ""}><span class="vx-fichier__nom"><span>${nom}</span><span class="doux petit">${nf(p.s)}\u00a0s</span></span><span class="vx-fichier__actions">` +
@@ -467,7 +474,7 @@ const VoixCarte = (() => {
       if (!b) return;
       if (b.dataset.v === "known" && !etat.people.length) { enregistrer(); return; }
       if (VoixMoi.ouvert()) VoixMoi.fermer();
-      if (b.dataset.v !== etat.settings.who) changer({who: b.dataset.v}); else dessiner();
+      if (b.dataset.v !== etat.settings.who || etat.who_off) changer({who: b.dataset.v}); else dessiner();
     };
     $v("gens-plus").onclick = enregistrer;
     $v("gens").onclick = async (e) => {
@@ -516,11 +523,12 @@ const VoixCarte = (() => {
       }
     };
     $v("essayer").onclick = () => {
+      if (VoixMoi.active()) { VoixMoi.occupe(); return; }
       const non = Voix.empechement();
       if (non) { non.action.faire(); return; }
       montrerVue("discussion"); Voix.ouvrir();
     };
     $v("https").onclick = () => changer({https: !etat.door.on});
   }
-  return {montrer, releve, brancherPage, taire, inviter};
+  return {montrer, releve, brancherPage, quitter: () => { taire(); VoixMoi.quitter(); }, inviter, maVoix};
 })();

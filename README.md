@@ -143,6 +143,10 @@ does. Off, the default, the voice runs nothing.
   a voice working without a pause on the other V100, 278 with both on the processor. The Flash-Next, which computes experts
   on the processor too, goes from 96 to 95. On its own card they would take half of
   its speed, so the server never puts them there by itself.
+- **It listens to you, not to the television.** A microphone hears the whole room: with a television on, 180 of its words a
+  minute were written down. The voice mode follows the voice that starts the conversation, or yours once you have recorded it in
+  the page (a few sentences, kept on your machine): over a French television 12 dB under the person, @@PHRASES@@ sentences were
+  heard, and @@TELE@@. In a calm room the ear gets your microphone as it is.
 - **It lets you think.** "I would like, um..." is not the end of a sentence: it waits. Of 846 requests people spoke to a bank,
   it never took a finished one for an unfinished one.
 - **A sneeze is not a message.** Of 2,000 everyday noises, 27 ended in words; of 944 short sentences (80 by people, the others
@@ -689,7 +693,7 @@ the checkpoint of the user's own turn.
 
 - **You can talk to the model and hear it answer**, in French and in English, all on your machine: [The voice](#the-voice). It
   is off until you turn it on, in About. What listens and what speaks are programs beside the engine, never on the chat
-  model's card by themselves.
+  model's card by themselves. A television in the room is left out: it listens to one voice, yours once you have recorded it.
 - **https at the same address and port** (`--https`, or the switch in About, **Voice**). Browsers give a page the microphone
   over https only, so a phone needs it. The server makes its own certificate, or takes yours (`--https-cert`, `--https-key`);
   `http://` goes on answering as before. See [docs/running.md](docs/running.md#https-on-the-same-address---https).

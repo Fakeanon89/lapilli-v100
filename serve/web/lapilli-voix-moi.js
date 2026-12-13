@@ -9,7 +9,8 @@ const VoixMoi = (() => {
     en: "Hello, it's me. When I talk to you, listen to my voice only. Tonight the television may be on, or someone may be chatting next to me. Tomorrow morning I will ask you for the weather, a recipe, or a little help with my work.",
   };
   const ASSEZ_S = 12, MOINS_S = 6, TROP_S = 60;      // seconds of speech that fill the bar; from which one may stop; of sound at most
-  let r = null;                                      // the recording under way: {flux, ctx, sons, fort, parle, envoi}
+  let r = null;                                      // the recording under way: {flux, ctx, sons, fort, parle, clos, envoi}; clos: its sound is
+                                                     // whole, and waits for "I am done"
   let ouvert = false, apres = null, note = "";
   const $m = (x) => $("vx-moi-" + x);
 
@@ -36,12 +37,13 @@ const VoixMoi = (() => {
     $m("note").dataset.ton = note ? "alerte" : "";
     $m("note").textContent = n;
   }
-  function lacher() {
-    if (!r) return;
+  function clore() {                                 // the microphone is given back; what was heard stays
+    r.clos = true;
     for (const p of r.flux ? r.flux.getTracks() : []) { p.onended = null; p.stop(); }
     if (r.ctx) r.ctx.close().catch(() => {});
-    r = null;
+    r.ctx = r.flux = null;
   }
+  function lacher() { if (r) { clore(); r = null; } }
   /** Ask for a voice; quand: called with the server's state once it is kept. */
   function ouvrir(quand, nom) {
     ouvert = true; apres = quand; note = "";
@@ -50,13 +52,25 @@ const VoixMoi = (() => {
     $("vx-moi").scrollIntoView({block: "nearest"});
   }
   function fermer() { lacher(); ouvert = false; note = ""; $m("nom").value = ""; dessiner(); }
+  /** Someone wants to talk to the model meanwhile: there is one microphone. */
+  function occupe() {
+    annonce("alerte", tr("Your voice is being recorded", "Ta voix est en train d'être enregistrée"), tr("Press I am done, or Cancel, in About > Voice first.", "Appuie d'abord sur J'ai fini, ou sur Annuler, dans À propos › Voix."), 8000);
+  }
+  /** The page shows something else: nobody reads any more, and the microphone is given back. */
+  function quitter() {
+    if (!r || r.envoi) return;
+    lacher();
+    note = tr("The recording stopped when you left this page: start again.", "L'enregistrement s'est arrêté quand tu as quitté cette page\u00a0: recommence.");
+    dessiner();
+  }
 
   async function commencer() {
     const non = Voix.empechement();
     if (non) { if (non.action) non.action.faire(); return; }
-    if (r || Voix.active()) return;
-    note = "";
-    const moi = r = {flux: null, ctx: null, sons: [], fort: 0, parle: 0, envoi: false};
+    if (r) return;
+    note = Voix.active() ? tr("A voice conversation is open: close it first.", "Une conversation à voix haute est ouverte\u00a0: ferme-la d'abord.") : "";
+    if (note) { dessiner(); return; }
+    const moi = r = {flux: null, ctx: null, sons: [], fort: 0, parle: 0, clos: false, envoi: false};
     dessiner();
     try {
       const ctx = moi.ctx = new AudioContext();
@@ -67,7 +81,7 @@ const VoixMoi = (() => {
       await module;
       if (r !== moi) { for (const p of moi.flux.getTracks()) p.stop(); return; }
       const micro = new AudioWorkletNode(ctx, "lapilli-micro", {outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit"});
-      micro.port.onmessage = ({data}) => { if (r === moi && !moi.envoi) piece(data); };
+      micro.port.onmessage = ({data}) => { if (r === moi && !moi.envoi && !moi.clos) piece(data); };
       ctx.createMediaStreamSource(moi.flux).connect(micro);
       micro.connect(ctx.destination);                // it plays nothing: connected, so that every browser runs it
       for (const p of moi.flux.getAudioTracks()) p.onended = () => { if (r === moi) { lacher(); note = tr("The microphone was unplugged.", "Le micro a été débranché."); dessiner(); } };
@@ -80,9 +94,12 @@ const VoixMoi = (() => {
   }
   function piece(d) {
     r.sons.push(new Int16Array(d.son));
-    r.fort = Math.max(r.fort * 0.9995, d.niveau);
+    r.fort = Math.max(r.fort * 0.99, d.niveau);      // how loud one speaks now: a knock on the desk is forgotten in a moment
     if (d.niveau > 0.001 && d.niveau > r.fort * 0.1) r.parle += 0.032;
-    if (r.sons.length * 0.032 >= TROP_S) finir(); else if (r.sons.length % 4 === 0) dessiner();
+    if (r.sons.length * 0.032 < TROP_S) { if (r.sons.length % 4 === 0) dessiner(); return; }
+    if (r.parle >= MOINS_S) clore();                 // enough: it waits for "I am done"
+    else { lacher(); note = tr("The microphone heard almost nothing in a minute: check it, then start again.", "Le micro n'a presque rien entendu en une minute\u00a0: vérifie-le, puis recommence."); }
+    dessiner();
   }
   async function finir() {
     if (!r || r.envoi) return;
@@ -100,7 +117,8 @@ const VoixMoi = (() => {
       if (r !== moi) return;
       fermer();
       if (f) f(etat);
-      annonce("succes", tr("Your voice is recorded", "Ta voix est enregistrée"), tr("From now on, it listens to the voices recorded here only.", "À partir de maintenant, il n'écoute que les voix enregistrées ici."), 8000);
+      annonce("succes", tr("Your voice is recorded", "Ta voix est enregistrée"), etat.settings.who === "known" ? tr("From now on, it listens to the voices recorded here only.", "À partir de maintenant, il n'écoute que les voix enregistrées ici.")
+        : tr("Who it listens to was set when this server was started: your voice is kept, and not used for now.", "Qui il écoute a été fixé au démarrage de ce serveur\u00a0: ta voix est gardée, et ne sert pas pour l'instant."), 8000);
     } catch (e) {
       if (r !== moi) return;
       lacher();
@@ -115,5 +133,5 @@ const VoixMoi = (() => {
     $m("annuler").onclick = () => { fermer(); if (apres) apres(null); };
     addEventListener("pagehide", lacher);
   }
-  return {ouvrir, fermer, dessiner, brancherPage, ouvert: () => ouvert, active: () => !!r};
+  return {ouvrir, fermer, quitter, occupe, dessiner, brancherPage, ouvert: () => ouvert, active: () => !!r};
 })();

@@ -35,6 +35,8 @@ IDLE_S = 600.0                               # the companions stop after this lo
 BUSY_S = 30.0                                # how long one more voice waits for one of those that speak to end its sentence
 WATCH_S = 5.0
 SESSIONS_MAX = 4                             # conversations at once: each microphone, the ear and the voice are shared
+SLOW = 2                                     # after this many conversations in a row whose filter this processor could not keep up with, the
+                                             # filter nobody asked for ("near") is left out, until it is asked for
 MOUTHS_MAX = 2                               # voices kept started: the one in use, and the one before (or another language's); Qwen3-TTS's
                                              # speakers share one process
 STYLE_MAX = 2000
@@ -179,6 +181,8 @@ class Voice:
         self._stifled = False                                # the processor is full: the ear works with one thread (_pace)
         self._failed: dict[str, dict] = {}                   # "ear", "voice" -> {card, engine, why}: it stopped there, no card is tried again
         self.sessions: set = set()
+        self.slow = 0                                        # conversations in a row whose filter this processor could not keep up with
+        self.broken = False                                  # it stopped the detectors, twice: everyone is heard until it is asked for again
         self._sessions_lock = threading.Lock()
         self._work = 0                                       # requests being answered outside a conversation (at_work)
         self._silent = threading.Condition(self._locks["mouth"])               # a voice has ended its sentence
@@ -229,10 +233,14 @@ class Voice:
             self._failed.pop("ear", None)
         if want.keys() & {"on", "voice", "voice_place"}:
             self._failed.pop("voice", None)
+        if "who" in want:                                    # and so is the filter
+            self.slow, self.broken = 0, False
         self.keep.parent.mkdir(parents=True, exist_ok=True)
         _write(self.keep, (json.dumps(new, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
         self.kept = new
         self.touch()
+        if "who" in want:
+            self._anew()
         if not self.on:
             for s in list(self.sessions):
                 s.end("off")
@@ -405,10 +413,26 @@ class Voice:
     def listened(self) -> tuple[str, list[bytes]]:
         """Who a new conversation listens to, for the filter: "near" or "known", with the voices recorded here; "": everyone."""
         who = self.settings["who"]
-        if who == "all" or not self.installer.installed("filter"):
+        if who == "all" or self.broken or not self.installer.installed("filter") or who == "near" and self.slow >= SLOW:
             return "", []
         voices = [self.people.pcm(p["id"]) for p in self.people.all()] if who == "known" else []
         return ("known", voices) if voices else ("near", [])
+
+    def too_slow(self) -> None:
+        """This processor could not keep up with a conversation's filter."""
+        self.slow += 1
+        self.touch()
+
+    def no_filter(self) -> None:
+        """The filter stopped the detectors again: without it until the page asks for it."""
+        print("[server] voice: the filter stopped the detectors twice; everyone is heard (logs/listen.log of the voice folder says why)", flush=True)
+        self.broken = True
+        self.touch()
+
+    def _anew(self) -> None:
+        """Who is listened to has changed: the conversations under way too, from their next sentence on."""
+        for s in list(self.sessions):
+            s.anew()
 
     def listening(self) -> Detectors:
         """The detectors, started if they are not; with the filter once it is here, unless another conversation uses them without it."""
@@ -772,6 +796,8 @@ class Voice:
     def left(self, session) -> None:
         with self._sessions_lock:
             self.sessions.discard(session)
+        if session.who and not session.slowed and session.position() > 60 * RATE_IN:
+            self.slow = 0                                    # it was a moment when the processor had too much to do
         self.used = time.monotonic()
 
     # ------------------------------------------------------------------------------------------------------ for the page
@@ -791,6 +817,7 @@ class Voice:
                         "plan": None if here else self.installer.plan(k)}
         return {"configured": True, "rev": self.rev, "settings": s, "fixed": sorted(self.cfg.fixed), "kept": sorted(self.kept),
                 "languages": [{"id": k, "name": v[0]} for k, v in C.LANGUAGES.items()], "voices": C.voices(), "people": self.people.all(),
+                "who_off": "failed" if self.broken else "slow" if s["who"] == "near" and self.slow >= SLOW else "",
                 "first_voices": {e: {lang: v for lang in C.LANGUAGES if (v := C.default_voice(lang, e))} for e in (*C.ENGINES, *C.QWEN3_MODELS)},
                 "ears": [{"id": k, "label": e.label, "by": e.by, "languages": list(e.languages)} for k, e in C.EARS.items()],
                 "items": items, "needs": needs, "need": self.installer.plan(needs), "job": job,
@@ -818,6 +845,7 @@ class Voice:
         self._people(self.people.add, name, pcm)
         if "who" not in self.cfg.fixed:
             return self.change({"who": "known"})
+        self._anew()
         self.touch()
         return self.state()
 
@@ -830,13 +858,14 @@ class Voice:
         try:
             return f(*args)
         except ValueError as e:
-            raise VoiceError(*map(str, e.args)) from None
+            raise VoiceError(*map(str, e.args[:2])) from None
 
     def forget(self, ident) -> dict:
         """Delete a voice recorded here; without any, the one that starts a conversation is listened to."""
         self._people(self.people.remove, ident)
-        if not self.people.all() and self.kept.get("who") == "known":
+        if not self.people.all() and self.kept.get("who") == "known" and "who" not in self.cfg.fixed:
             return self.change({"who": "near"})
+        self._anew()
         self.touch()
         return self.state()
 

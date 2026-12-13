@@ -125,7 +125,7 @@ function montrerVue(nom) {
   if (vue === "discussion" && !estTactile()) $("saisie").focus();
   if (mesures) dessinerMesures(mesures);
   if (vue === "experts" && mesures && !mesures.experts_map) relever();   // its map now, not at the next reading
-  if (vue === "apropos") { lireReglagesMoteur(); Catalogue.montrer(); VoixCarte.montrer(); } else VoixCarte.taire();
+  if (vue === "apropos") { lireReglagesMoteur(); Catalogue.montrer(); VoixCarte.montrer(); } else VoixCarte.quitter();
   if (vue === "images") Imagier.montrer();
 }
 for (const b of document.querySelectorAll(".onglet")) b.onclick = () => montrerVue(b.dataset.vue);
