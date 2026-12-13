@@ -40,7 +40,9 @@ Inputs
                      bytes (type, shape and SHA-256) at the place the pack's index and layout name; writes nothing.
                      A pack made with --nvfp4 is checked by repeating its roundings
   --dspark FILE      deepseek41 only: the DSpark drafter GGUF, stored whole as the dspark/gguf section
-  --mtp-source DIR   the draft layer's BF16 tensors from `mtp_fetch.py fetch --out DIR`; without it there is no drafter
+  --mtp-source DIR   the draft layer's BF16 tensors from `mtp_fetch.py fetch --out DIR`; without it there is no drafter.
+                     They are Qwen3.8-Flash-Next's: for another model of the architecture (Qwen4-35B-A3B) the drafter comes
+                     from a pack of that model, with --sections-from
   --mtp-dense FILE   a tuned `mtp/dense` section (raw bytes, same layout as the source; needs --mtp-source); the packs
                      with a self-distilled MTP layer carry one. Its size is checked and its SHA-256 goes to meta.mtp.
                      With --sections-from and --checkpoint it replaces the mtp/dense copied from BASE (same size required)
@@ -507,6 +509,8 @@ def convert(a) -> None:
             # a dense model (no routed experts, qwen4exp's n_expert 0) has no experts section
             experts = S.Experts(model) if any(n.endswith("_exps.weight") for n in model.where) else None
         mtp = S.Mtp(a.mtp_source, a.mtp_dense) if a.mtp_source else None
+        if mtp is not None:
+            mtp.check_width(kv.get(f"{kv.get('general.architecture')}.embedding_length"))
         n_vocab = len(kv.get("tokenizer.ggml.tokens") or []) or None
         draft_vocab = S.draft_vocab_bytes(a.draft_vocab, n_vocab) if a.draft_vocab else None
         if base is not None:
@@ -729,9 +733,9 @@ def convert_bf16(a) -> None:
     hy4flash_bf16.build(a, Job, DryWriter, fingerprint, source_record, source_tensors, export_tokenizer)
 
 
-def warn_unofficial():
+def warn_unofficial(repo: str = "jesdga/Qwen3.8-Flash-Next-Basalt"):
     msg = ("WARNING: packs converted yourself are significantly slower than the official .basalt files. "
-           "Download them from https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt")
+           f"Download them from https://huggingface.co/{repo}")
     if sys.stderr.isatty():
         msg = f"\033[1;31m{msg}\033[0m"
     print(msg, file=sys.stderr, flush=True)
@@ -1471,15 +1475,16 @@ def main():
         import inkling2_gguf as IG
         IG.build(a, Job, source_paths, export_tokenizer, fingerprint, die)
         return
+    from gguf_reader import GGUFFile
     arch = A.for_architecture(src_arch)
+    kv = GGUFFile(Path(a.gguf[0])).metadata
     if arch.side_sections:
-        a.name = a.name or arch.default_name(a.gguf[0], {}, bool(a.sections_from))
+        a.name = a.name or arch.default_name(a.gguf[0], kv, bool(a.sections_from))
         if not a.no_vision and not a.mmproj and not a.sections_from:
             ap.error("--mmproj is required unless --no-vision")
-        warn_unofficial()
+        warn_unofficial(arch.official_packs(kv))
     else:
-        from gguf_reader import GGUFFile
-        a.name = a.name or arch.default_name(a.gguf[0], GGUFFile(Path(a.gguf[0])).metadata)
+        a.name = a.name or arch.default_name(a.gguf[0], kv)
     convert(a)
 
 

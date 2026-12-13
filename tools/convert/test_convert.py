@@ -702,6 +702,32 @@ class DrafterTest(unittest.TestCase):
         finally:
             t.tearDown()
 
+    def test_another_models_drafter_is_refused(self):
+        """(Lapilli) mtp_fetch.py reads Flash-Next's draft layer: a model of another width must not get it."""
+        t = ConvertTest("test_sections")
+        t.setUp()
+        try:
+            out = Path(t.args().out)
+            for width, taken in ((self.H, True), (self.H * 2, False)):
+                g = t.writer
+                g.add("qwen.embedding_length", width, "u32")
+                gguf = g.write(t.t / f"w{width}.gguf")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    if taken:
+                        convert.convert(t.args(gguf=[str(gguf)], mtp_source=str(self.src)))
+                        self.assertIn("mtp/experts", t.model().names())
+                        out.unlink()
+                        continue
+                    with self.assertRaises(SystemExit) as stop:
+                        convert.convert(t.args(gguf=[str(gguf)], mtp_source=str(self.src)))
+                said = f"{err.getvalue()}{stop.exception}"
+                self.assertIn("--sections-from", said)
+                self.assertIn(f"{self.H} values wide and the model is {width}", said)
+                self.assertFalse(out.exists())
+        finally:
+            t.tearDown()
+
     def test_tuned_dense(self):
         t = ConvertTest("test_sections")
         t.setUp()
@@ -1098,6 +1124,18 @@ class Qwen4ExpDefaultNameTest(unittest.TestCase):
     def test_unrelated_name_has_no_quant(self):
         self.assertEqual(self.name("model.gguf"), "Qwen3.8-Flash-Next")
         self.assertEqual(self.name("model.gguf", sections_from=True), "Qwen3.8-Flash-Next")
+
+    def test_qwen4_35b_names(self):
+        """(Lapilli) the other model of the architecture: by the file's name, or by its width when the name says nothing."""
+        self.assertEqual(self.name("Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf"), "Qwen4-35B-A3B Q8_0")
+        self.assertEqual(self.name("Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", sections_from=True), "Qwen4-35B-A3B UD-Q8_K_XL")
+        self.assertEqual(self.name("qwen4-35b-a3b.Q6_K.gguf"), "Qwen4-35B-A3B Q6_K")
+        self.assertEqual(self.name("Qwen4-35B-A3B.gguf"), "Qwen4-35B-A3B")
+        wide = {"qwen4exp.embedding_length": 2048}
+        self.assertEqual(self.arch.default_name("model.gguf", wide), "Qwen4-35B-A3B")
+        self.assertEqual(self.arch.default_name("Qwen3.8-Flash-Next-Q8_0.gguf", {"qwen4exp.embedding_length": 2560}), "Qwen3.8-Flash-Next Q8_0")
+        self.assertEqual(self.arch.official_packs(wide), "jesdga/Qwen4-35B-A3B-Basalt")
+        self.assertEqual(self.arch.official_packs({}), "jesdga/Qwen3.8-Flash-Next-Basalt")
 
     def test_only_the_file_name_is_used(self):
         gguf = "/models/unsloth/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"

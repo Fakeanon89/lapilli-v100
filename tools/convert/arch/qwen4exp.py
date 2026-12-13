@@ -135,9 +135,20 @@ class Qwen4Exp(Arch):
         return lic
 
     def default_name(self, first_gguf, kv, sections_from=False):
-        tag = re.search(r"flash-next[-.](.+)$", gguf_stem(first_gguf), re.I)
         # the quant comes from the file name; without a tag the name carries none rather than a guessed one
-        return f"Qwen3.8-Flash-Next {tag.group(1)}" if tag else "Qwen3.8-Flash-Next"
+        stem = gguf_stem(first_gguf)
+        for model in ("Qwen4-35B-A3B", "Flash-Next"):
+            if tag := re.search(re.escape(model) + r"[-.](.+)$", stem, re.I):
+                return f"{'Qwen3.8-' if model == 'Flash-Next' else ''}{model} {tag.group(1)}"
+        return "Qwen4-35B-A3B" if self.is_35b(kv) or "qwen4-35b" in stem.lower() else "Qwen3.8-Flash-Next"
+
+    @staticmethod
+    def is_35b(kv) -> bool:
+        return kv.get("qwen4exp.embedding_length") == QWEN4_35B_WIDTH
+
+    def official_packs(self, kv) -> str:
+        """The repository of the packs Basalt's author publishes for this model."""
+        return "jesdga/Qwen4-35B-A3B-Basalt" if self.is_35b(kv) else "jesdga/Qwen3.8-Flash-Next-Basalt"
 
 
 register(Qwen4Exp())

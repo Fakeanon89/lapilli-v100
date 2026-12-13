@@ -547,6 +547,16 @@ class Mtp:
         self.dense_lines: list[str] = []
         self.dense_bytes = 0
 
+    def check_width(self, n_embd) -> None:
+        """(Lapilli) `mtp_fetch.py` reads Qwen3.8-Flash-Next's draft layer. A model of another width (Qwen4-35B-A3B) cannot run
+        it, and a pack that held it would only be refused, or draft nonsense, once loaded."""
+        width = int(self.manifest[MTP_EXPERTS[0]]["shape"][-1])
+        if n_embd and int(n_embd) != width:
+            raise ConvertError(f"--mtp-source {self.src}: this draft layer is {width} values wide and the model is {int(n_embd)}: it is "
+                               "another model's (mtp_fetch.py reads Qwen3.8-Flash-Next's). Take the drafter and the vision "
+                               "projector from a .basalt pack of this model with --sections-from, or leave --mtp-source out "
+                               "(a pack without a drafter)")
+
     def source_sha256(self) -> str:
         return hashlib.sha256(json.dumps({n: t["sha256"] for n, t in self.manifest.items()},
                                          sort_keys=True).encode()).hexdigest()
