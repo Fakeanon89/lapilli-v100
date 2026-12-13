@@ -4,6 +4,8 @@ The Lapilli page's **Images** tab draws a picture from a prompt, edits your own 
 seconds, with their sound for LTX-2.3. Behind it, the Lapilli server runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s
 `sd-server` (leejet, MIT), as it is published, as a second engine on the same cards.
 
+<p align="center"><img src="img/lapilli-images.png" alt="The Images tab: a picture made by Qwen Image 2.1 Turbo from a prompt" width="390">&nbsp;&nbsp;<img src="img/lapilli-video.png" alt="The Images tab with LTX-2.3 Video: a video with its sound, ready to play" width="462"></p>
+
 The cards hold one engine at a time. A picture or a video takes the chat model's turn, like a chat request: the server
 unloads the chat model and starts `sd-server` on one card. The next chat message waits for the job to end, then the server
 stops `sd-server` and loads the chat model again. `sd-server` listens on `127.0.0.1` only, behind the Lapilli server.

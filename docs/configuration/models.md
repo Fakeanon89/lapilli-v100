@@ -117,6 +117,8 @@ each at a fixed revision on Hugging Face, with its size and its SHA-256. About, 
 server does not have under **Available to download**, with what each was measured on (one or two 32 GB V100s, 96 GB of RAM), and
 a note when this server has less: the cards it sees are the engine's (`CUDA_VISIBLE_DEVICES` counts, as the engine reads it).
 
+<p align="center"><img src="../img/lapilli-downloads.png" alt="The Models card in About: the model this server has, and the ones it can download, each with its size and the V100s it was measured on" width="600"></p>
+
 - **The model folder is the list.** A pack of the catalog in the model folder (`models\` next to the server, or
   `--models-dir DIR`), at its exact name and size, is served with its measured settings, after the models of the command line
   or of the config file; nothing is written to your config file. A pack you already serve yourself (the same file name and

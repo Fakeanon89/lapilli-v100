@@ -23,6 +23,7 @@
   <a href="#the-models">Models</a> ·
   <a href="#images-and-video">Images and video</a> ·
   <a href="#the-voice">Voice</a> ·
+  <a href="docs/voice-tutorial.md">Voice guide</a> ·
   <a href="#recommended-models">Downloads</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#whats-new-in-v014">What's new</a> ·
@@ -45,12 +46,12 @@ the model and hear it answer ([The voice](#the-voice)).
 <p align="center"><img src="docs/img/lapilli-images.png" alt="The Images tab: a picture made by Qwen Image 2.1 Turbo from a prompt" width="390">&nbsp;&nbsp;<img src="docs/img/lapilli-video.png" alt="The Images tab with LTX-2.3 Video: a video with its sound, ready to play" width="462"></p>
 <p align="center"><img src="docs/img/lapilli-monitor.png" alt="The Monitor while the model writes: its status, the writing speed, both V100s and the CPU" width="600">&nbsp;&nbsp;<img src="docs/img/lapilli-phone.png" alt="The chat page on a phone" width="178"></p>
 <p align="center"><img src="docs/img/lapilli-about.png" alt="About: the page's settings with Keep conversations and images on the server turned on, and what the server keeps" width="600"></p>
-<p align="center"><img src="docs/img/lapilli-settings.png" alt="The Engine settings card: the context length and the image input, kept for each model" width="600"></p>
+<p align="center"><img src="docs/img/lapilli-settings.png" alt="The Engine settings card of the Flash-Next: the context length, the image input, the drafts and the same text every time, kept for each model" width="600"></p>
 <p align="center"><img src="docs/img/lapilli-experts.png" alt="The Experts tab: all 24,576 experts of the Flash-Next, by where they are kept and how much they are used" width="860"></p>
 <p align="center"><sub>The chat page and the same page on a phone, with Qwen3.8-Flash-Next on two V100s; a picture made by Qwen Image
 2.1 Turbo and a video with its sound made by LTX-2.3, in the Images tab; the Monitor and the Experts tab, all 24,576 experts of
-the Flash-Next, while it writes code; About, with the conversations and the images kept on the server; the Engine settings card.
-Screenshots of this build.</sub></p>
+the Flash-Next, while it writes code; About, with the conversations and the images kept on the server; the Flash-Next's Engine
+settings card. Screenshots of this build. The page is in English or in French (About, <b>Page settings</b>).</sub></p>
 
 > Based on Basalt 0.6.2 and the 663 upstream commits after it (`main` at `84cc024c`, December 5, 2026).
 > Provided as is, without support (see [Support](#support)).
@@ -59,16 +60,16 @@ Screenshots of this build.</sub></p>
 
 | | GPUs | Pack | Writing speed | Prompt reading | Quality against BF16 |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 45.4 GB, the official pack, or its GPTQ version (see below) | **142** tokens/s with its drafter on a conversation, 180 on structured output | 2,826 tokens/s at 4K, 3,201 at 16K, 3,179 at 32K | KLD 0.08935, same top-1 92.80% (its conversation suite); GPTQ: 0.07026, 93.70% |
-| **Qwen3.6-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 22.6 GB, the official pack | **279** tokens/s with its drafter on a conversation, 496 on structured output | 6,151 tokens/s at 4K, 5,362 at 16K, 4,522 at 32K | KLD 0.01220, same top-1 96.77% (its conversation suite) |
-| **Qwen3.8-27B**<br><sub>dense, NVFP4</sub> | **1 × V100** | 21 GB, the official pack | **86** tokens/s with its drafters on a conversation, 237 on structured output | 1,208 tokens/s at 16K, 1,086 at 32K | KLD 0.02280, same top-1 93.32% |
-| **Inkling 2 Mini**<br><sub>26B mixture of experts</sub> | **1 × V100** | 19.7 GB, the official `DQ8` pack | **137** tokens/s with its DSpark drafter on a conversation, 264 on structured output; **149** and 259 with DFlash 2 | 2,890 tokens/s at 16K, 2,570 at 32K | KLD 0.00290, same top-1 97.82% |
-| **DaisyRose-27B**<br><sub>a fine-tune of the 27B</sub> | **1 × V100** | 23.7 GB, converted (see below) | **89** tokens/s with its drafter on a conversation, 208 on structured output | 1,196 tokens/s at 16K, 1,085 at 32K | KLD 0.02475, same top-1 92.31% |
-| **Gemma 4 26B A4B**<br><sub>mixture of experts, image input</sub> | **1 × V100** | 18.4 GB, the official pack | **220** tokens/s with its drafter on a conversation, 352 on structured output | 3,918 tokens/s at 16K, 3,234 at 32K | KLD 0.03057, same top-1 96.17% (its conversation suite) |
-| **DeepSeek-V4.1-Flash Coder**<br><sub>192 experts, IQ2_XXS</sub> | 2 × V100 | 192 GB, converted (see below) | **96** tokens/s on code, 62 on prose, with its DSpark drafter | | no BF16 reference for this pack ([see below](#measured-details)) |
-| **Qwen3.8-Flash-Next**<br><sub>mixture of experts</sub> | 2 × V100 | 115 GB, `UD-Q4_K_XL` | **136** tokens/s on a long answer with reasoning, 101 on a short one | 1,201 tokens/s at 4K, 1,453 at 16K | KLD 0.04963, same top-1 92.68% |
-| **Tinfield-1**<br><sub>a fine-tune of the Flash-Next</sub> | 2 × V100 | 115 GB, converted (see below) | **138** tokens/s on a long answer with reasoning, 99 on a short one | 1,200 tokens/s at 4K, 1,452 at 16K | against the Flash-Next's BF16: KLD 0.04923, same top-1 92.68% |
-| **Hy4-flash**<br><sub>220B, 12B active</sub> | 2 × V100 | 159 GB, the official pack | **83** tokens/s on a long answer with reasoning, 92 on code | 826 tokens/s at 16K | KLD 0.20857, same top-1 86.36% |
+| **Qwen4-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 45.4 GB, the official pack, or its GPTQ version (see below) | **142** tokens/s with its drafter on a conversation, 180 on structured output | 2,826 tokens/s at 4K, 3,201 at 16K, 3,179 at 32K | KLD 0.08935, same top-1 92.80% (its conversation suite); GPTQ: 0.07026, 93.70% |
+| **Qwen3.6-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 22.6 GB, the official pack | **279** tokens/s with its drafter on a conversation, 496 on structured output | 6,151 tokens/s at 4K, 5,362 at 16K, 4,522 at 32K | KLD 0.01220, same top-1 96.77% (its conversation suite) |
+| **Qwen3.8-27B**<br><sub>dense, NVFP4</sub> | **1 × V100** | 21 GB, the official pack | **86** tokens/s with its drafters on a conversation, 237 on structured output | 1,208 tokens/s at 16K, 1,086 at 32K | KLD 0.02280, same top-1 93.32% |
+| **Inkling 2 Mini**<br><sub>26B mixture of experts</sub> | **1 × V100** | 19.7 GB, the official `DQ8` pack | **137** tokens/s with its DSpark drafter on a conversation, 264 on structured output; **149** and 259 with DFlash 2 | 2,890 tokens/s at 16K, 2,570 at 32K | KLD 0.00290, same top-1 97.82% |
+| **DaisyRose-27B**<br><sub>a fine-tune of the 27B</sub> | **1 × V100** | 23.7 GB, converted (see below) | **89** tokens/s with its drafter on a conversation, 208 on structured output | 1,196 tokens/s at 16K, 1,085 at 32K | KLD 0.02475, same top-1 92.31% |
+| **Gemma 4 26B A4B**<br><sub>mixture of experts, image input</sub> | **1 × V100** | 18.4 GB, the official pack | **220** tokens/s with its drafter on a conversation, 352 on structured output | 3,918 tokens/s at 16K, 3,234 at 32K | KLD 0.03057, same top-1 96.17% (its conversation suite) |
+| **DeepSeek-V4.1-Flash Coder**<br><sub>192 experts, IQ2_XXS</sub> | 2 × V100 | 192 GB, converted (see below) | **96** tokens/s on code, 62 on prose, with its DSpark drafter | | no BF16 reference for this pack ([see below](#measured-details)) |
+| **Qwen3.8-Flash-Next**<br><sub>mixture of experts</sub> | 2 × V100 | 115 GB, `UD-Q4_K_XL` | **136** tokens/s on a long answer with reasoning, 101 on a short one | 1,201 tokens/s at 4K, 1,453 at 16K | KLD 0.04963, same top-1 92.68% |
+| **Tinfield-1**<br><sub>a fine-tune of the Flash-Next</sub> | 2 × V100 | 115 GB, converted (see below) | **138** tokens/s on a long answer with reasoning, 99 on a short one | 1,200 tokens/s at 4K, 1,452 at 16K | against the Flash-Next's BF16: KLD 0.04923, same top-1 92.68% |
+| **Hy4-flash**<br><sub>220B, 12B active</sub> | 2 × V100 | 159 GB, the official pack | **83** tokens/s on a long answer with reasoning, 92 on code | 826 tokens/s at 16K | KLD 0.20857, same top-1 86.36% |
 
 Measured on one machine: 2 × V100-SXM2 32 GB at their default 300 W power limit (on PCIe 3.0 x16 and x4 links, peer-to-peer
 off: see below), Intel Core i9-14900K, 96 GB of RAM, Windows 10, CUDA 12.6, NVIDIA driver 561.17, the packs on an NVMe SSD.
@@ -123,18 +124,22 @@ licenses, the setup by hand (Linux, your own files) and the server's options: [d
 Click the microphone in the chat, and talk. It hears when you have finished, answers aloud, and stops when you interrupt it.
 What is said is written in the chat as a typed conversation is, and you can go on typing in it.
 
+**[The voice, step by step](docs/voice-tutorial.md)**: from nothing to a conversation, then to your phone, in ten minutes.
+
 <p align="center"><img src="docs/img/lapilli-voice.png" alt="A spoken conversation in the chat: three questions heard and answered, and the orb of the voice while it speaks" width="860"></p>
 
 Everything runs on your machine, beside the chat model, which does not change: what you said reaches it as a typed message
 does. Off, the default, the voice runs nothing.
 
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/voice/how-dark.png"><img src="docs/img/voice/how-light.png" alt="How the voice works: in the browser, the microphone and the loudspeaker; on the machine that runs Lapilli, whose voice it is, whether you have finished, the ear, your model, the voice; 0.7 s from your last word to its first sound" width="860"></picture></p>
+
 | Part | What it is | Where it runs |
 |---|---|---|
-| The ear | Cohere Transcribe 2.0 (Apache 2.0), 14 languages | the large one on a V100 the chat model does not use, else the small one on the processor |
+| The ear | Cohere Transcribe 2.0 (Apache 2.0) | the large one on a V100 the chat model does not use, else the small one on the processor |
 | The voice | 27 voices of Pocket TTS (MIT; each voice has its license) | the processor |
 | | or 9 voices of Qwen3-TTS (Apache 2.0) | a V100 the chat model does not use |
 | The end of a sentence | Silero VAD and Smart Turn for how the voice sounds, the words themselves for the rest | the processor |
-| Who it listens to | VoxLock and CAM++ (Apache 2.0): one voice, taken out of the others | the processor |
+| Who it listens to | VoxLock and CAM++ (Apache 2.0): one voice, picked out of the others | the processor |
 
 - **It starts to answer 0.7 s after your last word**, with Qwen3.6-35B-A3B on one V100, the ear on the other and the voice on
   the processor: six questions, from the end of the sentence to the first sound of the answer, 0.70 to 0.78 s, and 1.4 s for
@@ -162,8 +167,10 @@ does. Off, the default, the voice runs nothing.
   then goes over plain requests, by itself.
 - **For your own programs**: OpenAI's `/v1/audio/transcriptions` and `/v1/audio/speech`.
 
-About, **Voice**, turns it on and downloads what it needs: 1.1 GB for one language, 2.9 GB with the large ear. Everything else,
-and what each part was measured at: [docs/voice.md](docs/voice.md).
+<p align="center"><img src="docs/img/voice/install.png" alt="The Voice card in About: 1, its switch; 2, the licenses to accept; 3, the download; below, the language you speak" width="600">&nbsp;&nbsp;<img src="docs/img/voice/phone.png" alt="A spoken conversation on a phone" width="167"></p>
+
+About, **Voice**, turns it on and downloads what it needs: 1.0 GB for one language, and 2.1 GB more for the large ear. Everything
+else, and what each part was measured at: [docs/voice.md](docs/voice.md).
 
 ## Recommended models
 
@@ -177,6 +184,8 @@ packs can share one server: list them in a config file and switch between them i
 [docs/configuration/models.md](docs/configuration/models.md#on-two-v100s). About, **Models**, also downloads the packs below
 that the server does not have, builds those that have no ready pack, and adds them to its list without a restart: see
 [Downloading models from the page](docs/configuration/models.md#downloading-models-from-the-page).
+
+<p align="center"><img src="docs/img/lapilli-downloads.png" alt="The Models card in About: the model this server has, and the ones it can download, each with its size and the V100s it was measured on" width="600"></p>
 
 ### Qwen4-35B-A3B, on one V100
 
@@ -697,6 +706,7 @@ the checkpoint of the user's own turn.
 - **You can talk to the model and hear it answer**, in French and in English, all on your machine: [The voice](#the-voice). It
   is off until you turn it on, in About. What listens and what speaks are programs beside the engine, never on the chat
   model's card by themselves. A television in the room is left out: it listens to one voice, yours once you have recorded it.
+  [The voice, step by step](docs/voice-tutorial.md), in English and [in French](docs/voice-tutorial.fr.md).
 - **https at the same address and port** (`--https`, or the switch in About, **Voice**). Browsers give a page the microphone
   over https only, so a phone needs it. The server makes its own certificate, or takes yours (`--https-cert`, `--https-key`);
   `http://` goes on answering as before. See [docs/running.md](docs/running.md#https-on-the-same-address---https).
@@ -725,6 +735,8 @@ the checkpoint of the user's own turn.
   when it starts it, and the second is an option of the build, in [docs/voice.md](docs/voice.md#speechcpp-on-a-v100).
 - **The engine's own code is v0.13's, line for line**: the changes are in the server and its page.
 - **Lapilli 0.14.0** in About and `/metrics`.
+
+<p align="center"><img src="docs/img/lapilli-settings-inkling.png" alt="The Engine settings card of Inkling 2 Mini, with its context memory in 16 or 8 bits" width="600"></p>
 
 ## What's new in v0.13
 
@@ -1057,7 +1069,7 @@ the `PATH` (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`: the CUDA 
 Microsoft Visual C++ 2015-2022 Redistributable (x64). 3. Create the Python environment at the archive's top directory: `py
 -3 -m venv .venv` then `.venv\Scripts\pip install -r requirements.txt`. 4. Download a pack and start the server with its
 command (see [Recommended models](#recommended-models)), then open `http://127.0.0.1:8080/`. The Images tab is there from
-the start: install a model from it. The voice is in About: turn it on there.
+the start: install a model from it. The voice is in About: turn it on there ([step by step](docs/voice-tutorial.md)).
 
 ## Requirements
 
@@ -1076,6 +1088,8 @@ the start: install a model from it. The voice is in About: turn it on there.
   through the file cache ([docs/platforms.md](docs/platforms.md#windows-limitations)).
 - For the Images tab: room on the disk for its models (13 to 40 GB each); the Windows archive includes `sd-server`, and the tab
   installs `ffmpeg` for the videos (on Linux: build `sd-server` and install `ffmpeg`, see [docs/images.md](docs/images.md)).
+- For the voice: 1 GB on the disk for one language and 4 GB of free RAM, and a microphone on the device whose browser shows the
+  page. No second card is needed ([before you start](docs/voice-tutorial.md#before-you-start)).
 
 ## Build
 
