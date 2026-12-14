@@ -1436,6 +1436,11 @@ add_executable(gdn_serial_parity tests/kernels/gdn_serial_parity.cpp)
 target_link_libraries(gdn_serial_parity PRIVATE kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME gdn_serial_parity COMMAND gdn_serial_parity)
 set_tests_properties(gdn_serial_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+# (Lapilli, V100) the prompt's convolution computed by the recurrence's kernels, against the two calls, bit for bit
+add_executable(gdn_conv_recurrence_parity tests/kernels/gdn_conv_recurrence_parity.cpp)
+target_link_libraries(gdn_conv_recurrence_parity PRIVATE kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME gdn_conv_recurrence_parity COMMAND gdn_conv_recurrence_parity)
+set_tests_properties(gdn_conv_recurrence_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # (Lapilli, V100) a decode window's products of Q8 planes: the V100 kernel against the one it replaces, bit for bit
 add_executable(q8_planes_v70_parity tests/kernels/q8_planes_v70_parity.cpp)
 target_link_libraries(q8_planes_v70_parity PRIVATE kernels ${_gpu_runtime_target})

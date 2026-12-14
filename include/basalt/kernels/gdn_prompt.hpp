@@ -29,6 +29,12 @@ uint64_t gdn_work_bytes(int64_t T, int v_heads = 48);
 void gdn_recurrence(float* state, const float* h, const float* gate, const float* beta, const float* z,
                     const float* gamma, float eps, void* work, float* y, uint16_t* y16, int64_t T, void* stream,
                     GdnGate act = GdnGate::Sigmoid, float* yn = nullptr, uint8_t* y8 = nullptr, float* y8_scale = nullptr, int v_heads = 48);
+/// gdn_conv of qkv into h, then gdn_recurrence over h: the same bits as the two calls.  (Lapilli) Where a V100 runs the recurrence in
+/// blocks of sixteen tokens, its kernels compute the convolution on the qkv rows as they read them (gdn_prompt_v70.cu): h is then their
+/// scratch, so it is never less than gdn_work_bytes(T), and `work` is left alone.  Elsewhere `work` may be qkv: its rows are dead by then.
+void gdn_conv_recurrence(float* history, float* state, float* qkv, const float* conv_w, float* h, const float* gate, const float* beta,
+                         const float* z, const float* gamma, float eps, void* work, float* y, uint16_t* y16, int64_t T, void* stream,
+                         GdnGate act = GdnGate::Sigmoid, float* yn = nullptr, int v_heads = 48);
 /// (Lapilli, for the parity tests) a V100's recurrence: -1 = blocks of sixteen tokens on its tensor cores (gdn_prompt_v70.cu, the
 /// default, of FP32 rows), else token by token: 1 = a batch's loads before its tokens, 0 = while the batch before runs (the same bits).
 void gdn_serial_mode(int mode);

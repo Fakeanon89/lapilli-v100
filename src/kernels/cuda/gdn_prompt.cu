@@ -880,6 +880,8 @@ bool gdn_serial_on() {
     }
     return major < 8;
 }
+// (Lapilli) on V100, of FP32 rows: the blocks of sixteen tokens on its own tensor cores (gdn_prompt_v70.cu), else token by token
+bool gdn_blocks_v70() { return gdn_serial_on() && !gdn_serial_forced() && g_gdn_serial_mode.load(std::memory_order_relaxed) < 0; }
 template <class In, int HV>
 void recurrence_impl(float* state, const In* h, const float* gate, const float* beta, const In* z,
                     const float* gamma, float eps, void* work, float* y, uint16_t* y16, int64_t T, void* stream,
@@ -887,12 +889,10 @@ void recurrence_impl(float* state, const In* h, const float* gate, const float* 
                     float* rowmax = nullptr) {
     if (T > 0) {
         const cudaStream_t s = (cudaStream_t) stream;
-        // (Lapilli) on V100, of FP32 rows: the blocks of sixteen tokens on its own tensor cores, else token by token
-        const int serial = g_gdn_serial_mode.load(std::memory_order_relaxed);
-        if (gdn_serial_on() && std::is_same_v<In, float> && serial < 0 && !gdn_serial_forced()) {
+        if (std::is_same_v<In, float> && gdn_blocks_v70()) {
             if constexpr (std::is_same_v<In, float>) gdn_recurrence_v70(state, h, gate, beta, eps, work, y, T, stream, HV);
         } else if (gdn_serial_on()) {
-            if (serial == 1)
+            if (g_gdn_serial_mode.load(std::memory_order_relaxed) == 1)
                 gdn_serial_kernel<In, HV><<<HK * SR_NCB, SR_WC * 8, 0, s>>>(state, h, gate, beta, eps, y, T);
             else
                 gdn_serial_ahead_kernel<In, HV><<<HK * SR_NCB, SR_WC * 8, 0, s>>>(state, h, gate, beta, eps, y, T);
@@ -927,6 +927,16 @@ void recurrence_impl(float* state, const In* h, const float* gate, const float* 
     }
     check("gdn_recurrence");
 }
+// gdn_conv_recurrence on those blocks: what they prepare goes where the convolution's rows would have, and the history moves on last
+template <int HV>
+void conv_recurrence_v70(float* history, float* state, const float* qkv, const float* conv_w, float* h, const float* gate, const float* beta,
+                         const float* z, const float* gamma, float eps, float* y, uint16_t* y16, int64_t T, cudaStream_t s, GdnGate act,
+                         float* yn) {
+    gdn_recurrence_v70(state, qkv, gate, beta, eps, h, y, T, s, HV, history, conv_w);
+    gdn_conv_hist_kernel<float, HV><<<conv_channels<HV>() / 128, 128, 0, s>>>(history, qkv, T);
+    if (y16 || yn) gdn_out_norm_kernel<HV><<<dim3((unsigned) T, HV), S, 0, s>>>(z, gamma, eps, y, y16, yn, act);
+    check("gdn_conv_recurrence");
+}
 
 }  // namespace
 
@@ -948,6 +958,19 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
                     GdnGate act, float* yn, uint8_t* y8, float* y8_scale, int v_heads) {
     if (v_heads == 32) recurrence_impl<float, 32>(state, h, gate, beta, z, gamma, eps, work, y, y16, T, stream, act, yn, y8, y8_scale);
     else recurrence_impl<float, 48>(state, h, gate, beta, z, gamma, eps, work, y, y16, T, stream, act, yn, y8, y8_scale);
+}
+void gdn_conv_recurrence(float* history, float* state, float* qkv, const float* conv_w, float* h, const float* gate, const float* beta,
+                         const float* z, const float* gamma, float eps, void* work, float* y, uint16_t* y16, int64_t T, void* stream,
+                         GdnGate act, float* yn, int v_heads) {
+    const bool fold = T > 0 && gdn_blocks_v70() && (uintptr_t) conv_w % 16 == 0;
+    if (fold && v_heads == 32) {
+        conv_recurrence_v70<32>(history, state, qkv, conv_w, h, gate, beta, z, gamma, eps, y, y16, T, (cudaStream_t) stream, act, yn);
+    } else if (fold) {
+        conv_recurrence_v70<48>(history, state, qkv, conv_w, h, gate, beta, z, gamma, eps, y, y16, T, (cudaStream_t) stream, act, yn);
+    } else {
+        gdn_conv(history, qkv, conv_w, h, T, stream, v_heads);
+        gdn_recurrence(state, h, gate, beta, z, gamma, eps, work, y, y16, T, stream, act, yn, nullptr, nullptr, v_heads);
+    }
 }
 void gdn_recurrence_bf16(float* state, const uint16_t* h, const float* gate, const float* beta, const uint16_t* z,
                          const float* gamma, float eps, void* work, float* y, int64_t T, void* stream, GdnGate act,

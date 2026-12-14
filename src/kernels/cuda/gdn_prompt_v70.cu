@@ -8,9 +8,12 @@
 // Volta's tensor cores take FP16 and add in FP32: K, Q, the solve and M are FP16; S stays in FP32 in registers and enters its two
 // products as FP16 rows under a power of two of its own, as Delta does (eleven bits, where the newer cards' kernels give BF16
 // its eight).  The token-by-token kernel waits for two sums over the keys at each token; this one for the products of sixteen.
+// Given the convolution's taps, both kernels compute it on the rows they read (gdn_conv_recurrence): a pass of its own reads and
+// writes every row once more, and a short chunk pays its launch and its code.
 #include "gdn_prompt_v70.hpp"
 
 #include "basalt/kernels/mma884.cuh"
+#include "basalt/kernels/silu.cuh"
 #include "basalt/log.hpp"
 
 #include <cuda_fp16.h>
@@ -25,6 +28,8 @@ namespace {
 constexpr int S = 128, HK = 16, CK = 16;   // keys and values of a head, key heads, tokens of a block
 constexpr int DV = 16;                     // value columns of a launch block: a warp's products take eight columns each, two pairs of them
 constexpr int QS = S + 8;                  // a row of q or k in shared memory: rows 16 bytes apart in the banks
+constexpr int LEAD = 3;                    // the tokens before its own that the convolution reads
+static_assert(LEAD * DV == 48, "a head's history: one or two values a lane");
 constexpr int NT = 128;
 
 // what a (key head, block of tokens) needs, made once for the four column blocks: q and k, then each value head's matrices
@@ -53,6 +58,12 @@ __device__ __forceinline__ float warp_max(float m) {
     for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
     return m;
 }
+// the convolution and its SiLU at a token, four channels: their inputs from three tokens before to this one, and each one's taps.
+// gdn_conv's expression (gdn_prompt.cu), so its bits; its quotient without the branch (silu.cuh)
+__device__ __forceinline__ float4 convolved(float4 a, float4 b, float4 c, float4 d, const float4 (&w)[4]) {
+    const auto one = [](float v0, float v1, float v2, float x, const float4& t) { return silu_quotient(v0 * t.x + v1 * t.y + v2 * t.z + x * t.w); };
+    return make_float4(one(a.x, b.x, c.x, d.x, w[0]), one(a.y, b.y, c.y, d.y, w[1]), one(a.z, b.z, c.z, d.z, w[2]), one(a.w, b.w, c.w, d.w, w[3]));
+}
 // d += A B with A column-major (.col.row): a_i = A[i + 4 (lane >= 16)][lane % 4], b_i = B[lane % 4][i + 4 (lane >= 16)]
 __device__ __forceinline__ void mma884_cr(float (&d)[8], unsigned a0, unsigned a1, unsigned b0, unsigned b1) {
     asm volatile(
@@ -62,10 +73,12 @@ __device__ __forceinline__ void mma884_cr(float (&d)[8], unsigned a0, unsigned a
         : "r"(a0), "r"(a1), "r"(b0), "r"(b1));
 }
 
-// ---- a (key head, block)'s packet
+// ---- a (key head, block)'s packet.  x: the recurrence's rows, or, given the taps w [channel][4], the convolution's: hist [channel][3]
+// holds the three before the chunk.
 template <int VPK>
-__global__ void __launch_bounds__(NT) gdn_v70_prepare_kernel(const float* __restrict__ h, const float* __restrict__ gate,
-                                                             const float* __restrict__ beta, float eps, int T, Packet<VPK>* __restrict__ out) {
+__global__ void __launch_bounds__(NT) gdn_v70_prepare_kernel(const float* __restrict__ x, const float* __restrict__ hist, const float* __restrict__ w,
+                                                             const float* __restrict__ gate, const float* __restrict__ beta, float eps, int T,
+                                                             Packet<VPK>* __restrict__ out) {
     constexpr int HV = VPK * HK, C = 2 * HK * S + HV * S;
     __shared__ __align__(16) __half sq[CK][QS];
     __shared__ __align__(16) __half sk[CK][QS];
@@ -73,12 +86,38 @@ __global__ void __launch_bounds__(NT) gdn_v70_prepare_kernel(const float* __rest
     const int qh = blockIdx.y, t0 = blockIdx.x * CK, n = min(CK, T - t0);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     Packet<VPK>& p = out[(size_t) qh * gridDim.x + blockIdx.x];
-    // rows 8 warp + u of the block's 32: token r / 2, its q if r is even, else its k; four values a lane
+    // A warp's four tokens of q, then of k, four values a lane; for the convolution its taps and the three tokens before them.  The reads
+    // of the chunk's history come last: ahead of the others, they would have every warp wait for its first reads before the next ones.
+    const int ch[2] = {qh * S + 4 * lane, (HK + qh) * S + 4 * lane};
+    float4 in[2][LEAD + 4] = {}, tap[2][4];
+    const auto read = [&](int i) {
+        const int t = t0 + 4 * warp + i - LEAD;
+        if (t < 0 || t >= T) return;
 #pragma unroll
-    for (int u = 0; u < 8; ++u) {
-        const int r = 8 * warp + u, i = r >> 1, isk = r & 1;
-        float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
-        if (i < n) v = *reinterpret_cast<const float4*>(h + (size_t) (t0 + i) * C + (isk ? HK * S : 0) + qh * S + 4 * lane);
+        for (int j = 0; j < 2; ++j) in[j][i] = *reinterpret_cast<const float4*>(x + (size_t) t * C + ch[j]);
+    };
+#pragma unroll
+    for (int i = LEAD; i < LEAD + 4; ++i) read(i);
+    if (w) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) tap[i >> 2][i & 3] = reinterpret_cast<const float4*>(w)[ch[i >> 2] + (i & 3)];
+#pragma unroll
+        for (int i = 0; i < LEAD; ++i) read(i);
+        if (t0 + warp == 0)
+#pragma unroll
+            for (int j = 0; j < 2; ++j)
+#pragma unroll
+                for (int i = 0; i < LEAD; ++i) {
+                    const float* const s = hist + (size_t) ch[j] * LEAD + i;
+                    in[j][i] = make_float4(s[0], s[LEAD], s[2 * LEAD], s[3 * LEAD]);
+                }
+    }
+    // one copy of the code for the eight rows, the inputs moving down by a token (a short chunk pays for the code it fetches)
+#pragma unroll 1
+    for (int r = 0; r < 8; ++r) {
+        const int i = 4 * warp + (r & 3), isk = r >> 2;
+        float4 v = in[0][LEAD];
+        if (w) v = i < n ? convolved(in[0][0], in[0][1], in[0][2], in[0][3], tap[0]) : make_float4(0.f, 0.f, 0.f, 0.f);
         float ss = v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
@@ -86,6 +125,11 @@ __global__ void __launch_bounds__(NT) gdn_v70_prepare_kernel(const float* __rest
         const uint2 b = make_uint2(half2_of(v.x * inverse, v.y * inverse), half2_of(v.z * inverse, v.w * inverse));
         *reinterpret_cast<uint2*>(isk ? &sk[i][4 * lane] : &sq[i][4 * lane]) = b;
         *reinterpret_cast<uint2*>(isk ? &p.k[i][4 * lane] : &p.q[i][4 * lane]) = b;
+#pragma unroll
+        for (int m = 0; m < LEAD + 4; ++m) in[0][m] = r == 3 ? in[1][m] : in[0][min(m + 1, LEAD + 3)];
+        if (r == 3)
+#pragma unroll
+            for (int m = 0; m < 4; ++m) tap[0][m] = tap[1][m];
     }
     // the running sums of the gates
     if (warp < VPK && lane < CK) {
@@ -146,12 +190,13 @@ __global__ void __launch_bounds__(NT) gdn_v70_prepare_kernel(const float* __rest
 template <int VPK> struct Stage {
     __half q[CK][QS], k[CK][QS];
     Head head[VPK];
-    float v[VPK][CK][DV];
+    float v[VPK][LEAD + CK][DV];              // after the inputs of the three tokens before (the loading warp's alone)
 };
 template <int VPK> struct Shared {
     Stage<VPK> stage[2];
     __half s[VPK][S][DV];                     // the state before the block's tokens
     __half r[VPK][CK][DV], d[VPK][CK][DV];    // the residual, then Delta; Delta as the state's update takes it
+    float4 tap[VPK][DV];                      // the convolution's
 };
 static_assert(2 * sizeof(Shared<3>) <= 96 * 1024, "two launch blocks an SM: each waits for its own chains of products");
 
@@ -159,8 +204,9 @@ static_assert(2 * sizeof(Shared<3>) <= 96 * 1024, "two launch blocks an SM: each
 // owns eight columns (q / 2), of them the tokens' tile of eight rows q % 2 and the same half of S's tiles of eight keys, in
 // registers as the accumulators of its update.
 template <int VPK>
-__global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict__ state, const float* __restrict__ h,
-                                                              const Packet<VPK>* __restrict__ packets, float* __restrict__ y, int T) {
+__global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict__ state, const float* __restrict__ x, const float* __restrict__ hist,
+                                                              const float* __restrict__ w, const Packet<VPK>* __restrict__ packets,
+                                                              float* __restrict__ y, int T) {
     constexpr int HV = VPK * HK, C = 2 * HK * S + HV * S, KT = S / 16;
     extern __shared__ __align__(16) unsigned char raw[];
     Shared<VPK>& sm = *reinterpret_cast<Shared<VPK>*>(raw);
@@ -172,6 +218,8 @@ __global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict_
         constexpr int HB = (int) sizeof(Head) / 16, HL = (VPK * HB + 31) / 32;   // pieces of 16 bytes a head, loads
         uint4 q[8], k[8], m[HL];
         float4 v[VPK][2];
+        const int vr = lane >> 2, vc = 4 * (lane & 3);   // of the values: 16 rows of 16, eight rows a load
+        const int ch = (2 * HK + qh) * S + col0;         // their first channel; a value head's are HK S further than the last one's
         const auto fetch = [&](int c) {
             const Packet<VPK>& p = packets[(size_t) qh * blocks + c];
 #pragma unroll
@@ -182,12 +230,11 @@ __global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict_
             for (int i = 0; i < HL; ++i)
                 if (32 * i + lane < VPK * HB) m[i] = reinterpret_cast<const uint4*>(p.head)[32 * i + lane];
 #pragma unroll
-            for (int j = 0; j < VPK; ++j)   // 16 rows of 16 values, eight rows a load
+            for (int j = 0; j < VPK; ++j)
 #pragma unroll
                 for (int i = 0; i < 2; ++i) {
-                    const int at = c * CK + 8 * i + (lane >> 2);
-                    v[j][i] = at < T ? *reinterpret_cast<const float4*>(h + (size_t) at * C + 2 * HK * S + (qh + j * HK) * S + col0 + 4 * (lane & 3))
-                                     : make_float4(0.f, 0.f, 0.f, 0.f);
+                    const int at = c * CK + 8 * i + vr;
+                    v[j][i] = at < T ? *reinterpret_cast<const float4*>(x + (size_t) at * C + ch + j * HK * S + vc) : make_float4(0.f, 0.f, 0.f, 0.f);
                 }
         };
         const auto put = [&](int c) {
@@ -200,17 +247,53 @@ __global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict_
             for (int i = 0; i < HL; ++i)
                 if (32 * i + lane < VPK * HB) reinterpret_cast<uint4*>(st.head)[32 * i + lane] = m[i];
 #pragma unroll
-            for (int j = 0; j < VPK; ++j)
+            for (int j = 0; j < VPK; ++j) {
 #pragma unroll
-                for (int i = 0; i < 2; ++i) *reinterpret_cast<float4*>(&st.v[j][8 * i + (lane >> 2)][4 * (lane & 3)]) = v[j][i];
+                for (int i = 0; i < 2; ++i) *reinterpret_cast<float4*>(&st.v[j][LEAD + 8 * i + vr][vc]) = v[j][i];
+                // (the last three, for the next block: the other stage's rows that only this warp reads)
+                if (vr >= 8 - LEAD) *reinterpret_cast<float4*>(&sm.stage[~c & 1].v[j][vr - (8 - LEAD)][vc]) = v[j][1];
+            }
+        };
+        // The convolution of the values' rows, in place: eight rows of a head at a time, the later ones first.
+        const auto convolve = [&](int c) {
+            Stage<VPK>& st = sm.stage[c & 1];
+#pragma unroll 1
+            for (int g = 2 * VPK - 1; g >= 0; --g) {
+                const int j = g >> 1, row = 8 * (g & 1) + vr;
+                __syncwarp();
+                const float4* const a = reinterpret_cast<const float4*>(&st.v[j][row][vc]);   // three tokens before
+                const float4* const t = &sm.tap[j][vc];
+                const float4 taps[4] = {t[0], t[1], t[2], t[3]};
+                const float4 r = convolved(a[0], a[DV / 4], a[2 * (DV / 4)], a[3 * (DV / 4)], taps);
+                __syncwarp();
+                if (c * CK + row < T) *reinterpret_cast<float4*>(&st.v[j][LEAD + row][vc]) = r;
+            }
         };
         fetch(0);
-        put(0);
-        if (blocks > 1) fetch(1);
+        if (w) {   // the taps and the chunk's history [channel][3]: read together, then stored
+            const bool two = lane < DV;   // a head's 48 values of history are a lane's one or two
+            float4 taps[VPK];
+            float before[VPK][2];
+#pragma unroll
+            for (int j = 0; j < VPK; ++j) {
+                const int at = ch + j * HK * S;
+                if (two) taps[j] = reinterpret_cast<const float4*>(w)[at + lane];
+                before[j][0] = hist[(size_t) at * LEAD + lane];
+                if (two) before[j][1] = hist[(size_t) at * LEAD + 32 + lane];
+            }
+#pragma unroll
+            for (int j = 0; j < VPK; ++j) {
+                auto& lead = sm.stage[0].v[j];
+                if (two) sm.tap[j][lane] = taps[j];
+                lead[lane % LEAD][lane / LEAD] = before[j][0];
+                if (two) lead[(32 + lane) % LEAD][(32 + lane) / LEAD] = before[j][1];
+            }
+        }
         for (int c = 0; c < blocks; ++c) {
-            __syncthreads();   // the stage of block c - 1 is free
-            if (c + 1 < blocks) put(c + 1);
-            if (c + 2 < blocks) fetch(c + 2);
+            put(c);   // its stage is free: the others are past block c - 2
+            if (c + 1 < blocks) fetch(c + 1);
+            if (w) convolve(c);
+            __syncthreads();
         }
         return;
     }
@@ -268,7 +351,7 @@ __global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict_
 #pragma unroll
         for (int i = 0; i < 8; i += 2) {
             const int row = r0 + (i & 2);
-            const float2 v = *reinterpret_cast<const float2*>(&sg.v[warp][row][c0 + (i & 4)]);
+            const float2 v = *reinterpret_cast<const float2*>(&sg.v[warp][LEAD + row][c0 + (i & 4)]);
             const float e = hd.prefix[row] * down;
             ks[i] = fmaf(-e, ks[i], v.x);
             ks[i + 1] = fmaf(-e, ks[i + 1], v.y);
@@ -346,7 +429,8 @@ __global__ void __launch_bounds__(NT, 2) gdn_v70_chunk_kernel(float* __restrict_
 }
 
 template <int VPK>
-void launch(float* state, const float* h, const float* gate, const float* beta, float eps, void* work, float* y, int64_t T, cudaStream_t s) {
+void launch(float* state, const float* x, const float* gate, const float* beta, float eps, void* work, float* y, int64_t T, cudaStream_t s,
+            const float* hist, const float* w) {
     auto* const packets = static_cast<Packet<VPK>*>(work);
     const unsigned blocks = (unsigned) ((T + CK - 1) / CK);
     // the shared-memory opt-in is per device
@@ -354,8 +438,8 @@ void launch(float* state, const float* h, const float* gate, const float* beta, 
         basalt::log::error("basalt", "gdn recurrence (V100): shared-memory opt-in failed");
         std::abort();
     }
-    gdn_v70_prepare_kernel<VPK><<<dim3(blocks, HK), NT, 0, s>>>(h, gate, beta, eps, (int) T, packets);
-    gdn_v70_chunk_kernel<VPK><<<dim3(S / DV, HK), NT, sizeof(Shared<VPK>), s>>>(state, h, packets, y, (int) T);
+    gdn_v70_prepare_kernel<VPK><<<dim3(blocks, HK), NT, 0, s>>>(x, hist, w, gate, beta, eps, (int) T, packets);
+    gdn_v70_chunk_kernel<VPK><<<dim3(S / DV, HK), NT, sizeof(Shared<VPK>), s>>>(state, x, hist, w, packets, y, (int) T);
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) {
         basalt::log::error("basalt", "gdn recurrence (V100): %s", cudaGetErrorString(e));
         std::abort();
@@ -364,11 +448,11 @@ void launch(float* state, const float* h, const float* gate, const float* beta, 
 
 }  // namespace
 
-void gdn_recurrence_v70(float* state, const float* h, const float* gate, const float* beta, float eps, void* work, float* y, int64_t T,
-                        void* stream, int v_heads) {
+void gdn_recurrence_v70(float* state, const float* x, const float* gate, const float* beta, float eps, void* work, float* y, int64_t T,
+                        void* stream, int v_heads, const float* history, const float* conv_w) {
     if (T <= 0) return;
-    if (v_heads == 32) launch<2>(state, h, gate, beta, eps, work, y, T, (cudaStream_t) stream);
-    else launch<3>(state, h, gate, beta, eps, work, y, T, (cudaStream_t) stream);
+    if (v_heads == 32) launch<2>(state, x, gate, beta, eps, work, y, T, (cudaStream_t) stream, history, conv_w);
+    else launch<3>(state, x, gate, beta, eps, work, y, T, (cudaStream_t) stream, history, conv_w);
 }
 
 }  // namespace basalt::kernels

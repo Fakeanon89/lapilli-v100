@@ -1106,8 +1106,8 @@ void chunk_gdn(Model& m, SessionState& st, const Layer& L, int gi, int T, cudaSt
     if (!readied) kernels::rms_norm_rows(residual(b), L.attn_norm, b.xn, T, H, g.eps, s);
     products(m, b.xn, {{&L.qkv, b.qkv}, {&L.z, b.z}}, T, s, true, readied);
     gating(m, b.xn, L, T, s);
-    kernels::gdn_conv(hist, b.qkv, L.conv, b.hc, T, s, HV);
-    kernels::gdn_recurrence(state, b.hc, b.gate, b.beta, b.z, L.gamma, g.eps, b.work, b.y, nullptr, T, s, g.gdn_gate, b.yn, nullptr, nullptr, HV);
+    kernels::gdn_conv_recurrence(hist, state, b.qkv, L.conv, b.hc, b.gate, b.beta, b.z, L.gamma, g.eps, b.work, b.y, nullptr, T, s, g.gdn_gate,
+                                 b.yn, HV);
     chunk_residual(m, L.out, b.yn, VD, T, s);
 }
 
