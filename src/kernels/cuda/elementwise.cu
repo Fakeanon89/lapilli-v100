@@ -258,6 +258,12 @@ __global__ void copy_from_mapped_kernel(float4* __restrict__ dst, const volatile
     }
 }
 
+// (Lapilli) see elementwise.hpp
+__global__ void rows_to_mapped_kernel(float4* dst, const float4* __restrict__ x, const volatile int32_t* list, int64_t row4) {
+    const int64_t i = blockIdx.x, r = list[i];
+    for (int64_t c = threadIdx.x; c < row4; c += blockDim.x) dst[i * row4 + c] = x[r * row4 + c];
+}
+
 // the CPU rows of a verify window, skipping the rows the GPU plan computes itself (the
 // pool writes +0.0 into those, so this writes +0.0 too): block = row, the plan's hit rows `dst[0, *count)`.
 __global__ void copy_rows_from_mapped_kernel(float4* __restrict__ dst, const volatile float4* src, int64_t row4,
@@ -367,25 +373,27 @@ __global__ void rows_to_f16_scaled_kernel(const float* __restrict__ acc, uint16_
 }
 
 __global__ void rows_from_f16_scaled_mapped_kernel(float4* __restrict__ dst, const volatile uint4* src, const volatile float* scale,
-                                                   int64_t width8) {
-    const int64_t r = blockIdx.x;
+                                                   int64_t width8, int64_t rows) {
     __shared__ float s_sh;
-    if (threadIdx.x == 0) s_sh = scale[r];
-    __syncthreads();
-    const float s = s_sh;
-    for (int64_t c = threadIdx.x; c < width8; c += blockDim.x) {
-        const uint4 v = const_cast<const uint4*>(src)[r * width8 + c];
-        float4 lo, hi;
-        lo.x = f32_from_f16((uint16_t) (v.x & 0xFFFFu)) * s;
-        lo.y = f32_from_f16((uint16_t) (v.x >> 16)) * s;
-        lo.z = f32_from_f16((uint16_t) (v.y & 0xFFFFu)) * s;
-        lo.w = f32_from_f16((uint16_t) (v.y >> 16)) * s;
-        hi.x = f32_from_f16((uint16_t) (v.z & 0xFFFFu)) * s;
-        hi.y = f32_from_f16((uint16_t) (v.z >> 16)) * s;
-        hi.z = f32_from_f16((uint16_t) (v.w & 0xFFFFu)) * s;
-        hi.w = f32_from_f16((uint16_t) (v.w >> 16)) * s;
-        dst[(r * width8 + c) * 2] = lo;
-        dst[(r * width8 + c) * 2 + 1] = hi;
+    for (int64_t r = blockIdx.x; r < rows; r += gridDim.x) {
+        __syncthreads();
+        if (threadIdx.x == 0) s_sh = scale[r];
+        __syncthreads();
+        const float s = s_sh;
+        for (int64_t c = threadIdx.x; c < width8; c += blockDim.x) {
+            const uint4 v = const_cast<const uint4*>(src)[r * width8 + c];
+            float4 lo, hi;
+            lo.x = f32_from_f16((uint16_t) (v.x & 0xFFFFu)) * s;
+            lo.y = f32_from_f16((uint16_t) (v.x >> 16)) * s;
+            lo.z = f32_from_f16((uint16_t) (v.y & 0xFFFFu)) * s;
+            lo.w = f32_from_f16((uint16_t) (v.y >> 16)) * s;
+            hi.x = f32_from_f16((uint16_t) (v.z & 0xFFFFu)) * s;
+            hi.y = f32_from_f16((uint16_t) (v.z >> 16)) * s;
+            hi.z = f32_from_f16((uint16_t) (v.w & 0xFFFFu)) * s;
+            hi.w = f32_from_f16((uint16_t) (v.w >> 16)) * s;
+            dst[(r * width8 + c) * 2] = lo;
+            dst[(r * width8 + c) * 2 + 1] = hi;
+        }
     }
 }
 
@@ -395,15 +403,89 @@ void rows_to_f16_scaled(const float* acc, uint16_t* out, float* scale, int64_t r
     check_launch("rows_to_f16_scaled");
 }
 
-void rows_from_f16_scaled_mapped(float* dst, const void* src, const float* scale, int64_t rows, int64_t width, void* stream) {
+void rows_from_f16_scaled_mapped(float* dst, const void* src, const float* scale, int64_t rows, int64_t width, void* stream,
+                                 int max_blocks) {
     if (rows <= 0) return;
     if ((width & 7) != 0 || ((uintptr_t) dst & 15) != 0 || ((uintptr_t) src & 15) != 0) {
         basalt::log::error("basalt", "rows_from_f16_scaled_mapped: width must be a multiple of 8 and both pointers 16-byte aligned");
         std::exit(1);
     }
-    rows_from_f16_scaled_mapped_kernel<<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
-        (float4*) dst, (const volatile uint4*) src, (const volatile float*) scale, width / 8);
+    const int64_t blocks = max_blocks > 0 && max_blocks < rows ? max_blocks : rows;
+    rows_from_f16_scaled_mapped_kernel<<<(unsigned) blocks, 256, 0, (cudaStream_t) stream>>>(
+        (float4*) dst, (const volatile uint4*) src, (const volatile float*) scale, width / 8, rows);
     check_launch("rows_from_f16_scaled_mapped");
+}
+
+// (Lapilli) See elementwise.hpp. A warp takes 256 values of a row, a lane eight of them; four lanes hold a block of 32.
+__global__ void rows_to_b10_kernel(const float* __restrict__ acc, uint8_t* __restrict__ out, int64_t width, int64_t segments) {
+    const int64_t i = (int64_t) blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5);
+    if (i >= segments) return;
+    const int lane = threadIdx.x & 31, per_row = (int) (width / 256);
+    const int64_t r = i / per_row, seg = i % per_row;
+    const float4* a = reinterpret_cast<const float4*>(acc + r * width + seg * 256) + 2 * lane;
+    const float4 x[2] = {a[0], a[1]};
+    const float v[8] = {x[0].x, x[0].y, x[0].z, x[0].w, x[1].x, x[1].y, x[1].z, x[1].w};
+    float m = 0.0f;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) m = fmaxf(m, fabsf(v[k]));
+    m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 1));
+    m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 2));
+    const uint32_t step = __float_as_uint(m * (1.0f / 511.0f)) + 0xFFFFu & 0xFFFF0000u;   // up to the next BF16
+    const float d = __uint_as_float(step), inv = d > 0.0f ? 1.0f / d : 0.0f;
+    uint32_t hi[2] = {0, 0}, lo = 0;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {   // the sum's low bits are the nearest whole number, plus 512
+        const uint32_t c = __float_as_uint(fmaf(v[k], inv, 12582912.0f + 512.0f)) & 0x3FFu;
+        hi[k >> 2] |= (c >> 2) << (8 * (k & 3));
+        lo |= (c & 3u) << (2 * k);
+    }
+    uint8_t* o = out + r * (width + width / 4 + width / 16);
+    reinterpret_cast<uint2*>(o + seg * 256)[lane] = {hi[0], hi[1]};
+    reinterpret_cast<uint16_t*>(o + width + seg * 64)[lane] = (uint16_t) lo;
+    if ((lane & 3) == 0) reinterpret_cast<uint16_t*>(o + width + width / 4 + seg * 16)[lane >> 2] = (uint16_t) (step >> 16);
+}
+
+__global__ void rows_from_b10_mapped_kernel(float* __restrict__ dst, const volatile uint8_t* src, int64_t width, int64_t segments) {
+    const int lane = threadIdx.x & 31, per_row = (int) (width / 256);
+    for (int64_t i = (int64_t) blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5); i < segments; i += (int64_t) gridDim.x * (blockDim.x / 32)) {
+        const int64_t r = i / per_row, seg = i % per_row;
+        const uint8_t* s = const_cast<const uint8_t*>(src) + r * (width + width / 4 + width / 16);
+        const uint2 hi = reinterpret_cast<const uint2*>(s + seg * 256)[lane];
+        const uint32_t lo = reinterpret_cast<const uint16_t*>(s + width + seg * 64)[lane];
+        const uint32_t step = reinterpret_cast<const uint16_t*>(s + width + width / 4 + seg * 16)[lane >> 2];
+        const float d = __uint_as_float(step << 16);
+        float v[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const uint32_t c = (((k < 4 ? hi.x : hi.y) >> (8 * (k & 3))) & 0xFFu) << 2 | ((lo >> (2 * k)) & 3u);
+            v[k] = (__uint_as_float(0x4B000000u | c) - (8388608.0f + 512.0f)) * d;
+        }
+        float4* o = reinterpret_cast<float4*>(dst + r * width + seg * 256) + 2 * lane;
+        o[0] = {v[0], v[1], v[2], v[3]};
+        o[1] = {v[4], v[5], v[6], v[7]};
+    }
+}
+
+static void b10_check(const void* f32, const void* packed, int64_t width, const char* who) {
+    if (width % 256 == 0 && ((uintptr_t) f32 & 15) == 0 && ((uintptr_t) packed & 15) == 0) return;
+    basalt::log::error("basalt", "%s: width must be a multiple of 256 and both pointers 16-byte aligned", who);
+    std::exit(1);
+}
+
+void rows_to_b10(const float* acc, void* out, int64_t rows, int64_t width, void* stream) {
+    if (rows <= 0) return;
+    b10_check(acc, out, width, "rows_to_b10");
+    const int64_t segments = rows * (width / 256);
+    rows_to_b10_kernel<<<(unsigned) ((segments + 7) / 8), 256, 0, (cudaStream_t) stream>>>(acc, (uint8_t*) out, width, segments);
+    check_launch("rows_to_b10");
+}
+
+void rows_from_b10_mapped(float* dst, const void* src, int64_t rows, int64_t width, void* stream, int max_blocks) {
+    if (rows <= 0) return;
+    b10_check(dst, src, width, "rows_from_b10_mapped");
+    const int64_t segments = rows * (width / 256), all = (segments + 7) / 8, blocks = max_blocks > 0 && max_blocks < all ? max_blocks : all;
+    rows_from_b10_mapped_kernel<<<(unsigned) blocks, 256, 0, (cudaStream_t) stream>>>(dst, (const volatile uint8_t*) src, width, segments);
+    check_launch("rows_from_b10_mapped");
 }
 
 // See elementwise.hpp (one block a token, its rows in expert order, the same fmaf chain as accumulate_rows)
@@ -438,6 +520,16 @@ void accumulate_rows_csr(float* acc, const float* rows, const float* w, const in
     accumulate_rows_csr_kernel<<<(unsigned) n_tokens, 128, 0, (cudaStream_t) stream>>>((float4*) acc, (const float4*) rows, w,
                                                                                         utok, off, idx, width / 4);
     check_launch("accumulate_rows_csr");
+}
+
+void rows_to_mapped(float* dst, const float* x, const int32_t* list, int64_t n, int64_t width, void* stream) {
+    if (n <= 0) return;
+    if ((width & 3) != 0 || ((uintptr_t) dst & 15) != 0 || ((uintptr_t) x & 15) != 0) {
+        basalt::log::error("basalt", "rows_to_mapped: width must be a multiple of 4 and both pointers 16-byte aligned");
+        std::exit(1);
+    }
+    rows_to_mapped_kernel<<<(unsigned) n, 128, 0, (cudaStream_t) stream>>>((float4*) dst, (const float4*) x, list, width / 4);
+    check_launch("rows_to_mapped");
 }
 
 void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream) {

@@ -362,6 +362,94 @@ int main() {
             }
         }
 
+        {   // (Lapilli) the rows summed per token (Dims::combine): one run, then a run in pieces of 512 tokens with a short run
+            // between two long ones, against the sums of the main card's rows
+            std::uniform_real_distribution<float> ud(0.0f, 1.0f);
+            std::vector<std::vector<float>> wt(E);
+            for (int e = 0; e < E; ++e) {
+                for (size_t i = 0; i < tok[(size_t) e].size(); ++i) wt[(size_t) e].push_back(ud(rng));
+                ex[(size_t) e].w = wt[(size_t) e].data();
+            }
+            std::vector<double> want((size_t) T * N, 0.0);
+            for (int e = 0; e < E; ++e)
+                for (size_t i = 0; i < rt.pairs[(size_t) e].size(); ++i) {
+                    const int32_t q = rt.pairs[(size_t) e][i];
+                    for (int c = 0; c < N; ++c)
+                        want[(size_t) (q / K) * N + c] += (double) wt[(size_t) e][i] * ref[(size_t) q * N + c];
+                }
+            const int few = 500;   // the short run: the first tokens alone
+            std::vector<basalt::prefill::PeerShare::Expert> ex_few = ex;
+            for (int e = 0; e < E; ++e)
+                ex_few[(size_t) e].n = (int) (std::lower_bound(tok[(size_t) e].begin(), tok[(size_t) e].end(), few) - tok[(size_t) e].begin());
+            std::vector<float> one;
+            for (const int way : {0, 1, 2, 3}) {   // one run or four pieces, the sums as FP16 rows or in 10 bits
+                const bool pieces = way & 1, ten = way & 2;
+                const int tokens = pieces ? 600 : T;
+                basalt::prefill::PeerShare::Dims d;
+                d.n_embd = N;
+                d.n_ff = FF;
+                d.group_bytes = g.stride * 8;
+                d.act_bytes = mmq::q8_bytes(tokens, N);
+                d.max_tokens = tokens;
+                d.max_rows = (int64_t) tokens * K;
+                d.n_expert = E;
+                d.launch_experts = 8;
+                d.launch_rows = tokens;
+                d.stage_bufs = d.bufs = 2;
+                d.combine = d.acc_fused = true;
+                (ten ? d.sums10 : d.sums16) = true;
+                d.pieces = pieces ? 4 : 1;
+                basalt::prefill::PeerShare share;
+                std::string err;
+                if (!share.open(0, 1, d, err)) throw std::runtime_error(err);
+                if (share.longest_run() < T) throw std::runtime_error("the share is too short for the chunk");
+                cudaEvent_t a, b;
+                cudaEventCreate(&a);
+                cudaEventCreate(&b);
+                float ms = 0;
+                std::vector<float> got((size_t) T * N), got_few((size_t) few * N);
+                for (int rep = 0; rep < 4; ++rep) {   // long, short, long, long: the last one timed and kept, the short one kept
+                    const bool s = rep == 1;
+                    cudaMemsetAsync(ddst, 0xFF, (size_t) T * N * 4, st);
+                    cudaEventRecord(a, st);
+                    if (!share.run(L, dx, s ? few : T, s ? ex_few : ex, ddst, st, err)) throw std::runtime_error(err);
+                    if (!share.join(st, err)) throw std::runtime_error(err);
+                    cudaEventRecord(b, st);
+                    ck(cudaStreamSynchronize(st), "sums");   // as each layer does
+                    if (s) cudaMemcpy(got_few.data(), ddst, got_few.size() * 4, cudaMemcpyDeviceToHost);
+                }
+                cudaEventElapsedTime(&ms, a, b);
+                cudaMemcpy(got.data(), ddst, got.size() * 4, cudaMemcpyDeviceToHost);
+                cudaEventDestroy(a);
+                cudaEventDestroy(b);
+                const auto worst = [&](const std::vector<float>& v, int rows) {
+                    double w = 0;
+                    for (int r = 0; r < rows; ++r) {
+                        double nrm = 1e-30, dm = 0;
+                        for (int c = 0; c < N; ++c) {
+                            const double x0 = want[(size_t) r * N + c], x1 = v[(size_t) r * N + c];
+                            nrm = std::max(nrm, std::fabs(x0));
+                            dm = std::max(dm, std::isfinite(x1) ? std::fabs(x1 - x0) : 1e30);
+                        }
+                        w = std::max(w, dm / nrm);
+                    }
+                    return w;
+                };
+                const double wl = worst(got, T), ws = worst(got_few, few);
+                std::printf("per-token sums, %s: max rel %.3g against the main card's rows, a run of %d tokens %.3g; %.0f us",
+                            way == 0 ? "one run" : way == 1 ? "in 4 pieces" : way == 2 ? "one run, 10 bits" : "in 4 pieces, 10 bits", wl, few, ws, ms * 1e3);
+                if (wl > 2e-2 || ws > 2e-2) ++fail;
+                if (pieces) {
+                    int64_t same = 0;
+                    for (int r = 0; r < T; ++r) same += std::memcmp(got.data() + (size_t) r * N, one.data() + (size_t) r * N, (size_t) N * 4) == 0;
+                    std::printf("; %lld/%d tokens bitwise those of one run", (long long) same, T);
+                }
+                std::printf("\n");
+                one = got;
+            }
+            for (auto& q : ex) q.w = nullptr;
+        }
+
         // a double-precision reference on a sample of rows (FP32 activations, ggml's dequantized weights)
         double worst = 0;
         for (int e = 0; e < E; e += 5)

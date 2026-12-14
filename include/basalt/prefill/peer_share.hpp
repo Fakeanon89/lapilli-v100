@@ -38,8 +38,18 @@ public:
         bool combine = false;
         /// With `combine`, the sums cross as FP16 rows with a power of two per row (half the bytes)
         bool sums16 = false;
+        /// (Lapilli) With `combine`, the sums cross in 10 bits a value (kernels::rows_to_b10: 0.66 of the FP16 rows' bytes,
+        /// half a step of error where the products' own activations have 4), before `sums16`
+        bool sums10 = false;
         /// With `combine`, a launch's rows summed in one kernel (CSR by token) instead of one per expert
         bool acc_fused = false;
+        /// (Lapilli) With `sums16` or `sums10`, and `acc_fused`, a run may have up to `pieces` times max_tokens tokens: it goes in
+        /// pieces of at most max_tokens (the first and the last shorter), one after the other through the same buffers, a
+        /// piece's activations crossing while the one before is computed and its sums leaving while the next one is. Each
+        /// expert's `tok` must rise. 1: none
+        int pieces = 1;
+        /// (Lapilli, V100) every layer runs with Layer::v70: no staging and no buffers of the MMQ products
+        bool v70 = false;
     };
     /// Device bytes on the second card, and pinned host bytes, `open` takes.
     static uint64_t peer_bytes(const Dims& d);
@@ -61,6 +71,7 @@ public:
         const int32_t* bounds_host = nullptr;     ///< (Lapilli) the same bounds on the host, for Dims::combine's sums
         int64_t rows = 0, max_rows = 0;           ///< its rows, and the most one expert has
         const void* act = nullptr;                ///< the layer's activations (mapped host memory)
+        const std::pair<const uint8_t*, bool>* blobs = nullptr;   ///< (Lapilli) its experts' blobs, for Layer::v70
         int n_tokens = 0;
         float* out = nullptr;                     ///< rows x n_embd results
     };
@@ -77,6 +88,12 @@ public:
         std::function<void(const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint8_t* stage, void* stream)> stage;
         /// The step between the MMQ products: gu [rows][2 n_ff] -> h [rows][n_ff].
         std::function<void(const float* gu, float* h, const Launch& l, void* stream)> act;
+        /// (Lapilli, V100) two V100s, and experts whose formats have Volta's own kernels (moe_v70.hpp): the second card reads
+        /// their matrices where they lie (gate at the blob, up and down at these offsets) and computes what the main card
+        /// would, from the same q8_1 rows (v70::kActType). `stage` and `act` are not called.
+        bool v70 = false;
+        size_t v70_up = 0, v70_down = 0;
+        size_t v70_factors = 0;   ///< where the blob holds its {gate, up, down} fp32 factors (0: it has none)
     };
     /// An expert (or a piece of one) the second card computes: its blob on the second card, or in pinned portable host
     /// memory; its row i reads row tok[i] of x (it may have none). `group`: it starts a new group, and so a new launch.
@@ -91,8 +108,9 @@ public:
     /// Starts staging the first groups of the next `run`, whose experts (in that order) are known before its routing:
     /// their copies go on while the main card reads the layer's attention. `run` then takes the same experts, in order.
     void prepare(const Layer& L, const std::vector<Expert>& experts);
-    /// Starts one layer: x [n_tokens][n_embd] (main card) is ready on `main_stream`; the experts' rows, in order, land in
-    /// the consecutive rows of `dst` (main card, n_embd floats a row). False only on a bad argument.
+    /// Starts one layer: x [n_tokens][n_embd] (main card) is ready on `main_stream` (null: it is ready, and `dst` free); the
+    /// experts' rows, in order, land in the consecutive rows of `dst` (main card, n_embd floats a row). False only on a bad
+    /// argument.
     bool run(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, float* dst, void* main_stream,
              std::string& err);
     /// `stream` (main card) waits for the rows of the last `run`. The host waits only until the second card's calls are
@@ -100,17 +118,22 @@ public:
     bool join(void* stream, std::string& err);
     /// The share was opened with Dims::combine
     bool combines() const;
+    /// The most tokens a `run` takes: Dims::max_tokens, or that times Dims::pieces
+    int longest_run() const;
     /// `stream` (main card) waits until the last `run`'s activations have left for the host (its copies
     /// first in the copy engine)
     void wait_activations(void* stream) const;
     /// The next `run`'s activations x [n_tokens][n_embd] (main card, ready on `main_stream`), sent now, before
     /// the routing: quantized for `gu_type` into the mapped host buffer and copied to the second card as soon as they are.
     /// `run` then takes them as they are (the same bytes) when its x, n_tokens and type match. False: not sent.
+    /// (Lapilli) Of a long run (Dims::pieces), the first two pieces leave now.
     bool send_activations(int gu_type, const float* x, int n_tokens, void* main_stream);
 
 private:
     struct Impl;
     std::unique_ptr<Impl> m_;
+    bool run_pieces(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, float* dst,
+                    void* main_stream, std::string& err);
 };
 
 /// Multiply-adds an SM retires per cycle in the MMQ expert products (measured on the architecture Basalt targets): with

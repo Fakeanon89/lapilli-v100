@@ -105,14 +105,26 @@ void signal_flag(uint32_t* flag, uint32_t value, void* stream);
 /// device memory with a kernel, so the handoff stays on the compute queue (a memcpy node is a copy-engine
 /// operation, which is submitted separately and costs a flush per node).
 void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream);
+/// (Lapilli) The rows list[0, n) of x (device) one after the other into MAPPED pinned host memory, both lists and rows through
+/// device pointers: a few rows of a large buffer without its copy, and without the copy engine's queue. width: a multiple of 4.
+void rows_to_mapped(float* dst, const float* x, const int32_t* list, int64_t n, int64_t width, void* stream);
 /// acc[tok[i], :] += w[i] * rows[i, :] for `n` rows of `width` floats whose tokens are all distinct (one expert's rows): no
 /// two threads touch one element, and launches in order on one stream add in a fixed order.
 void accumulate_rows(float* acc, const float* rows, const float* w, const int32_t* tok, int64_t n, int64_t width, void* stream);
 /// `rows` rows of `width` floats (device) as FP16 bits in out[rows * width], each row times its own power of two (scale[r]
 /// holds the factor back; the row's largest |value| lands in [2^14, 2^15), so nothing overflows; NaN and inf stay so), and
-/// the way back from mapped host memory: dst[r, :] = fp16(src[r, :]) * scale[r] (width a multiple of 8).
+/// the way back from mapped host memory: dst[r, :] = fp16(src[r, :]) * scale[r] (width a multiple of 8; `max_blocks` > 0: in
+/// that many blocks at most, so that the copy, which waits on the link, leaves the other SMs to the kernels beside it).
 void rows_to_f16_scaled(const float* acc, uint16_t* out, float* scale, int64_t rows, int64_t width, void* stream);
-void rows_from_f16_scaled_mapped(float* dst, const void* src, const float* scale, int64_t rows, int64_t width, void* stream);
+void rows_from_f16_scaled_mapped(float* dst, const void* src, const float* scale, int64_t rows, int64_t width, void* stream,
+                                 int max_blocks = 0);
+/// (Lapilli) The same rows in 10 bits a value: each block of 32 values is a step (its largest |value| / 511, rounded up to a
+/// BF16) and 32 whole numbers of them from -511 to 511, so a value is off by half a step at most. A row: its values' high
+/// eight bits, then their low two, then its steps (b10_row_bytes(width) bytes; width a multiple of 256). The rows are packed
+/// on one device and read back from mapped host memory on the other.
+constexpr size_t b10_row_bytes(int64_t width) { return (size_t) (width + width / 4 + width / 16); }
+void rows_to_b10(const float* acc, void* out, int64_t rows, int64_t width, void* stream);
+void rows_from_b10_mapped(float* dst, const void* src, int64_t rows, int64_t width, void* stream, int max_blocks = 0);
 /// accumulate_rows for one launch's rows of several experts at once: for each of the n_tokens tokens utok[u], its rows
 /// idx[off[u] .. off[u+1]) (in expert order), acc[utok[u], :] += w[row] * rows[row, :] in that order: the same additions,
 /// in the same order, as one accumulate_rows per expert.
