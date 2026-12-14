@@ -5,7 +5,7 @@
 // Random logits for windows of 1..kVerifyMaxT tokens (at most kRoutePlanMax entries) at 256 experts top 8 and 512 top 10, every expert resident in a
 // random slot (and one window in five with an expert missing): the ids, the weights, the plan and the error word must
 // equal the two-launch path's bit for bit, and (Lapilli) the routed counts each entry's expert once.  --bench: the time of a
-// window's plan by its tokens, the plan by lookups and by scans (BASALT_PLAN_SCAN), with and without the counts.
+// window's plan by its tokens, in one warp, by lookups and by scans (BASALT_PLAN_WAY), with and without the counts.
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
@@ -59,20 +59,20 @@ int bench() {
     std::iota(slots.begin(), slots.end(), 0);
     cudaMemcpy(res, slots.data(), 512 * 4, cudaMemcpyHostToDevice);
     for (const auto& [ne, k] : {std::pair<int, int>{256, 8}, std::pair<int, int>{512, 10}}) {
-        std::printf("%d experts, top %d: us a plan, lookups then scans, then both with the routed counts\n", ne, k);
+        std::printf("%d experts, top %d: us a plan in one warp, by lookups, by scans, then each with the routed counts\n", ne, k);
         for (int nt : {1, 2, 3, 4, 5, 6, 8, 12, 16, 24, 32, 48, 64, 96}) {
             if (nt * k > kRoutePlanMax) break;
             std::vector<float> lg((size_t) nt * ne);
             std::normal_distribution<float> nrm(0.0f, 2.0f);
             for (auto& x : lg) x = nrm(rng);
             cudaMemcpy(l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
-            double us[4] = {1e9, 1e9, 1e9, 1e9};
+            double us[6] = {1e9, 1e9, 1e9, 1e9, 1e9, 1e9};
             for (int pass = 0; pass < 5; ++pass)
-                for (int v = 0; v < 4; ++v) {
-                    set_env("BASALT_PLAN_SCAN", v % 2 ? "1" : "100000");
+                for (int v = 0; v < 6; ++v) {
+                    set_env("BASALT_PLAN_WAY", v % 3 == 0 ? "0" : v % 3 == 1 ? "1" : "2");
                     ResidentPlanArgs a;
                     a.res = res; a.n_expert = ne; a.cache_base = (const uint8_t*) (uintptr_t) 0x10000000ull; a.blob = 4096; a.plan = plan;
-                    a.capx = capx; a.plan_err = err; a.tally = v >= 2 ? tally : nullptr;
+                    a.capx = capx; a.plan_err = err; a.tally = v >= 3 ? tally : nullptr;
                     cudaMemsetAsync(busy, 0, BUSY, s);   // the launches queue up behind it: no gap between two of them
                     cudaEventRecord(e0, s);
                     for (int i = 0; i < REPS; ++i) native_router_plan(l, ids, w, nt, ne, k, true, a, s);
@@ -82,7 +82,7 @@ int bench() {
                     cudaEventElapsedTime(&ms, e0, e1);
                     us[v] = std::min(us[v], (double) ms * 1000.0 / REPS);
                 }
-            std::printf("  %3d tokens  %6.2f  %6.2f   %6.2f  %6.2f\n", nt, us[0], us[1], us[2], us[3]);
+            std::printf("  %3d tokens  %6.2f  %6.2f  %6.2f   %6.2f  %6.2f  %6.2f\n", nt, us[0], us[1], us[2], us[3], us[4], us[5]);
         }
     }
     return 0;
@@ -145,8 +145,8 @@ int main(int argc, char** argv) {
         pa.plan_err = d_e1;
         pa.tally = d_n;
         cudaMemset(d_n, 0, MAXE * 4);
-        set_env("BASALT_PLAN_SCAN", it % 4 < 2 ? "1" : "100000");   // (Lapilli) both plans
-        set_env("BASALT_ROUTE_V1", it % 8 < 2 ? "1" : "0");         // and upstream's own kernels
+        set_env("BASALT_PLAN_WAY", it % 6 < 2 ? "0" : it % 6 < 4 ? "1" : "2");   // (Lapilli) the three ways
+        set_env("BASALT_ROUTE_V1", it % 16 < 2 ? "1" : "0");                    // and upstream's own kernels
         native_router_plan(d_l, d_i1, d_w1, nt, NE, K, true, pa, s);
         if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("route_plan_parity: CUDA error\n"); return 1; }
         std::vector<int32_t> i0(nt * K), i1(nt * K), p0(plan_words), p1(plan_words);

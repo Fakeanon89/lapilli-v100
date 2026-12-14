@@ -248,15 +248,16 @@ __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restric
 }
 // A few tokens (every entry in one warp's lanes): route_plan's output with a warp a token routing, then warp 0 planning.
 // Fewer entries than a group holds, so each expert has one group; groups follow their experts' first entries and an
-// expert's entries keep their order: the same plan as resident_plan_block's, with one block barrier
-template <int REG, int KT, bool NORM>
+// expert's entries keep their order: the same plan as resident_plan_block's, with one block barrier.  (Lapilli) V2: on route_row_v2
+template <int REG, int KT, bool NORM, bool V2>
 __launch_bounds__(128, 1)
 __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                                int n_tok, ResidentPlanArgs p) {
     pdl_wait();
     pdl_launch_dependents();   // as route_plan1: the experts' blocks wait for this grid in their own pdl_wait
     const int lane = (int) threadIdx.x, w = (int) threadIdx.y;
-    route_row<REG, KT, NORM>(logits + (size_t) w * (REG * 32), ids + (size_t) w * KT, weights + (size_t) w * KT, lane);
+    if constexpr (V2) route_row_v2<REG, KT, NORM>(logits + (size_t) w * (REG * 32), ids + (size_t) w * KT, weights + (size_t) w * KT, lane);
+    else route_row<REG, KT, NORM>(logits + (size_t) w * (REG * 32), ids + (size_t) w * KT, weights + (size_t) w * KT, lane);
     __syncthreads();   // the ids the warps wrote, read back by warp 0
     if (w != 0) return;
     const int n = n_tok * KT;
@@ -428,11 +429,11 @@ RoutePlanFn route_plan_fn(int n_expert, int k, bool norm) {
     if (n_expert == 256 && k == 10) return norm ? route_plan<8, 10, true> : route_plan<8, 10, false>;
     return nullptr;
 }
-RoutePlanFn route_plan_few_fn(int n_expert, int k, bool norm) {
-    if (n_expert == 512 && k == 10) return norm ? route_plan_few<16, 10, true> : route_plan_few<16, 10, false>;
-    if (n_expert == 256 && k == 8) return norm ? route_plan_few<8, 8, true> : route_plan_few<8, 8, false>;
-    if (n_expert == 512 && k == 8) return norm ? route_plan_few<16, 8, true> : route_plan_few<16, 8, false>;
-    if (n_expert == 256 && k == 10) return norm ? route_plan_few<8, 10, true> : route_plan_few<8, 10, false>;
+template <bool V2> RoutePlanFn route_plan_few_fn(int n_expert, int k, bool norm) {
+    if (n_expert == 512 && k == 10) return norm ? route_plan_few<16, 10, true, V2> : route_plan_few<16, 10, false, V2>;
+    if (n_expert == 256 && k == 8) return norm ? route_plan_few<8, 8, true, V2> : route_plan_few<8, 8, false, V2>;
+    if (n_expert == 512 && k == 8) return norm ? route_plan_few<16, 8, true, V2> : route_plan_few<16, 8, false, V2>;
+    if (n_expert == 256 && k == 10) return norm ? route_plan_few<8, 10, true, V2> : route_plan_few<8, 10, false, V2>;
     return nullptr;
 }
 // (Lapilli) the v2 kernels, as route_fn and route_plan_fn
@@ -450,10 +451,14 @@ template <bool SCAN> RoutePlanFn route_plan_fn_v2(int n_expert, int k, bool norm
     if (n_expert == 256 && k == 10) return norm ? route_plan_v2<8, 10, true, SCAN> : route_plan_v2<8, 10, false, SCAN>;
     return nullptr;
 }
-// the entries from which the scans plan a window (BASALT_PLAN_SCAN=N, read at every call: route_plan_parity compares the two)
-int plan_scan_from() {
-    const char* e = std::getenv("BASALT_PLAN_SCAN");
-    return e != nullptr && *e != 0 ? std::atoi(e) : kResidentPlanMax + 1;
+// how a window of n entries is planned (0: one warp, at most 32 entries; 1: by lookups; 2: by scans), the same plan each way.  On a
+// V100, 256 experts top 8, the selection included (route_plan_parity --bench): 2 to 4 tokens 5.4 to 5.7 us in one warp, 7.4 to 7.9 by
+// lookups, 7.9 to 9.0 by scans; 6 tokens 8.3 by lookups, 8.9 by scans; 12 tokens 10.1 and 9.5; 64 tokens 46.7 and 26.1.
+// BASALT_PLAN_WAY=0, 1 or 2 forces one, read at every call.
+int plan_way(int n) {
+    const char* e = std::getenv("BASALT_PLAN_WAY");
+    const int w = e != nullptr && *e != 0 ? std::atoi(e) : n <= 32 ? 0 : n < 96 ? 1 : 2;
+    return w == 0 && n > 32 ? 1 : w;
 }
 // (Lapilli) `route` and `route_plan` only with BASALT_ROUTE_V1=1, read at every call (the parity test compares the two)
 bool route_v1() {
@@ -506,11 +511,11 @@ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n
     if (n_tok == 1) {   // one warp, no block barrier: the same plan
         launch_pdl(route_v1() ? route_plan1_fn<false>(n_expert, k, norm) : route_plan1_fn<true>(n_expert, k, norm), dim3(1), dim3(32), 0,
                    static_cast<cudaStream_t>(stream), logits, ids, weights, plan);
-    } else if (route_v1() && n_tok * k <= 32) {   // every entry in one warp: one block barrier, the same plan
-        launch_pdl(route_plan_few_fn(n_expert, k, norm), dim3(1), dim3(32, (unsigned) n_tok), 0,
-                   static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
+    } else if (n_tok * k <= 32 && (route_v1() || plan_way(n_tok * k) == 0)) {   // every entry in one warp: one block barrier, the same plan
+        launch_pdl(route_v1() ? route_plan_few_fn<false>(n_expert, k, norm) : route_plan_few_fn<true>(n_expert, k, norm), dim3(1),
+                   dim3(32, (unsigned) n_tok), 0, static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
     } else {   // (Lapilli) v2
-        launch_pdl(route_v1() ? fn : n_tok * k >= plan_scan_from() ? route_plan_fn_v2<true>(n_expert, k, norm) : route_plan_fn_v2<false>(n_expert, k, norm),
+        launch_pdl(route_v1() ? fn : plan_way(n_tok * k) == 2 ? route_plan_fn_v2<true>(n_expert, k, norm) : route_plan_fn_v2<false>(n_expert, k, norm),
                    dim3(1), dim3(32, kResidentPlanMax / 32), 0,
                    static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
     }
