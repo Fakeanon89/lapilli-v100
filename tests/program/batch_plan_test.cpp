@@ -54,6 +54,24 @@ void batch_identity() {
     check(requests.stop(0, 13) && requests.stopped(0), "a stop that comes while the request is admitted stays with it");
 }
 
+// (Lapilli) a STOP is the request's whose line was read last, whenever the command thread begins it
+void stop_lines() {
+    using basalt::program::serve::takes_stop;
+    bool stop = false;
+    std::vector<std::string> queue;
+    const auto read = [&](const std::string& line) { if (!takes_stop(line, stop)) queue.push_back(line); };
+    for (const std::string request : {"GEN 5 1,2", "GENI 5 a.sve 1,2", "GENT 5 2", "SGEN 0 5 1,2", "SGENI 0 5 a.sve 1,2", "SGENT 0 5 2",
+                                      "BGEN 1 7 5 #1", "BGENI 1 7 5 a.sve #1", "BGENT 1 7 5 2"}) {
+        queue.clear();
+        read("STOP");   // for a request that ended on its own meanwhile
+        read(request);
+        check(!stop && queue == std::vector<std::string>{request}, (request + ": not stopped by a STOP read before it").c_str());
+        read("STOP");   // the client left while the engine was still busy after the request before
+        for (const char* other : {"PFREE 3", "STATS", "BSTOP 1 7", "BYIELD 1", "ENC a b", ""}) read(other);
+        check(stop && queue.size() == 7, (request + ": stopped by one read after it, begun or not").c_str());
+    }
+}
+
 void prompt_windows() {
     using basalt::program::serve::prompt_window_queue;
     struct Slot { bool active; };
@@ -278,6 +296,7 @@ bool sound(const std::vector<int>& rows, const Groups& g, int cap) {
 
 int run_batch_plan_test() {
     batch_identity();
+    stop_lines();
     prompt_windows();
     prompt_yield();
     using basalt::program::serve::batch_groups;

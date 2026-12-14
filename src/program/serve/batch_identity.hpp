@@ -1,10 +1,12 @@
-// src/program/serve/batch_identity.hpp - which request of a batch slot a BGEN starts and a BSTOP ends.
+// src/program/serve/batch_identity.hpp - which request of a batch slot a BGEN starts and a BSTOP ends, and which one a STOP
+// is for.
 #pragma once
 
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace basalt::program::serve {
@@ -21,6 +23,21 @@ inline bool parse_batch_identity(const char* text, int& slot, uint64_t& rid, con
     if (r.ec != std::errc{} || rid == 0 || (*r.ptr != '\0' && *r.ptr != ' ')) return false;
     end = r.ptr;
     return true;
+}
+
+/// (Lapilli) `line`, as the input thread reads it, told to the STOP flag. A STOP sets it and goes no further (true). A
+/// request's line (GEN, SGEN, BGEN and their kinds) clears it: a STOP read before it was for an earlier request, one read
+/// after it is for this one, even while the command thread is still busy after the one before (its conversation on the way
+/// to disk or RAM, its tiers' last copies) and has not begun it.
+template <class Flag>
+bool takes_stop(const std::string& line, Flag& stop) {
+    if (line == "STOP") {
+        stop = true;
+        return true;
+    }
+    const size_t at = !line.empty() && (line[0] == 'S' || line[0] == 'B') ? 1 : 0;
+    if (line.compare(at, 3, "GEN") == 0) stop = false;
+    return false;
 }
 
 /// The request each slot holds now. A stop names its request: one for an earlier request of the slot does not match
