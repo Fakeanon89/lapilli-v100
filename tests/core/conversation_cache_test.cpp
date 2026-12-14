@@ -423,9 +423,10 @@ int run_conversation_cache_test() {
         check(off.slot_size() == 1 && off.best(next, {}, true).tokens == 3 &&
               off.best(std::vector<int32_t>{9, 8, 7}, {}, true).tokens == 0, "a second park replaces the first");
         const size_t evictions = off.evictions();
+        check(off.untiered_tokens() == 3, "the length of the one kept");
         check(off.drop_untiered_park() && off.size() == 0 && off.slot_size() == 0 && off.bytes() == 0 &&
               off.slot_bytes() == 0 && off.evictions() == evictions + 1, "release the previous park before a new capture");
-        check(!off.drop_untiered_park() && off.evictions() == evictions + 1, "no previous park to drop twice");
+        check(!off.drop_untiered_park() && off.untiered_tokens() == 0 && off.evictions() == evictions + 1, "no previous park to drop twice");
     }
     {   // beside a budget: the idle slots' conversations neither count against it nor leave for it
         const size_t one = image({1, 2, 3}).bytes();
@@ -592,6 +593,32 @@ int run_conversation_cache_test() {
         CheckpointBytes again;
         again.resize(big);
         check(again.size() == big, "a reserved block is taken again");
+    }
+    {
+        // (Lapilli) a conversation moved to RAM leaves the reserved blocks to the checkpoints, whole or in pieces
+        using Blocks = CheckpointBytes::allocator_type;
+        const HostPin pin{[](void*, size_t) { return true; }, [](void*) {}};
+        const size_t big = (size_t(5) << 20) + 3;
+        (void) Blocks::release_pooled();
+        check(Blocks::reserve(big, 2, &pin), "two locked blocks reserved");
+        const uint8_t* outside = nullptr;
+        {
+            const Blocks::Ordinary off(false);
+            CheckpointBytes a(big);
+            check(Blocks::reserved(a.data()) && Blocks::reserved(a.data() + big - 1), "not asked for: a reserved block, as ever");
+            const Blocks::Ordinary on(true), inner(false);
+            CheckpointBytes b(big), part(big / 2);
+            check(!Blocks::reserved(b.data()) && !Blocks::reserved(part.data()), "asked for: ordinary memory, with a reserved block free");
+            outside = b.data();
+        }
+        {
+            CheckpointBytes a(big), b(big);
+            check(Blocks::reserved(a.data()) && Blocks::reserved(b.data()), "the checkpoints after it find the whole reserve");
+            const Blocks::Ordinary on(true);
+            CheckpointBytes c(big);
+            check(c.data() == outside, "its block waits for the next conversation that leaves");
+        }
+        check(Blocks::release_pooled() >= big + big / 2 && Blocks::release_pooled() == 0, "and goes when RAM runs short");
     }
     {
         // reserved blocks are page-locked through the HostPin given; one it refuses is used as ordinary memory; a locked

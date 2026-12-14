@@ -288,6 +288,11 @@ public:
     uint64_t check_clock{};
     bool cvec_cached{};
     std::optional<basalt::core::ConversationCache> conversations;
+    /// (Lapilli) One slot and neither tier on: the conversation a request displaces goes to the one place in RAM
+    /// (park_untiered).  A start without a slot list is one slot too: a V100 under Windows, a model that has no others.
+    bool untiered() const { return bs.size() <= 1 && !conversations->enabled() && !disk.enabled(); }
+    basalt::program::conv_cache::OnePlace place;   ///< and which conversation it is for
+    double place_idle_ms = 0;                      ///< gap_idle_ms as the last request started (the pause before this one)
     basalt::core::RefusalEpisodes parking_refusals;
     // the disk tier under it (--conversation-cache-dir): what leaves the session or the RAM cache is written there,
     // and a prompt that starts with a stored conversation reads it back, after a restart too

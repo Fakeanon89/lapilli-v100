@@ -27,10 +27,12 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <future>
 #include <iomanip>
 #include <iterator>
 #include <limits>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 namespace basalt::program::serve {
@@ -492,6 +494,8 @@ public:
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
                  const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e) {
         const int64_t positions = (int64_t) ids.size();
+        // (Lapilli) without a slot list the reserved blocks are the live chain's: the image takes none
+        const basalt::core::CheckpointBytes::allocator_type::Ordinary ordinary(bs.empty());
         image.live.ids = ids;
         image.live.imgs = imgs;
         state_refused = false;
@@ -512,7 +516,7 @@ public:
         if (o.conversation_cache_min_tokens > 0 && (int64_t) live.size() < o.conversation_cache_min_tokens) return true;
         if (basalt::core::conversation_keeps_latest_turn(checks, kept)) return true;
         const bool ram_on = conversations->enabled();
-        if (!ram_on && !disk.enabled()) return park_untiered();
+        if (!ram_on && !disk.enabled()) return park_untiered(kept);
         const auto t0 = ram_on ? Clock::now() : Clock::time_point{};
         if (ram_on) {
             const auto cover = conversations->covers_park(live, live_imgs, checks, cvec_cached);
@@ -565,13 +569,22 @@ public:
     }
     // With neither tier on, a one-slot server keeps the outgoing conversation in RAM as pool_park keeps an idle slot's:
     // outside the RAM tier's budget, one at a time, while RAM stays above its floor. The turn after a request on another
-    // prefix then resumes from it instead of reading it again.
-    bool park_untiered() {
-        if (bs.size() != 1) return true;
+    // prefix then resumes from it instead of reading it again. (Lapilli) Which conversation: conv_cache::OnePlace. It takes
+    // the checkpoints a slot keeps between two requests: those the request does not need (past `kept`) move with it, save the
+    // reserved blocks of a start without a slot list, whose contents are copied while the cells leave the card (capture).
+    bool park_untiered(int64_t kept) {
+        if (!untiered()) return true;
+        using Blocks = basalt::core::CheckpointBytes::allocator_type;
         const auto t0 = Clock::now();
+        const std::vector<size_t> with = slot_checkpoints(checks, live, [](const int32_t* a, size_t n_ids, const int32_t* b) {
+            return basalt::core::conversation_ids_equal(a, n_ids, b);
+        });
+        const auto moves = [&](const ConvCheckpoint& c) {
+            return (int64_t) c.ids.size() > kept && (!bs.empty() || !Blocks::reserved(c.state_a.data()));
+        };
         size_t est = session().running_bytes() + session().cells_bytes((int64_t) live.size()) + live.size() * sizeof(int32_t) +
                      live_imgs.size() * sizeof(ImgKey);
-        for (const ConvCheckpoint& c : checks) est += c.bytes();
+        for (const size_t i : with) est += moves(checks[i]) ? 0 : checks[i].bytes();
         const uint64_t floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, basalt::platform::ram_reserve());
         const bool dropped = conversations->drop_untiered_park();
         if (dropped) basalt::platform::release_free_heap();
@@ -582,9 +595,23 @@ public:
         basalt::core::SavedConversation image;
         bool captured = false;
         try {
-            captured = capture(image, live, live_imgs, checks, cvec_cached, err);
+            std::vector<std::future<ConvCheckpoint>> copies;   // (an exception waits for them too, where they end)
+            for (const size_t i : with) {
+                ConvCheckpoint& c = checks[i];
+                if (moves(c)) copies.push_back(std::async(std::launch::deferred, [&c] { return ConvCheckpoint(std::move(c)); }));
+                else copies.push_back(std::async(std::launch::async, [&c, ordinary = bs.empty()] {
+                    const Blocks::Ordinary blocks(ordinary);
+                    return ConvCheckpoint(c);
+                }));
+            }
+            captured = capture(image, live, live_imgs, {}, cvec_cached, err);
+            for (auto& c : copies) image.checkpoints.push_back(c.get());
         } catch (const std::bad_alloc&) {
+            captured = false;
             err = "out of memory";
+        } catch (const std::system_error& e) {   // no thread to copy with
+            captured = false;
+            err = e.what();
         }
         if (!captured) {
             note_state_refused("parking an untiered conversation", err);
@@ -593,7 +620,7 @@ public:
             return true;
         }
         const size_t bytes = image.bytes();
-        conversations->put_slot(std::move(image), bs.size());
+        conversations->put_slot(std::move(image), 1);
         basalt::log::info("basalt serve", "conversation cache: the outgoing conversation of %zu tokens went to RAM (%.0f MiB) in %.0f ms",
                           live.size(), (double) bytes / 1048576.0, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
         report_conversations();

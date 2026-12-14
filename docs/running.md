@@ -35,7 +35,16 @@ and a turn that follows a client's side request in the same slot (a guess at the
 from the turn before it. With one slot and no conversation cache (`--conversation-cache-mib 0`, the default), a request on another
 prefix moves the conversation it displaces to RAM, one at a time, if free RAM stays above the larger of
 `--conversation-cache-min-free-mib` (default 2560) and `--ram-reserve-mib`. The conversation's
-next turn resumes from it.
+next turn resumes from it. A start without a slot list is one slot too: a V100 under Windows without `--max-running`, GLM, ERNIE.
+
+That one place in RAM is for a conversation that will come back. One that has gone on takes it, and so does a person's new chat (its
+request came two seconds or more after the last one ended), which up to four times as long a conversation gives way to. The titles, tags
+and suggestions a program asks for right after an answer do not push it out, however many, and prompts that never come back stop being
+copied after a few. A request that goes on with the live conversation, or changes one of its turns, copies nothing. The request that
+displaces a conversation waits for the copy, and the log gives its time (`the outgoing conversation of N tokens went to RAM`). It holds the
+conversation's K/V and up to four of the model's running states, none of it on the card. Under 512 tokens a conversation
+is read again instead, as is a Hy4-flash one with a picture. `--conversation-cache-mib` keeps several;
+`--conversation-cache-min-tokens` with a number no conversation reaches turns this off.
 
 With the RAM conversation cache enabled, continuing the latest turn does not
 park the same conversation again. On displacement the RAM cache can reuse an image that covers the outgoing tokens,

@@ -100,4 +100,95 @@ inline std::pair<size_t, size_t> pool_victim(const std::vector<std::vector<uint6
     return {vc, vi};
 }
 
+/// (Lapilli) The one place in RAM of a server of one slot with no conversation cache: which conversation it is for.
+///
+/// A request on another prefix takes the slot, and the conversation it displaces is read again at its next turn unless it was
+/// copied to RAM first.  The request that displaces it pays for the copy, which is worth it only if the conversation comes
+/// back.  A title, tags or suggestions asked beside a chat never do, nor do prompts that have nothing to do with one another:
+/// copied like the rest, two of them between two turns would push the chat out, and each would slow the next for nothing.
+/// What tells them apart:
+///
+///   KNOWN   a request went on with it, or came back to it: it will again;
+///   ASKED   its request came after a pause, a person's: a chat's first turn, most likely;
+///   ALONE   its request followed the one before at once, a program's: nobody knows.
+///
+///   * a known or an asked one goes to RAM, over one that is alone there, or no longer than it (up to kWorth times longer when
+///     a person opened it: an agent's helper does not push the agent out), or over any that a displaced conversation has
+///     overtaken (come back before it: that one is in use now, the other was left);
+///   * one that is alone goes there when the place is free or holds a shorter one of its kind, and not when the conversation
+///     in RAM is the one that comes back: it ran beside it;
+///   * an asked or alone one is a bet: after kBets of them dropped unused, no more until a conversation comes back;
+///   * under kShort tokens, reading again is as quick as the copies out and back.
+///
+/// Every conversation displaced leaves a mark, the length of its last turn and a hash of its tokens: one that was not kept is
+/// read again once when it comes back, and is known from then on.  Pure, so conv_cache_test.cpp walks the scenarios.
+class OnePlace {
+public:
+    static constexpr size_t kShort = 512, kWorth = 4, kMarks = 8;
+    static constexpr int kBets = 3;
+    static constexpr double kPauseMs = 2000;   ///< a request this long after the one before is a person's
+
+    struct Live {
+        const int32_t* ids;
+        size_t n, turn;   ///< its tokens (0: nothing live), and where its last turn ends
+    };
+
+    /// A request goes on with the live conversation, from one of its turns: nothing is displaced.
+    void goes_on() { live_ = Known; }
+
+    /// A request (`prompt`, `n` tokens; `asked`: it came after a pause) takes the slot from the live conversation.  `place`:
+    /// the tokens of the conversation in RAM, or of the one lent for its start (0: none).  `returns`: the request takes the
+    /// one in RAM back, and leaves the place free.  True: the live conversation is to go to RAM, in place of the one there.
+    bool displaces(const int32_t* prompt, size_t n, bool asked, const Live& live, size_t place, bool returns) {
+        const uint64_t now = ++clock_, back = came_back(prompt, n);
+        if (returns || back != 0) bets_ = kBets;
+        if (returns) place = 0;
+        if (place != 0 && back > kept_at_) overtaken_ = true;
+        bool keep = live.n >= kShort && (live_ == Known || bets_ > 0);
+        if (place == 0) keep = keep && (live_ != Alone || !returns);
+        else if (live_ != Alone) keep = keep && (there_ == Alone || overtaken_ || live.n * (person_ ? kWorth : 1) >= place);
+        else keep = keep && there_ == Alone && live.n > place;
+        if (keep) {
+            if (place != 0 && there_ != Known && bets_ > 0) --bets_;   // the one there leaves unused
+            there_ = live_;
+            overtaken_ = false;
+            kept_at_ = now;
+        }
+        if (live.n > 0) {
+            if (marks_.size() == kMarks) marks_.erase(marks_.begin());
+            marks_.push_back({live.turn, hash(live.ids, live.turn), now});
+        }
+        live_ = returns || back != 0 ? Known : asked ? Asked : Alone;
+        person_ = asked;
+        return keep;
+    }
+
+private:
+    struct Mark {
+        size_t tokens;
+        uint64_t hash, at;
+    };
+    static uint64_t hash(const int32_t* ids, size_t n) {
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < n; ++i) h = (h ^ (uint32_t) ids[i]) * 1099511628211ull;
+        return h;
+    }
+    /// When the conversation this prompt goes on with was displaced (0: none of the marks is its start); its marks go.
+    uint64_t came_back(const int32_t* prompt, size_t n) {
+        uint64_t at = 0;
+        for (size_t i = marks_.size(); i-- > 0;)
+            if (marks_[i].tokens > 0 && marks_[i].tokens < n && marks_[i].hash == hash(prompt, marks_[i].tokens)) {
+                at = std::max(at, marks_[i].at);
+                marks_.erase(marks_.begin() + (std::ptrdiff_t) i);
+            }
+        return at;
+    }
+    enum Who { Alone, Asked, Known };
+    Who live_ = Alone, there_ = Alone;   // the live conversation, the one in RAM
+    bool person_ = false, overtaken_ = false;
+    int bets_ = kBets;
+    uint64_t clock_ = 0, kept_at_ = 0;
+    std::vector<Mark> marks_;   // oldest first
+};
+
 }  // namespace basalt::program::conv_cache

@@ -152,6 +152,8 @@ protected:
     bool starts_with(const std::vector<int32_t>& pre, const std::vector<ImgKey>& pre_imgs);
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
+    /// (Lapilli) Whether the live conversation, displaced, is to go to the one place in RAM (Runtime::untiered).
+    bool takes_place();
     Flow restore();
     Flow parse();
     Flow prepare_prompt();

@@ -14,14 +14,19 @@
 //      newest point stays, as before);
 //   5. the policy is pure: the same stamps, the same victim;
 //   6. a pool shared by every chain: sized by its bytes, never past what the chains can hold, and its victim the least
-//      recently used checkpoint across the chains, a chain's root only when nothing else is left.
+//      recently used checkpoint across the chains, a chain's root only when nothing else is left;
+//   7. (Lapilli) the one place in RAM of a one-slot server: a chat keeps it through the titles and tags asked beside it, a
+//      chat that took over gets it, a longer one is not lost to shorter ones, and prompts that never come back stop paying.
 #include "basalt/program/conv_cache.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <numeric>
 #include <vector>
 
 using basalt::program::conv_cache::eviction_victim;
+using basalt::program::conv_cache::OnePlace;
 using basalt::program::conv_cache::pool_checkpoints;
 using basalt::program::conv_cache::pool_victim;
 
@@ -30,6 +35,53 @@ int g_fail = 0;
 void check(bool ok, const char* what) {
     std::printf("  %-66s %s\n", what, ok ? "ok" : "FAIL");
     if (!ok) ++g_fail;
+}
+
+/// The server's side of OnePlace: the live conversation and the one in RAM, by their tokens; what a request finds there is
+/// what request_restore.cpp finds (the live conversation first, then the one in RAM, else nothing).
+struct OneSlot {
+    struct Chat {
+        std::vector<int32_t> ids;
+        size_t turn = 0;
+    };
+    OnePlace place;
+    Chat live, ram;
+    int copies = 0;
+
+    static bool starts(const Chat& c, const std::vector<int32_t>& prompt) {
+        return c.turn > 0 && c.turn < prompt.size() && std::equal(c.ids.begin(), c.ids.begin() + (std::ptrdiff_t) c.turn, prompt.begin());
+    }
+    /// A request on `prompt` that writes `reply` tokens, after a pause (`asked`) or not; returns the tokens it read.
+    size_t ask(std::vector<int32_t>& prompt, int reply = 40, bool asked = false) {
+        size_t read = prompt.size();
+        if (starts(live, prompt)) {
+            read -= live.turn;
+            place.goes_on();
+        } else {
+            const bool returns = starts(ram, prompt);
+            if (returns) read -= ram.turn;
+            const size_t there = ram.ids.size();
+            Chat back;
+            if (returns) std::swap(back, ram);
+            if (place.displaces(prompt.data(), prompt.size(), asked, {live.ids.data(), live.ids.size(), live.turn}, there, returns)) {
+                ram = live;
+                ++copies;
+            }
+        }
+        live.turn = prompt.size() - 1;
+        for (int i = 0; i < reply; ++i) prompt.push_back((int32_t) (prompt.size() * 31 % 977));
+        live.ids = prompt;
+        return read;
+    }
+};
+std::vector<int32_t> words(int32_t seed, size_t n) {
+    std::vector<int32_t> v(n);
+    std::iota(v.begin(), v.end(), seed * 100000);
+    return v;
+}
+void say(std::vector<int32_t>& chat, int32_t seed, size_t n) {
+    const std::vector<int32_t> more = words(seed, n);
+    chat.insert(chat.end(), more.begin(), more.end());
 }
 }  // namespace
 
@@ -100,6 +152,135 @@ int run_conv_cache_test() {
         check(r.first == 2 && r.second == 0, "only roots left: the least recently used root");
         const auto e = pool_victim({{}, {}});
         check(e.first == 2, "every chain empty: none");
+    }
+    {   // a chat with titles, tags and suggestions asked after each answer, all on their own
+        OneSlot s;
+        std::vector<int32_t> chat = words(1, 3000);
+        size_t again = 0;
+        for (int turn = 0; turn < 5; ++turn) {
+            const size_t read = s.ask(chat);
+            if (turn > 0) again = std::max(again, read);
+            for (int k = 0; k < 3; ++k) {
+                std::vector<int32_t> side = words(100 + 10 * turn + k, 600);
+                s.ask(side, 8);
+            }
+            say(chat, 50 + turn, 40);
+        }
+        check(again < 100 && s.copies == 5, "one slot: three requests beside the chat between two turns cost it nothing");
+    }
+    {   // prompts that have nothing to do with one another
+        OneSlot s;
+        for (int k = 0; k < 40; ++k) {
+            std::vector<int32_t> one = words(200 + k, 1000 + (size_t) (k * 977 % 3000));
+            s.ask(one);
+        }
+        check(s.copies == 1 + OnePlace::kBets, "one slot: prompts that never come back stop being copied");
+        std::vector<int32_t> chat = words(1, 2000), side = words(2, 700);
+        s.ask(chat);
+        s.ask(side);
+        say(chat, 3, 40);
+        check(s.ask(chat) == 2080 && (s.ask(side = words(4, 700)), say(chat, 5, 40), s.ask(chat)) == 81,
+              "one slot: a chat after them is read again once, then kept");
+    }
+    {   // a person's chats, a title asked by the program after each answer
+        OneSlot s;
+        const auto title = [&s](int k) { std::vector<int32_t> t = words(600 + k, 900); s.ask(t, 8); };
+        std::vector<int32_t> old = words(1, 4000), chat = words(2, 1500), longer = words(3, 30000), question = words(4, 1500);
+        size_t second = 0;
+        for (std::vector<int32_t>* c : {&old, &chat})
+            for (int turn = 0; turn < 3; ++turn) {
+                const size_t read = s.ask(*c, 40, true);
+                if (turn > 0) second = std::max(second, read);
+                title(turn);
+                say(*c, 50 + turn, 40);
+            }
+        check(second == 81, "one slot: a new chat's first turn takes the place of the chat before it");
+        s.ask(longer, 40, true);
+        title(7);
+        say(longer, 60, 40);
+        s.ask(longer, 40, true);
+        title(8);
+        s.ask(question, 40, true);
+        title(9);
+        say(longer, 61, 40);
+        check(s.ask(longer, 40, true) == 81, "one slot: a short question in between does not cost a chat many times longer");
+    }
+    {   // a person who asks each question in a new chat
+        OneSlot s;
+        for (int k = 0; k < 20; ++k) {
+            std::vector<int32_t> one = words(300 + k, 1500), side = words(400 + k, 900);
+            s.ask(one, 40, true);
+            s.ask(side, 8);
+        }
+        check(s.copies == 1 + OnePlace::kBets, "one slot: questions that never go on stop being copied");
+    }
+    {   // a long chat left for another one
+        OneSlot s;
+        std::vector<int32_t> old = words(1, 20000), side = words(2, 700);
+        s.ask(old);
+        say(old, 3, 40);
+        s.ask(old);
+        s.ask(side);
+        std::vector<int32_t> chat = words(4, 1500);
+        std::vector<size_t> read;
+        for (int turn = 0; turn < 4; ++turn) {
+            read.push_back(s.ask(chat));
+            s.ask(side = words(10 + turn, 700));
+            say(chat, 20 + turn, 40);
+        }
+        check(read[1] == 1580 && read[2] == 81 && read[3] == 81, "one slot: a chat that comes back first takes the place of the old one");
+    }
+    {   // an agent, then two helpers of several steps each, one after the other, before its next step
+        OneSlot s;
+        std::vector<int32_t> agent = words(1, 20000);
+        s.ask(agent);
+        say(agent, 2, 40);
+        s.ask(agent);
+        for (int h = 0; h < 2; ++h) {
+            std::vector<int32_t> helper = words(10 + h, 3000);
+            for (int step = 0; step < 3; ++step) {
+                s.ask(helper);
+                say(helper, 20 + 10 * h + step, 4000);
+            }
+        }
+        say(agent, 3, 40);
+        check(s.ask(agent) == 81, "one slot: an agent is not lost to its helpers, shorter and never come back to");
+    }
+    {   // three programs by turns, one of them much longer
+        OneSlot s;
+        std::vector<int32_t> chat[3] = {words(1, 12000), words(2, 4000), words(3, 4000)};
+        size_t longest = 0;
+        for (int turn = 0; turn < 5; ++turn)
+            for (int k = 0; k < 3; ++k) {
+                const size_t read = s.ask(chat[k]);
+                if (turn > 0 && k == 0) longest = std::max(longest, read);
+                say(chat[k], 100 + 10 * turn + k, 40);
+            }
+        check(longest == 81, "one slot: of three by turns, the one that costs most to read again is kept");
+    }
+    {   // two people, by turns
+        OneSlot s;
+        std::vector<int32_t> a = words(1, 1500), b = words(2, 1500);
+        std::vector<size_t> read;
+        for (int turn = 0; turn < 4; ++turn) {
+            read.push_back(s.ask(a));
+            read.push_back(s.ask(b));
+            say(a, 10 + turn, 40);
+            say(b, 20 + turn, 40);
+        }
+        check(read[2] == 81 && read[3] == 1580 && read[4] == 81 && read[5] == 81 && read[6] == 81 && read[7] == 81,
+              "one slot: two chats by turns are both kept from the third round on");
+    }
+    {
+        OneSlot s;
+        std::vector<int32_t> small = words(1, 300), side = words(2, 300);
+        s.ask(small);
+        s.ask(side);
+        say(small, 3, 40);
+        s.ask(small);
+        check(s.copies == 0, "one slot: a short conversation is read again, as quick as its copies");
+        OnePlace none;
+        check(!none.displaces(small.data(), small.size(), true, {nullptr, 0, 0}, 0, false), "one slot: nothing live, nothing to keep");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

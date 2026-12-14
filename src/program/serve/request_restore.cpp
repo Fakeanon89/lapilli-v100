@@ -60,6 +60,27 @@ void Request::respell_prompt() {
     n = grown;
 }
 
+// ---- (Lapilli) whether the live conversation is to go to the one place in RAM (Runtime::untiered) as this request starts:
+// not when the request goes on with it, from its end or from any of its turns (an edited or rewritten history, a client that
+// drops the thinking: the other branch is seldom asked for again), else as conv_cache::OnePlace has it
+bool Request::takes_place() {
+    using Place = basalt::program::conv_cache::OnePlace;
+    const double paused = runtime_.gap_idle_ms - std::exchange(runtime_.place_idle_ms, runtime_.gap_idle_ms);
+    size_t root = 0, turn = 0;
+    for (const ConvCheckpoint& c : runtime_.checks) {
+        size_t& end = c.source == ConvCheckpoint::kRoot ? root : turn;
+        end = std::max(end, c.ids.size());
+    }
+    if (!incoming && slot_source < 0 && resume > (int64_t) root) {
+        runtime_.place.goes_on();
+        return false;
+    }
+    const size_t held = runtime_.live_ok ? runtime_.live.size() : 0;
+    const size_t there = incoming ? incoming->live.ids.size() : runtime_.conversations->untiered_tokens();
+    return runtime_.place.displaces(ids32.data(), ids32.size(), paused >= Place::kPauseMs,
+                                    {runtime_.live.data(), held, turn > 0 && turn <= held ? turn : held}, there, incoming && !incoming_lent);
+}
+
 Flow Request::restore() {
     runtime_.ckd_finish();   // a save that a request left behind (an error, a cancel) lands before anything moves
     runtime_.cur = ids;
@@ -242,7 +263,8 @@ Flow Request::restore() {
             // would continue goes back to the cache, the live one stays as it is (a batch slot's request ends
             // in its prompt read, which hands the slot back)
             if ((runtime_.stop_req.load() || runtime_.stdin_lost.load()) && !in_slot && runtime_.admit_slot < 0) {
-                if (incoming && incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+                if (incoming && incoming->from_slot)
+                    runtime_.conversations->put_slot(std::move(*incoming), std::max<size_t>(runtime_.bs.size(), 1));
                 else if (incoming) (void) runtime_.conversations->put(std::move(*incoming));
                 basalt::log::info("basalt serve", "RAM wait: the request was stopped after %.1f s",
                                   waited() / 1000.0);
@@ -323,9 +345,9 @@ Flow Request::restore() {
     // Preserve the outgoing branch before any checkpoint rewind, reset,
     // or incoming restore overwrites the positional state it requires.
     if (const Flow flow = make_room(); flow != Flow::proceed) return flow;
-    const bool untiered = runtime_.bs.size() == 1 && !runtime_.conversations->enabled() && !runtime_.disk.enabled();
-    const bool skip_untiered = untiered && incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
-        basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
+    const bool untiered = runtime_.untiered();
+    const bool skip_untiered = untiered && (!takes_place() || (incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
+        basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens)));
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
     if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
         !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
@@ -407,7 +429,7 @@ Flow Request::restore() {
         if (incoming->from_slot) {
             // Keep the displaced conversation in the sole untiered slot if it was parked successfully.
             if (!untiered || runtime_.conversations->slot_size() == 0)
-                runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+                runtime_.conversations->put_slot(std::move(*incoming), std::max<size_t>(runtime_.bs.size(), 1));
         } else (void) runtime_.conversations->put(std::move(*incoming));
     } else if (incoming) {
         runtime_.live = std::move(incoming->live.ids);

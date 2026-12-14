@@ -45,18 +45,31 @@ struct PooledAlloc {
     PooledAlloc() = default;
     template <class U>
     PooledAlloc(const PooledAlloc<U>&) noexcept {}
+    /// (Lapilli) While one lives (and is `on`), this thread's large blocks are never the reserved ones: what a conversation
+    /// moved to RAM holds, when the reserve is one chain's.  With the reserved blocks in it, the checkpoints of the
+    /// conversation being served would land on ordinary memory, each save made at once, on the request's path, instead of
+    /// beside the writing (CheckpointDeferral::save).
+    struct Ordinary {
+        explicit Ordinary(bool on) : before(flag()) { flag() = on || before; }
+        ~Ordinary() { flag() = before; }
+        Ordinary(const Ordinary&) = delete;
+        Ordinary& operator=(const Ordinary&) = delete;
+        static bool& flag() { static thread_local bool f = false; return f; }
+        const bool before;
+    };
     T* allocate(size_t n) {
         const size_t bytes = n * sizeof(T);
         if (bytes >= kMinBytes) {
+            const bool ordinary = Ordinary::flag();
             Pool& p = pool();
             std::lock_guard<std::mutex> lk(p.mu);
             size_t at = p.blocks.size();   // a locked block of this size first, else any
             for (size_t i = 0; i < p.blocks.size(); ++i) {
-                if (p.blocks[i].bytes != bytes) continue;
+                if (p.blocks[i].bytes != bytes || (ordinary && in(p.reserved, p.blocks[i].ptr))) continue;
                 if (locked_at(p, p.blocks[i].ptr)) { at = i; break; }
                 if (at == p.blocks.size()) at = i;
             }
-            if (at == p.blocks.size()) {   // else the smallest reserved piece that holds it, a locked one first
+            if (at == p.blocks.size() && !ordinary) {   // else the smallest reserved piece that holds it, a locked one first
                 for (size_t i = 0; i < p.blocks.size(); ++i) {
                     const Block& c = p.blocks[i];
                     if (c.bytes < bytes || !in(p.reserved, c.ptr)) continue;
@@ -170,6 +183,12 @@ struct PooledAlloc {
             p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) i);
         }
         return n;
+    }
+    /// (Lapilli) Whether `ptr` is in one of the blocks reserved for checkpoints.
+    static bool reserved(const void* ptr) {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lk(p.mu);
+        return in(p.reserved, ptr) != nullptr;
     }
     /// The bytes of the blocks page-locked now, in the pool or held by checkpoints.
     static size_t locked_bytes() {
@@ -534,6 +553,9 @@ public:
         forget(out);
         return out;
     }
+
+    /// (Lapilli) The tokens of the one-slot park (0: none).
+    size_t untiered_tokens() const { return enabled() || entries_.empty() ? 0 : entries_.back().live.ids.size(); }
 
     // Release the old one-slot park before allocating its replacement.
     bool drop_untiered_park() {
