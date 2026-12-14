@@ -484,7 +484,7 @@ if(BASALT_MODEL_QWEN35 OR BASALT_MODEL_QWEN35MOE)
 add_library(dense STATIC src/dense/model.cpp src/dense/forward.cpp src/dense/session.cpp src/dense/stage.cpp
             src/dense/hgemm.cpp)
 target_include_directories(dense PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
-target_link_libraries(dense PUBLIC model kernels head_index window_gemm mmq prefill_fp4 prefill_fp8 core warnings ${_gpu_runtime_target}
+target_link_libraries(dense PUBLIC model kernels head_index window_gemm mmq prefill_direct_product_v70 prefill_fp4 prefill_fp8 core warnings ${_gpu_runtime_target}
                       ${_gpu_blas_target})
 add_library(model_qwen35 STATIC src/models/qwen35/adapter.cpp)
 target_include_directories(model_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
@@ -1452,12 +1452,13 @@ target_link_libraries(prompt_f16_parity PRIVATE kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME prompt_f16_parity COMMAND prompt_f16_parity)
 set_tests_properties(prompt_f16_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 if(TARGET dense)
-  # (Lapilli, V100) the prompt chunks' NVFP4 products on cuBLAS's FP16 tensor cores keep a row's bits whatever its chunk
+  # (Lapilli, V100) the prompt chunks' products on the FP16 tensor cores keep a row's bits, from the matrices' FP16 images
+  # (and on the matrices' own blocks), whatever its chunk
   add_executable(dense_hgemm_rows_parity tests/dense/hgemm_rows_parity.cpp)
   target_include_directories(dense_hgemm_rows_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
   target_link_libraries(dense_hgemm_rows_parity PRIVATE dense ${_gpu_runtime_target})
   basalt_gpu_test(NAME dense_hgemm_rows_parity COMMAND dense_hgemm_rows_parity)
-  set_tests_properties(dense_hgemm_rows_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  set_tests_properties(dense_hgemm_rows_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
   # (Lapilli, V100) the drafter's pick through the index of a Q8_0 head: against the index searched on the host
   add_executable(dense_head_index_parity tests/dense/head_index_parity.cpp)
   target_include_directories(dense_head_index_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
@@ -2513,6 +2514,11 @@ add_library(prefill_moe_v70 STATIC src/prefill/moe_v70.cu)
 target_include_directories(prefill_moe_v70 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(prefill_moe_v70 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 target_link_libraries(prefill_moe_v70 PUBLIC core ${_gpu_runtime_target})
+# (Lapilli, V100) a prompt chunk's products that read their matrices' Q8_0 or NVFP4 blocks themselves
+add_library(prefill_direct_product_v70 STATIC src/prefill/direct_product_v70.cu)
+target_include_directories(prefill_direct_product_v70 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(prefill_direct_product_v70 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
+target_link_libraries(prefill_direct_product_v70 PUBLIC core ${_gpu_runtime_target})
 if(BUILD_TESTING)
   add_executable(moe_v70_test tests/prefill/moe_v70_test.cu)
   target_link_libraries(moe_v70_test PRIVATE prefill_moe_v70 mmq ggml_quants ${_gpu_runtime_target})

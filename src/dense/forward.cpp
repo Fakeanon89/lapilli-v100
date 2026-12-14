@@ -310,15 +310,16 @@ void prod_swiglu(Model& m, const Linear& gate, const Linear& up, const float* x,
 uint16_t* residual(ChunkScratch& b) { return reinterpret_cast<uint16_t*>(b.x); }
 
 // (Lapilli, V100) a prompt chunk's NVFP4 and Q8_0 products run on cuBLAS's FP16 tensor cores (hgemm.hpp) where that takes
-// less time than MMQ: the FP16 route decodes the whole matrix for each chunk and then runs its rows 256 at a time, at twice
-// MMQ's rate or more; MMQ reads the matrix as it is.  So the matrices that read the same rows take the route with the least
-// time by a count (Hgemm::faster): on the 27B, gate and up from some 190 rows, down from 288, everything from 384 on; a chunk
-// of 354 tokens read in 504 ms against 648 on MMQ, one of 809 in 819 against 1270 (and 16K at 1149 tok/s).  A row's bits: the
-// FP16 route keeps them whatever its chunk (ALGO4, dense_hgemm_rows_parity, 9/9 at the 27B's seven shapes); MMQ does not (0 to
-// 4 of 9 at six shapes: its stream-k split is sized by the chunk), so the choice adds no new dependence on the chunk.
+// less time than MMQ.  On a V100 that is everywhere but on a few rows (Hgemm::faster: up to 16, up to 48 of some matrices; a short
+// message of a conversation is such a chunk): the matrices that read the same rows are multiplied together from their own blocks,
+// or, in a wide chunk, decoded whole first, then run 256 rows at a time (Hgemm::products).  Either gives a row the same bits
+// whatever its chunk (dense_hgemm_rows_parity), which MMQ does not (0 to 4 chunks of 9 at six of the 27B's shapes: its stream-k
+// split is sized by the chunk).  On another card without FP4 tensor cores the decode is the only way, and a count says from what
+// width it pays.
 // Activations in FP16 rows instead of q8_1 blocks: the 27B's 100-block gate KLD 0.02281 against 0.02297.
 // BASALT_DENSE_HGEMM=0: MMQ only; =1: the FP16 route at every chunk size; BASALT_DENSE_HGEMM_ROWS=N: from N rows.
-int hgemm_min_rows() {   // -1: never; 0: by the count; N: from N rows
+// BASALT_DENSE_DIRECT=0 leaves the products on the matrices' own blocks out (hgemm.cpp).
+int hgemm_min_rows() {   // -1: never; 0: Hgemm::faster; N: from N rows
     static const int n = [] {
         const char* e = std::getenv("BASALT_DENSE_HGEMM");
         if (e != nullptr && e[0] == '0') return -1;
@@ -384,7 +385,8 @@ void gemm(Model& m, const Linear& l, float* y, int T, cudaStream_t s) {
         return;
     }
     if (m.f16_act && (l.type == kTypeNvfp4 || l.type == kTypeQ8_0)) {   // the activations chunk_act left in the FP16 image
-        m.hg->product(l.w, l.rows, l.cols, y, l.rows, T, s, l.type);
+        const Hgemm::Product p{l.w, l.rows, y};
+        m.hg->products(&p, 1, l.cols, T, s, l.type);
         return;
     }
     prefill::mmq::Product p;
@@ -409,7 +411,8 @@ void gemm(Model& m, const Linear& l, float* y, int T, cudaStream_t s) {
 void gemm_scaled(Model& m, const Linear& l, float* y, int T, cudaStream_t s) {
     const float* sc = post_scale(l);
     if (sc != nullptr && m.f16_act && (l.type == kTypeNvfp4 || l.type == kTypeQ8_0)) {   // the product's own scale
-        m.hg->product(l.w, l.rows, l.cols, y, l.rows, T, s, l.type, sc);
+        const Hgemm::Product p{l.w, l.rows, y, sc};
+        m.hg->products(&p, 1, l.cols, T, s, l.type);
         return;
     }
     gemm(m, l, y, T, s);
@@ -453,24 +456,36 @@ void chunk_act(Model& m, const float* x, std::initializer_list<const Linear*> ls
     chunk_act(m, x, ls.begin(), (int) ls.size(), T, s);
 }
 
-// the products y[i] = W_i . x of matrices that read the same rows x, in order, the activations readied for each run of one
-// type (`readied`: for the first run they are); `scaled`: by the matrices' scales (gemm_scaled)
 struct Read {
     const Linear* l;
     float* y;
 };
-void products(Model& m, const float* x, std::initializer_list<Read> rs, int T, cudaStream_t s, bool scaled, bool readied = false) {
-    const Read* r = rs.begin();
-    const size_t n = rs.size();
-    for (size_t i = 0; i < n; ++i) {
-        if (i == 0 ? !readied : r[i].l->type != r[i - 1].l->type) {
-            const Linear* run[4];
-            int k = 0;
-            while (i + (size_t) k < n && k < 4 && r[i + (size_t) k].l->type == r[i].l->type) run[k] = r[i + (size_t) k].l, ++k;
-            chunk_act(m, x, run, k, T, s);
-        }
+// the products y[i] = W_i . x of k matrices of one type from chunk_act's activations, on the FP16 route in as few launches as
+// may be; `scaled`: by the matrices' scales (gemm_scaled)
+void gemms(Model& m, const Read* r, int k, int T, cudaStream_t s, bool scaled) {
+    constexpr int kMost = 4;
+    const Linear& f = *r[0].l;
+    if (m.f16_act && (f.type == kTypeNvfp4 || f.type == kTypeQ8_0) && k <= kMost) {
+        Hgemm::Product p[kMost];
+        for (int i = 0; i < k; ++i) p[i] = {r[i].l->w, r[i].l->rows, r[i].y, scaled ? post_scale(*r[i].l) : nullptr};
+        m.hg->products(p, k, f.cols, T, s, f.type);
+        return;
+    }
+    for (int i = 0; i < k; ++i) {
         if (scaled) gemm_scaled(m, *r[i].l, r[i].y, T, s);
         else gemm(m, *r[i].l, r[i].y, T, s);
+    }
+}
+// the products of matrices that read the same rows x, in order, the activations readied for each run of one type (`readied`:
+// for the first run they are)
+void products(Model& m, const float* x, std::initializer_list<Read> rs, int T, cudaStream_t s, bool scaled, bool readied = false) {
+    const Read* r = rs.begin();
+    const int n = (int) rs.size();
+    for (int i = 0, k = 0; i < n; i += k) {
+        const Linear* run[4];
+        for (k = 0; i + k < n && k < 4 && r[i + k].l->type == r[i].l->type; ++k) run[k] = r[i + k].l;
+        if (i != 0 || !readied) chunk_act(m, x, run, k, T, s);
+        gemms(m, r + i, k, T, s, scaled);
     }
 }
 bool one_type(std::initializer_list<const Linear*> ls) {
@@ -1675,8 +1690,8 @@ void block_ctx_chunk(Model& m, SessionState& st, const float* dacc, int n, int64
     kernels::RopeSpec rope = block_rope(bd);
     for (size_t l = 0; l < bd.layers.size(); ++l) {
         const BlockDrafter::Layer& D = bd.layers[l];
-        gemm(m, D.k, b.k, n, s);
-        gemm(m, D.v, b.v, n, s);
+        const Read kv[2] = {{&D.k, b.k}, {&D.v, b.v}};
+        gemms(m, kv, 2, n, s, false);
         kernels::attn_qk_prepare(nullptr, b.k, b.v, nullptr, D.k_norm, bd.eps, rope, b.pos, n, 0, bd.n_kv, nullptr,
                                  st.dk[l], st.dv[l], pos, s, bd.head_dim, false, st.dctx_cap);
     }

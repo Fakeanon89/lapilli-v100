@@ -5,8 +5,13 @@
 // 1024 x 5120, and the 27B's other shapes), with random NVFP4 blocks (any E2M1 code, UE4M3 scales from a safe set), and at
 // Qwen3.6-35B-A3B's Q8_0 shapes (n_embd 2048) with random Q8_0 blocks (any int8, FP16 scales from a safe set);
 // BASALT_PARITY_SET=a3b runs those alone, =27b the NVFP4 ones. Also times the full chunk of each algorithm it tries.
+// The products on the matrices' own blocks (Hgemm::products, prefill/direct_product_v70.hpp) are held to the same bits: every
+// tile at 1 to 4096 rows from anywhere in the chunk, then the matrices the model launches together, with their scales, as the
+// engine's count picks their way and by each of the two.
 // Exit 77 without a GPU, 1 on the first difference.
 #include "dense/hgemm.hpp"
+#include "basalt/kernels/elementwise.hpp"
+#include "basalt/prefill/direct_product_v70.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
 #include <cuda_runtime.h>
@@ -36,6 +41,94 @@ struct Shape {
     const char* name;
     int type;   // ggml 40 (NVFP4) or 8 (Q8_0)
 };
+
+// a matrix's blocks, any codes and scales from a safe set
+std::vector<uint8_t> blocks_of(int64_t n, int64_t k, int type, std::mt19937& rng) {
+    const uint8_t scales[] = {0x28, 0x30, 0x34, 0x38, 0x3C, 0x40};   // UE4M3 0.125 .. 2
+    const uint16_t q8_scales[] = {0x1800, 0x1A66, 0x1C00, 0x1E00, 0x2133, 0x2400};   // FP16 2^-9 .. 2^-6
+    const bool q8 = type == 8;
+    const int64_t qk = q8 ? 32 : 64, bb = q8 ? 34 : 36, blocks = n * (k / qk);
+    std::vector<uint8_t> hw((size_t) (blocks * bb));
+    for (int64_t b = 0; b < blocks; ++b) {
+        uint8_t* blk = hw.data() + (size_t) (b * bb);
+        if (q8) {   // an FP16 scale, then 32 int8 (-127 .. 127)
+            const uint16_t d = q8_scales[rng() % 6];
+            std::memcpy(blk, &d, 2);
+            for (int j = 2; j < 34; ++j) blk[j] = (uint8_t) (int8_t) ((int) (rng() % 255) - 127);
+        } else {
+            for (int j = 0; j < 4; ++j) blk[j] = scales[rng() % 6];
+            for (int j = 4; j < 36; ++j) blk[j] = (uint8_t) (rng() & 0xFF);
+        }
+    }
+    return hw;
+}
+
+// The matrices the model launches together, from the same rows: what Hgemm::products gives by each way against their images'
+// products of the whole chunk.
+struct Group {
+    const char* name;
+    int type;
+    int64_t k;
+    std::vector<int64_t> n;
+};
+int64_t group_parity(basalt::dense::Hgemm& hg, const Group& g, std::mt19937& rng, cudaStream_t st) {
+    using Hgemm = basalt::dense::Hgemm;
+    std::normal_distribution<float> nd(0.f, 1.f);
+    std::vector<float> hx((size_t) (kFull * g.k));
+    for (float& v : hx) v = nd(rng);
+    float *dx = nullptr, *ds = nullptr;
+    ck(cudaMalloc((void**) &dx, hx.size() * 4), "cudaMalloc x");
+    ck(cudaMemcpy(dx, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice), "copy x");
+    const float hs[4] = {0.0123456f, 3.7f, 0.31f, 1.0f};
+    ck(cudaMalloc((void**) &ds, sizeof hs), "cudaMalloc s");
+    ck(cudaMemcpy(ds, hs, sizeof hs, cudaMemcpyHostToDevice), "copy s");
+    std::vector<Hgemm::Product> p;
+    std::vector<std::vector<float>> full;
+    hg.forget_scales();
+    hg.act(dx, kFull, g.k, st);
+    for (size_t i = 0; i < g.n.size(); ++i) {
+        const std::vector<uint8_t> hw = blocks_of(g.n[i], g.k, g.type, rng);
+        void* w = nullptr;
+        float* y = nullptr;
+        ck(cudaMalloc(&w, hw.size()), "cudaMalloc w");
+        ck(cudaMemcpy(w, hw.data(), hw.size(), cudaMemcpyHostToDevice), "copy w");
+        ck(cudaMalloc((void**) &y, (size_t) (kFull * g.n[i]) * 4), "cudaMalloc y");
+        p.push_back({w, g.n[i], y, i % 2 == 0 ? ds + i % 4 : nullptr});   // one in two without its scale, as gate and up
+        hg.product(w, g.n[i], g.k, y, g.n[i], kFull, st, g.type, p[i].scale);
+        full.emplace_back((size_t) (kFull * g.n[i]));
+        ck(cudaStreamSynchronize(st), "sync");
+        ck(cudaMemcpy(full[i].data(), y, full[i].size() * 4, cudaMemcpyDeviceToHost), "copy y");
+    }
+    int64_t off = 0, values = 0;
+    std::vector<float> part;
+    for (const Hgemm::Way way : {Hgemm::Way::Count, Hgemm::Way::Image, Hgemm::Way::Blocks}) {
+        hg.set_way(way);
+        for (const int64_t T : {1, 2, 31, 64, 100, 128, 129, 300, 512, 700, 1000, 1500}) {
+            const int64_t at = (int64_t) (rng() % (uint32_t) (kFull - T));
+            hg.act(dx + (size_t) (at * g.k), T, g.k, st);
+            hg.products(p.data(), (int) p.size(), g.k, T, st, g.type);
+            ck(cudaStreamSynchronize(st), "sync");
+            for (size_t i = 0; i < p.size(); ++i) {
+                part.resize((size_t) (T * g.n[i]));
+                ck(cudaMemcpy(part.data(), p[i].y, part.size() * 4, cudaMemcpyDeviceToHost), "copy y");
+                const float* ref = full[i].data() + (size_t) (at * g.n[i]);
+                for (size_t j = 0; j < part.size(); ++j) off += std::memcmp(&ref[j], &part[j], 4) != 0;
+                values += (int64_t) part.size();
+            }
+        }
+    }
+    hg.set_way(Hgemm::Way::Count);
+    std::printf("%-26s in one launch, by the count, by images, from the blocks: %lld of %lld values otherwise\n", g.name, (long long) off,
+                (long long) values);
+    std::fflush(stdout);
+    for (const Hgemm::Product& q : p) {
+        cudaFree(const_cast<void*>(q.w));
+        cudaFree(q.y);
+    }
+    cudaFree(dx);
+    cudaFree(ds);
+    return off;
+}
 
 }  // namespace
 
@@ -74,8 +167,6 @@ int main() {
     }
     std::mt19937 rng(20261124);
     std::normal_distribution<float> nd(0.f, 1.f);
-    const uint8_t scales[] = {0x28, 0x30, 0x34, 0x38, 0x3C, 0x40};   // UE4M3 0.125 .. 2
-    const uint16_t q8_scales[] = {0x1800, 0x1A66, 0x1C00, 0x1E00, 0x2133, 0x2400};   // FP16 2^-9 .. 2^-6
     cudaStream_t st = nullptr;
     ck(cudaStreamCreate(&st), "cudaStreamCreate");
     bool default_same = true;
@@ -87,20 +178,7 @@ int main() {
     const bool sweep = ao != nullptr && std::strcmp(ao, "all") == 0;
     const int algo_only = ao && !sweep ? (std::atoi(ao) == 99 ? 99 : 100 + std::atoi(ao)) : -1;
     for (const Shape& sh : shapes) {
-        const bool q8 = sh.type == 8;
-        const int64_t qk = q8 ? 32 : 64, bb = q8 ? 34 : 36, blocks = sh.n * (sh.k / qk);
-        std::vector<uint8_t> hw((size_t) (blocks * bb));
-        for (int64_t b = 0; b < blocks; ++b) {
-            uint8_t* blk = hw.data() + (size_t) (b * bb);
-            if (q8) {   // an FP16 scale, then 32 int8 (-127 .. 127)
-                const uint16_t d = q8_scales[rng() % 6];
-                std::memcpy(blk, &d, 2);
-                for (int j = 2; j < 34; ++j) blk[j] = (uint8_t) (int8_t) ((int) (rng() % 255) - 127);
-            } else {
-                for (int j = 0; j < 4; ++j) blk[j] = scales[rng() % 6];
-                for (int j = 4; j < 36; ++j) blk[j] = (uint8_t) (rng() & 0xFF);
-            }
-        }
+        const std::vector<uint8_t> hw = blocks_of(sh.n, sh.k, sh.type, rng);
         std::vector<float> hx((size_t) (kFull * sh.k));
         for (float& v : hx) v = nd(rng);
         void* dw = nullptr;
@@ -173,6 +251,39 @@ int main() {
                         2.0 * (double) kFull * (double) sh.n * (double) sh.k / (ms * 1e-3) / 1e12, same, total,
                         first_diff.empty() ? "" : " ; first: ", first_diff.c_str());
             std::fflush(stdout);
+        }
+        // the products on the matrix's own blocks, every tile, against the engine's algorithm on its image; then their time
+        {
+            namespace v70 = basalt::prefill::v70;
+            const v70::Blocks form = sh.type == 40 ? v70::Blocks::NVFP4 : v70::Blocks::Q8_0;
+            hg.set_algo(engine_algo);
+            hg.act(dx, kFull, sh.k, st);
+            hg.product(dw, sh.n, sh.k, dy, sh.n, kFull, st, sh.type);
+            ck(cudaStreamSynchronize(st), "sync");
+            ck(cudaMemcpy(full.data(), dy, full.size() * 4, cudaMemcpyDeviceToHost), "copy y");
+            uint16_t* x16 = nullptr;
+            ck(cudaMalloc((void**) &x16, hx.size() * 2), "cudaMalloc x16");
+            basalt::kernels::f32_to_f16_sat(dx, x16, kFull * sh.k, st);
+            for (int tile = 0; tile < v70::direct_tiles(); ++tile) {
+                const v70::DirectMatrix m{dw, dys, sh.n, sh.n};
+                if (v70::direct_tile_blocks(tile) != form || !v70::direct_takes(tile, x16, &m, 1, sh.k)) continue;
+                int64_t other = 0, values = 0;
+                for (const int64_t M : {1, 2, 7, 16, 17, 31, 33, 64, 100, 128, 129, 257, 300, 511, 1000, 2048, 4096}) {
+                    const int64_t at = M == kFull ? 0 : (int64_t) (rng() % (uint32_t) (kFull - M));
+                    ck(cudaMemsetAsync(dys, 0xFF, (size_t) (M * sh.n) * 4, st), "memset");
+                    v70::direct_product(tile, x16 + (size_t) (at * sh.k), &m, 1, M, sh.k, st);
+                    ck(cudaStreamSynchronize(st), "sync");
+                    ck(cudaMemcpy(part.data(), dys, (size_t) (M * sh.n) * 4, cudaMemcpyDeviceToHost), "copy ys");
+                    const float* ref = full.data() + (size_t) (at * sh.n);
+                    for (int64_t i = 0; i < M * sh.n; ++i) other += std::memcmp(&ref[i], &part[(size_t) i], 4) != 0;
+                    values += M * sh.n;
+                }
+                default_same = default_same && other == 0;
+                std::printf("%-26s from its own blocks, %s: %s (%lld of %lld values otherwise)\n", sh.name, v70::direct_tile_name(tile),
+                            other == 0 ? "the same bits" : "OTHER BITS", (long long) other, (long long) values);
+                std::fflush(stdout);
+            }
+            cudaFree(x16);
         }
         // the matrix cut into slices of weight rows, and its scale as the product's own: the bits of the whole product, and of
         // one scaled after.  BASALT_PARITY_SLICES=1 times the slice sizes; unset, the engine's alone is checked
@@ -357,6 +468,14 @@ int main() {
         cudaFree(dy);
         cudaFree(dys);
     }
+    // the 27B's and the A3B's matrices as a chunk launches them
+    const Group groups[] = {{"27b gate + up", 40, 5120, {17408, 17408}}, {"27b qkv + z", 40, 5120, {10240, 6144}},
+                            {"27b q + k + v", 40, 5120, {12288, 1024, 1024}}, {"27b k + v", 40, 5120, {1024, 1024}},
+                            {"a3b qkv + z", 8, 2048, {8192, 4096}}, {"a3b q + k + v", 8, 2048, {8192, 512, 512}},
+                            {"a3b shared gate + up", 8, 2048, {512, 512}}, {"four matrices", 8, 2048, {512, 64, 1024, 192}}};
+    for (const Group& g : groups)
+        if (!set || (std::strcmp(set, "a3b") == 0 ? g.type == 8 : std::strcmp(set, "27b") == 0 ? g.type == 40 : true))
+            default_same = group_parity(hg, g, rng, st) == 0 && default_same;
     cudaStreamDestroy(st);
     std::printf(default_same ? "RESULT: a row's bits do not depend on its chunk (the engine's algorithm %d)\n"
                              : "RESULT: DIFFERENT bits across chunk sizes with the engine's algorithm %d\n", engine_algo);

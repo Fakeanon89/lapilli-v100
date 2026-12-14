@@ -6,6 +6,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/log.hpp"
+#include "basalt/prefill/direct_product_v70.hpp"
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
@@ -18,6 +19,16 @@ namespace basalt::dense {
 namespace {
 constexpr int kTypeNvfp4 = 40;              // ggml NVFP4: 64 values in a 36-byte block (4 UE4M3 scales, 32 bytes of E2M1)
 constexpr int kTypeQ8_0 = 8;                // ggml Q8_0: 32 values in a 34-byte block (an FP16 scale, 32 int8)
+
+// BASALT_DENSE_DIRECT (read once; default 1): the products on the matrices' own blocks; 0: each matrix decoded first, and short
+// chunks on MMQ
+bool direct_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("BASALT_DENSE_DIRECT");
+        return !(e && *e == '0');
+    }();
+    return on;
+}
 
 }  // namespace
 
@@ -80,14 +91,19 @@ void Hgemm::swiglu_act(const float* g, const float* u, const float* sg, const fl
     kernels::swiglu_scaled_f16(g, u, sg, su, x_, T * width, stream);
 }
 
+void Hgemm::ask_card() {
+    if (sms_ != 0) return;
+    int dev = 0, major = 0, minor = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&sms_, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || sms_ <= 0)
+        sms_ = 80;   // a V100's
+    volta_ = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+             cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess && major == 7 && minor < 5;
+}
+
 Hgemm::Slices Hgemm::slices(int64_t rows, int64_t T) {
     const uint64_t key = ((uint64_t) rows << 24) | (uint64_t) T;
     if (const auto it = slices_.find(key); it != slices_.end()) return it->second;
-    if (sms_ == 0) {
-        int dev = 0;
-        if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&sms_, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || sms_ <= 0)
-            sms_ = 80;   // a V100's
-    }
+    ask_card();
     constexpr int64_t kTile = 128, kTileT = 256;
     constexpr double kCall = 0.03;                    // a call more, in rounds
     constexpr double kSpread = 0.25;                  // a round over kWide tiles of weight rows or more: that much longer, ..
@@ -112,21 +128,70 @@ Hgemm::Slices Hgemm::slices(int64_t rows, int64_t T) {
     return slices_.emplace(key, Slices{best * kTile, least}).first->second;
 }
 
-bool Hgemm::faster(int type, const int64_t* rows, int n, int64_t cols, int64_t T) {
-    // ms, on a V100 at its full clocks: a round of the SMs, a tile of each along `cols`; the decode to FP16 (bytes written per
-    // ms); a call of the two kernels
+double Hgemm::image_ms(int type, int64_t rows, int64_t cols, int64_t T) {
+    // on a V100 at its full clocks: a round of the SMs, a tile of each along `cols`; the decode to FP16 (bytes written per ms); a
+    // call of the two kernels.  (A V100 itself: as timed beside the products on the blocks, nothing in its caches)
     constexpr double kRound = 0.02, kRoundPerCol = 0.052 / 1024.0, kCall = 0.02, kDecodeFp4 = 560e6, kDecodeQ8 = 460e6;
+    const double rounds = slices(rows, T).rounds, decode = 2.0 * (double) rows * (double) cols / (type == kTypeNvfp4 ? kDecodeFp4 : kDecodeQ8);
+    return volta_ ? 0.01 + decode + rounds * 57e-6 * (double) cols : kCall + decode + rounds * (kRound + kRoundPerCol * (double) cols);
+}
+
+bool Hgemm::own_blocks(const int64_t* rows, int n, int64_t cols) {
+    ask_card();
+    bool whole = volta_ && direct_on() && cols % 64 == 0;
+    for (int i = 0; i < n; ++i) whole = whole && rows[i] % 64 == 0;
+    return whole;
+}
+
+bool Hgemm::faster(int type, const int64_t* rows, int n, int64_t cols, int64_t T) {
+    if (own_blocks(rows, n, cols)) {
+        // MMQ ends first on a few rows: it takes 16 in the time of one.  Up to 48, where the launch here would give an SM one block at
+        // most, for each block walks through all of `cols` and MMQ shares them out between the SMs.
+        int64_t blocks = 0;
+        for (int i = 0; i < n; ++i) blocks += rows[i] / 64;
+        return T > 48 || (T > 16 && blocks > sms_);
+    }
     // MMQ: operations per ms, and what a product takes besides
     constexpr double kMmqFp4 = 38e9, kMmqQ8 = 30e9, kMmqCall = 0.03;
     constexpr double kMargin = 0.95;   // MMQ keeps a tie
-    const bool fp4 = type == kTypeNvfp4;
     double here = 0.0, mmq = 0.0;
     for (int i = 0; i < n; ++i) {
-        const double values = (double) rows[i] * (double) cols;
-        here += kCall + 2.0 * values / (fp4 ? kDecodeFp4 : kDecodeQ8) + slices(rows[i], T).rounds * (kRound + kRoundPerCol * (double) cols);
-        mmq += kMmqCall + 2.0 * values * (double) T / (fp4 ? kMmqFp4 : kMmqQ8);
+        here += image_ms(type, rows[i], cols, T);
+        mmq += kMmqCall + 2.0 * (double) rows[i] * (double) cols * (double) T / (type == kTypeNvfp4 ? kMmqFp4 : kMmqQ8);
     }
     return here < kMargin * mmq;
+}
+
+void Hgemm::products(const Product* p, int n, int64_t cols, int64_t T, void* stream, int type) {
+    namespace v70 = prefill::v70;
+    const v70::Blocks form = type == kTypeNvfp4 ? v70::Blocks::NVFP4 : v70::Blocks::Q8_0;
+    for (int at = 0, k = 0; at < n; at += k) {
+        k = std::min(n - at, v70::kDirectMatrices);
+        int64_t rows[v70::kDirectMatrices], tiled = 0;
+        v70::DirectMatrix m[v70::kDirectMatrices];
+        double image = 0.0;
+        for (int i = 0; i < k; ++i) {
+            const Product& q = p[at + i];
+            rows[i] = q.rows;
+            tiled += q.rows;
+            m[i] = {q.w, q.y, q.rows, q.rows, q.scale ? scale_of(q.scale) : 1.0f};
+            image += image_ms(type, q.rows, cols, T);
+        }
+        bool blocks = way_ != Way::Image && T == x_rows_ && cols == x_cols_ && own_blocks(rows, k, cols);
+        const int tile = v70::direct_tile(form, m, k, T);
+        if (blocks && way_ == Way::Count) {
+            // a launch; the SMs take its blocks two at a time, a last one alone in 0.8 of the time of two, as long as `cols`
+            constexpr double kCall = 0.01, kTwo128 = 76e-6, kTwo64 = 46e-6, kAlone = 0.8;
+            const int64_t wide = v70::direct_tile_rows(tile), most = ((T + 127) / 128 * (tiled / wide) + sms_ - 1) / sms_;   // blocks an SM
+            const double twos = (double) (most / 2) + kAlone * (double) (most % 2);
+            blocks = kCall + twos * (double) cols * (wide == 128 ? kTwo128 : kTwo64) < image;
+        }
+        if (blocks && v70::direct_takes(tile, x_, m, k, cols)) {
+            v70::direct_product(tile, x_, m, k, T, cols, stream);
+            continue;
+        }
+        for (int i = 0; i < k; ++i) product(p[at + i].w, rows[i], cols, p[at + i].y, rows[i], T, stream, type, p[at + i].scale);
+    }
 }
 
 float Hgemm::scale_of(const float* p) {
