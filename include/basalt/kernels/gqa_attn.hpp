@@ -95,6 +95,37 @@ struct GqaSeg {
 void gqa_decode_attn_segs(const float* q, int n_head, int n_kv, const GqaSeg* segs, int n_seg, float* scratch,
                           int64_t max_cells, float* out, void* stream, const float* gate_q = nullptr,
                           uint16_t* gated16 = nullptr);
+/// Device-resident segment geometry shared across all attention layers of one batch window.
+struct AttnBatchMeta {
+    int32_t n = 0;
+    int32_t row0[kWindowSegsMax + 1] = {};
+    int32_t tile0[kWindowSegsMax + 1] = {};
+    int32_t pos0[kWindowSegsMax] = {};
+    const uint32_t* tree_mask[kWindowSegsMax] = {};
+};
+/// One segment's KV cache addresses for one attention layer (packed [segment][layer] on device at stride `kv_stride`).
+struct AttnSegKv {
+    uint16_t* kc = nullptr;
+    uint16_t* vc = nullptr;
+    KvInt8 q8 = {};
+    KvFar far_kv = {};
+};
+/// (Lapilli) What picks the kernel of a launch over a device table and cannot be read there; a captured graph holds the kernel, so its
+/// key needs bits(). Without a default: each caller says what its segments are.
+struct AttnBatchShape {
+    bool paired;   ///< every segment an even number of tiles: the V100's kernel takes two a block
+    bool trees;    ///< a segment with ancestor masks (AttnBatchMeta::tree_mask): the V100's kernels read none
+    bool pool;     ///< a cache in the KV pool's strides (KvInt8::cs)
+    bool k8v5;     ///< a K8V5 cache (KvInt8::k8v5)
+    uint64_t bits() const { return (uint64_t) paired | (uint64_t) trees << 1 | (uint64_t) pool << 2 | (uint64_t) k8v5 << 3; }
+};
+/// The shape of the segments whose rows end at meta.row0, over the caches kv[k * kv_stride + 0 .. layers).
+AttnBatchShape attn_batch_shape(const AttnBatchMeta& meta, const AttnSegKv* kv, int kv_stride, int layers);
+/// gqa_decode_attn_segs reading segment bounds, positions and cache addresses from device memory (`meta`, `kv[k * kv_stride]`),
+/// so captured graphs depend only on `(rows, total_tiles, shape)` rather than session composition. Bitwise gqa_decode_attn_segs.
+void gqa_decode_attn_segs_dev(const float* q, int n_head, int n_kv, int rows, int total_tiles, const AttnBatchMeta* meta,
+                              const AttnSegKv* kv, int kv_stride, bool i8, bool f4, const AttnBatchShape& shape, float* scratch,
+                              int64_t max_cells, float* out, void* stream, const float* gate_q = nullptr, uint16_t* gated16 = nullptr);
 /// gqa_decode_attn for a block drafter's rows: head width 128 or 256, row t at position pos0 + t sees positions
 /// [max(min_pos, pos0 + t - window + 1), hi) (not causal), position p in cache cell p % cap. `block`: every row sees the
 /// first row's window, [max(min_pos, pos0 - window + 1), hi) (a drafter whose block shares its anchor's window). `q8`: the

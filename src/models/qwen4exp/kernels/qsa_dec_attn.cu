@@ -18,7 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/kernels/volta_compat.cuh"
+#include "basalt/kernels/volta_never.hpp"
 
 // `ushort` comes from the POSIX sys/types.h where there is one; redeclaring the same type is harmless.
 using ushort = unsigned short;

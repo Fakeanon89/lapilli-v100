@@ -1,7 +1,7 @@
 // src/models/qwen4exp/kernels/q80_index.cu - see include/basalt/models/qwen4exp/kernels/q80_index.hpp.
 #include "basalt/models/qwen4exp/kernels/q80_index.hpp"
 #include "basalt/kernels/head_pick.cuh"
-#include "q80p.cuh"
+#include "basalt/kernels/q80p.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

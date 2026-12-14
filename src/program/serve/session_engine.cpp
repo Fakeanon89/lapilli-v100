@@ -66,14 +66,16 @@ public:
         // model's way (ModelSession::draft_prior): a share of 1 is the CPU-spilled shape whole, DraftPolicy's default
         const auto prior = session().draft_prior();
         const double off_card = prior.spilled_shape ? 1.0 : session().off_card_expert_share();
+        // --reproducible prices the windows by the prior shape alone, so the picks follow the drafts' outcomes
+        const bool timed = prior.timed && session().timed_windows() && !o.reproducible;
         if (session().max_window() > 1)
             basalt::log::info("basalt serve", "draft prior: %s, off-card share %.3f, round times %s",
                               prior.v100_shape ? "the V100's shape" : prior.spilled_shape ? "the CPU-spilled shape" : "Basalt's blend",
                               off_card, prior.timed ? "read" : "not read");
-        policy.emplace(session().max_window(), 0.03, prior.timed, off_card, prior.v100_shape);
-        bpolicy.emplace(session().max_window(), 0.03, prior.timed, off_card, prior.v100_shape);
+        policy.emplace(session().max_window(), 0.03, timed, off_card, prior.v100_shape);
+        bpolicy.emplace(session().max_window(), 0.03, timed, off_card, prior.v100_shape);
         if (session().drafters() > 1) {   // a second drafter: its own costs and rates, and which of the two drafts
-            policy2.emplace(session().max_window(), 0.03, prior.timed, off_card, prior.v100_shape);
+            policy2.emplace(session().max_window(), 0.03, timed, off_card, prior.v100_shape);
             choice.emplace();
         }
         if (lookup_on()) sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
@@ -949,6 +951,22 @@ public:
                               s.kv_pool_line().c_str());
         return parked > 0;
     }
+    /// Before slot `b` reads `tokens` prompt tokens: while the read lacks room for buffers of its own (prompt_room_wanted),
+    /// idle conversations other than b's leave VRAM, the longest idle first - a read without that room borrows the
+    /// experts' and gives them back after it, which costs more than parking cached KV.
+    void pool_yield_read(int b, int64_t tokens) {
+        basalt::model::ModelSession& s = *sessions_[(size_t) b];
+        if (s.prompt_room_wanted(tokens) == 0) return;
+        int parked = 0;
+        for (const auto& it : pool_idle(b, b != 0)) {
+            if (park_refused(it.second)) continue;   // (Lapilli) one that no tier keeps stays
+            if (pool_park(it.second, true)) ++parked;
+            if (s.prompt_room_wanted(tokens) == 0) break;
+        }
+        if (parked > 0)
+            basalt::log::info("basalt serve", "KV pool: %d idle conversations left VRAM for a read of %lld tokens (%s)", parked,
+                              (long long) tokens, s.kv_pool_line().c_str());
+    }
     /// The active slots that sat out the last round for want of room (none: a new batch request is admitted).
     int pool_waiting() const {
         int n = 0;
@@ -1359,7 +1377,9 @@ private:
     bool slot_leave() override { rt_.set_active(0); return true; }
     void slot_set_sampling(int slot) override { rt_.set_slot_sampling(slot, req_sp); }
     Flow prompt_end() override {
+        rt_.session().admissions_follow(runtime_.admit_hold);
         rt_.session().end_prompt();
+        rt_.session().admissions_follow(false);
         return Flow::proceed;
     }
     // the reply is out: the model's tiers land what they have in flight (Lapilli: one model's own request did it before
@@ -1730,6 +1750,8 @@ Flow SessionRequest::read_to(int64_t to) {
                           (long long) at, (long long) n, yielded_slot);
         return Flow::quit;
     };
+    // the read's buffers in memory of its own: idle conversations leave VRAM for them first
+    if (at < to) rt_.pool_yield_read(rt_.active_slot(), n - at);
     bool after_image = false;
     while (at < to) {
         const bool image = next_block_ < blocks_.size() && blocks_[next_block_].at == at;

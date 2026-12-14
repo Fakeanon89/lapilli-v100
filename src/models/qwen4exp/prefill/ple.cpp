@@ -101,7 +101,7 @@ bool Prefill::Run::Chunk::ple_layer(int64_t l) {
         const auto tp = Clock::now();
         const basalt::kernels::PleWeights& pw = ss.ple.w;
         const int64_t HD = basalt::kernels::ple_hc_dim();
-        const uint64_t per_token = (uint64_t) (3 * HD + N + 4) * 4 + (uint64_t) N * 2 + 4096;
+        const uint64_t per_token = (uint64_t) (2 * HD + N + 4) * 4 + (uint64_t) N * 2 + 4096;
         const int64_t SB = std::min<int64_t>(T, (int64_t) (m.region_bytes / per_token));
         for (int64_t s0 = 0; s0 < T; s0 += SB) {
             const int64_t nb = std::min(SB, T - s0);
@@ -109,7 +109,6 @@ bool Prefill::Run::Chunk::ple_layer(int64_t l) {
             auto carve_f = [&](size_t n) { float* p = (float*) q; q += (n * 4 + 255) & ~(size_t) 255; return p; };
             float* key = carve_f((size_t) nb * HD);
             float* qn = carve_f((size_t) nb * HD);
-            float* gated = carve_f((size_t) nb * HD);
             float* val = carve_f((size_t) nb * N);
             float* gate = carve_f((size_t) nb * 4);
             uint16_t* e16 = (uint16_t*) carve_f((size_t) nb * N / 2);
@@ -128,8 +127,7 @@ bool Prefill::Run::Chunk::ple_layer(int64_t l) {
             m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
             m.gemm.rows_at(e16, false);
             try {
-                basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gated,
-                                                          gate, (int) nb, m.cs);
+                basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gate, (int) nb, m.cs);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
         }
         owner.stats_.ms_ple += ms_since(tp);

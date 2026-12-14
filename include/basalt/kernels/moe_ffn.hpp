@@ -51,7 +51,8 @@ void gate_up(const Experts& e, const int8_t* xq, const float* xs, const int32_t*
 void down(const Experts& e, const float* h, const int32_t* idx, int T, int n_used, float* y, void* stream);
 
 /// A decode window's experts on tensor cores (W4A16, FP32 accumulation; kernels/cuda/expert_tile.cuh), hidden 2048 and width
-/// 512: the normed rows as f16 at xt::xh_pos (expert_rows), moe_plan's groups (expert_plan.hpp; blobs: each expert's
+/// 512: the normed rows x [rows][hidden] (FP32, rounded to f16 as the kernels read them; a wide window, moe_tile.cu, first
+/// writes them to xh [rows][hidden] as f16 at xt::xh_pos), moe_plan's groups (expert_plan.hpp; blobs: each expert's
 /// address), then h [entry][ff] (f16, at xh_pos) and y [pair][hidden] (FP32, the pair p = t * n_used + k). A pair's sums
 /// are the same at any pair count, tile shape or company.
 struct TilePlan {
@@ -62,8 +63,7 @@ struct TilePlan {
     const int32_t* tok = nullptr;
     int pairs = 0;
 };
-void expert_rows(const float* x, int rows, int cols, uint16_t* xh, void* stream);
-void gate_up_tile(const Experts& e, const TilePlan& p, const uint16_t* xh, uint16_t* h, void* stream);
+void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream);
 void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream);
 
 /// (Lapilli, V100) The same steps with an expert's weights read once for the pairs of a window that use it: a UNIT is an

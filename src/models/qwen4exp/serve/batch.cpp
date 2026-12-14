@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on Flash-Next: the shared rounds (batch_round.cpp) over
 // the slots' sessions (slot_session.cpp), with the elastic KV and the adaptive tier between rounds.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/window_clock.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_session.hpp"
 
@@ -24,6 +25,9 @@ uint64_t QfnEngine::row_hash(int t) {
 // reproducible"), and the peer tiers' swaps likewise, issued at one window and landed at the next: the same reply each
 // time, the windows a little slower.
 bool QfnEngine::round_begin(int running, std::string& e) {
+    if (!keep_own_ && reading_.empty()) {   // the buffers a read kept for the admission that followed it
+        release_kept_own();
+    }
     const Clock::time_point rb0 = Clock::now();
     if (last_window_end_ != Clock::time_point{}) bt_gap += std::chrono::duration<double, std::milli>(rb0 - last_window_end_).count();
     if (bt_windows >= 256) {   // the engine's share of a round and the window's, over the last 256 windows
@@ -54,7 +58,9 @@ bool QfnEngine::round_begin(int running, std::string& e) {
     slots_running_ = running;
     kv_keep_routed = running > 1;   // a fit while slots decode keeps their routed experts
     room_take();
-    const bool fixed = o.adapt_fixed;   // (Lapilli) --adapt-fixed: the steps at fixed windows (above)
+    // (Lapilli) --adapt-fixed, which --reproducible sets too: the steps at fixed windows (above); swaps in flight take their next
+    // phase at each round, not when their copies happen to be done
+    const bool fixed = o.adapt_fixed;
     apply_pending(fixed);
     if (batch_adapt) {
         const Clock::time_point ta = Clock::now();
@@ -177,7 +183,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
 
 void QfnEngine::measure_link() {
     const std::vector<int32_t>& fg = drive.d.fetch_groups;
-    if (fg.empty() || win_rows <= (ver.dm_rows() > 0 ? ver.dm_rows() : basalt::kernels::kVerifyDmMaxT)) return;   // only the host-planned windows copy inline
+    if (o.reproducible || fg.empty() || win_rows <= (ver.dm_rows() > 0 ? ver.dm_rows() : basalt::kernels::kVerifyDmMaxT)) return;   // only the host-planned windows copy inline
     std::vector<unsigned long long> st;
     if (!ver.link_stamps(st)) return;
     const auto& lay = basalt::kernels::cpu::expert_layout();
@@ -224,6 +230,11 @@ bool QfnEngine::window_parts(basalt::core::WindowParts& p) const {
     };
     for (const basalt::core::Verifier* v = &ver; v != nullptr && add(v); v = v->next_stage()) {}
     for (const basalt::core::Verifier* v = &ver_b; v != nullptr && add(v); v = v->next_stage()) {}
+    // the side time is not the verifier chains' own: take it from the shared clock's side totals so the gap lines
+    // show measured side time instead of 0
+    const basalt::core::window_clock::Totals w = basalt::core::window_clock::read();
+    p.side_gpu_wait_ms = (double) w.side_gpu_wait / 1e6;
+    p.side_cpu_ms = (double) w.side_cpu / 1e6;
     return true;
 }
 

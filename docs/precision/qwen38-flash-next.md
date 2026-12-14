@@ -54,7 +54,8 @@ GPU experts run the same kernels on every tier, so an expert gives the same bits
 ggml's `vec_dot_type` (Q8_K per 256 for i-quant gate/up, Q8_0 for down). They round about 1% of a layer's routed output differently, so
 which experts sit where changes the last bits. Pin `--adapt-swaps 0 --peer-adapt-swaps 0` for identity checks, or run both sides with
 `--adapt-fixed` (Lapilli): each move lands at a fixed window, so the same requests in the same order place their experts the same way.
-This changes which path computes an expert, not the arithmetic of either path.
+This changes which path computes an expert, not the arithmetic of either path. `--reproducible` does it too, and takes every other
+decision from fixed costs instead of measured times (the draft policy, the rounds of several answers, the prompt split).
 
 A prompt's lent experts come back beside the first windows (Lapilli), on one card or with a peer: the first word comes sooner and the
 CPU computes the experts still missing, so a greedy reply can follow the copies' timing from its first window, as it follows the

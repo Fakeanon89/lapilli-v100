@@ -19,6 +19,7 @@
 // output; a third copy would be two too many.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace basalt::kernels {
@@ -122,7 +123,7 @@ void rows_from_f16_scaled_mapped(float* dst, const void* src, const float* scale
 /// BF16) and 32 whole numbers of them from -511 to 511, so a value is off by half a step at most. A row: its values' high
 /// eight bits, then their low two, then its steps (b10_row_bytes(width) bytes; width a multiple of 256). The rows are packed
 /// on one device and read back from mapped host memory on the other.
-constexpr size_t b10_row_bytes(int64_t width) { return (size_t) (width + width / 4 + width / 16); }
+constexpr std::size_t b10_row_bytes(int64_t width) { return (std::size_t) (width + width / 4 + width / 16); }
 void rows_to_b10(const float* acc, void* out, int64_t rows, int64_t width, void* stream);
 void rows_from_b10_mapped(float* dst, const void* src, int64_t rows, int64_t width, void* stream, int max_blocks = 0);
 /// accumulate_rows for one launch's rows of several experts at once: for each of the n_tokens tokens utok[u], its rows
@@ -153,5 +154,18 @@ void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, void* str
 /// Three such copies in one launch (sizes n0, n1, n2; a size may be 0).
 void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t* d1, const int32_t* s1, int64_t n1,
                             int32_t* d2, const int32_t* s2, int64_t n2, void* stream);
+/// Up to kMappedSegs such copies in one launch, every word read by its own thread at once (a read of mapped memory
+/// crosses the link: the launch costs one round trip, not one per segment).
+inline constexpr int kMappedSegs = 6;
+struct MappedSegs {
+    int32_t* dst[kMappedSegs];
+    const int32_t* src[kMappedSegs];
+    int n[kMappedSegs];
+    int count = 0;
+    void add(int32_t* d, const int32_t* s, int64_t k) {
+        dst[count] = d; src[count] = s; n[count] = (int) k; ++count;
+    }
+};
+void copy_i32_segs_from_mapped(const MappedSegs& s, void* stream);
 
 }  // namespace basalt::kernels

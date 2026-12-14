@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     uint8_t* planes = device<uint8_t>(head.size());
     cudaMemcpy(blocks, head.data(), head.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(planes, head.data(), head.size(), cudaMemcpyHostToDevice);
-    k::q80p_pack(planes, V, nullptr);
+    k::q80p_pack(planes, H, V, nullptr);
     uint8_t* mem = device<uint8_t>(k::head_index_bytes(V, H));
     k::HeadIndex ix;
     std::string why;
