@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+from glob import escape
 from pathlib import Path
 
 from serve import models_catalog as C
@@ -418,14 +419,16 @@ class PackInstaller(Installer):
 
     # ------------------------------------------------------------------------------------------------- the build
     @staticmethod
-    def _partial(pack: Path) -> Path:
-        """Where the converter writes a new pack until it is whole (convert.py: <out>.partial, renamed at its end)."""
-        return pack.with_name(pack.name + ".partial")
+    def _partials(pack: Path) -> list[Path]:
+        """Where the converter writes a new pack until it is whole, moved to its name at the end: a hidden file of its own
+        beside it (tools/convert/model_sections.py stage_pack; a converter that was killed left its own there), or
+        <out>.partial (experts_graft.py, dflash2_graft.py)."""
+        return [*pack.parent.glob(f".{escape(pack.name)}.*.partial"), pack.with_name(pack.name + ".partial")]
 
     def _drop(self, pack: Path) -> None:
-        """A pack half made goes, and the converter's partial file (as big as the pack) with it."""
-        pack.unlink(missing_ok=True)
-        self._partial(pack).unlink(missing_ok=True)
+        """A pack half made goes, and the converter's partial files (each up to the pack's size) with it."""
+        for f in (pack, *self._partials(pack)):
+            f.unlink(missing_ok=True)
 
     def _build(self, model: str, spec: dict, build: dict) -> None:
         work = self.work(model)
@@ -522,8 +525,7 @@ class PackInstaller(Installer):
                     self.proc.wait()
                     self._drop(pack)
                     raise InstallError(f"The machine ran short of memory ({_gb(avail)} available): the build was stopped.")
-            part = self._partial(pack)                     # a new pack grows there; a drafter step adds to the pack itself
-            for f in (part, pack):
+            for f in (*self._partials(pack), pack):        # a new pack grows there; a drafter step adds to the pack itself
                 try:
                     n = f.stat().st_size
                 except OSError:

@@ -135,10 +135,16 @@ for flag in ("--gguf", "--mmproj", "--sections-from"):
 if any("FAIL" in Path(s).name for s in srcs):
     print("error: a source the stand-in refuses", flush=True)
     sys.exit(3)
-# as convert.py: the new pack under <out>.partial, renamed at its end; SLOW in the name: in ten pieces, 0.15 s apart (a pack
-# that grows as a build's does)
+# as convert.py: the new pack in the file that converter's own stage_pack names, moved at its end (GRAFT in the name: under
+# <out>.partial, as experts_graft.py and dflash2_graft.py write theirs); SLOW in the name: in ten pieces, 0.15 s apart (a
+# pack that grows as a build's does)
 data = b"pack:" + (val("--name") or "").encode() + b":" + digest(srcs) * 64
 part = val("--out") + ".partial"
+if "GRAFT" not in (val("--name") or ""):
+    sys.path.insert(0, {tools!r})
+    from model_sections import stage_pack
+    part, w = stage_pack(Path(val("--out")))
+    w.f.close()
 with open(part, "wb") as f:
     if "SLOW" in (val("--name") or ""):
         k = len(data) // 10
@@ -399,7 +405,8 @@ class InstallTest(unittest.TestCase):
         self.folder = self.tmp / "models"
         self.root = self.tmp / "root"
         (self.root / "tools" / "convert").mkdir(parents=True)
-        (self.root / "tools" / "convert" / "convert.py").write_text(CONVERTER, encoding="utf-8")
+        (self.root / "tools" / "convert" / "convert.py").write_text(
+            CONVERTER.replace("{tools!r}", repr(str(ROOT / "tools" / "convert"))), encoding="utf-8")
 
         def serve(repo, path, data):
             Files.data[f"{repo}/{'1' * 40}/{path}"] = data
@@ -669,29 +676,34 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256((self.folder / "Ready.basalt").read_bytes()).hexdigest(), self.catalog["ready"]["pack"]["sha256"])
         self.assertEqual(self.folder_obj.installer.kept(), [])
 
-    def slow_build(self):
-        """The built model, its converter slow (half its pack, a pause, the rest), its expected pack rewritten to match."""
+    def slow_build(self, more: str = ""):
+        """The built model, its converter slow (half its pack, a pause, the rest), its expected pack rewritten to match; `more`
+        ends its name."""
         b = self.catalog["built"]["build"]["steps"][0]["args"]
-        b[b.index("--name") + 1] = "Built SLOW"
+        b[b.index("--name") + 1] = "Built SLOW" + more
         ck = {e["path"]: Files.data[f"r/ck/{'1' * 40}/{e['path']}"] for e in self.catalog["built"]["build"]["sources"] if e["dir"] == "checkpoint"}
         dr = {e["path"]: Files.data[f"z/dr/{'1' * 40}/{e['path']}"] for e in self.catalog["built"]["build"]["sources"] if e["dir"] == "drafter"}
-        pack = converter_pack([(n, ck[n]) for n in sorted(ck)] + [(n, dr[n]) for n in sorted(dr)], "Built SLOW")
+        pack = converter_pack([(n, ck[n]) for n in sorted(ck)] + [(n, dr[n]) for n in sorted(dr)], "Built SLOW" + more)
         self.catalog["built"]["pack"] = {"name": "Built.basalt", "size": len(pack), "sha256": hashlib.sha256(pack).hexdigest()}
 
     def test_build_progress_reads_the_partial_pack(self):
-        """convert.py writes a new pack under <out>.partial: the card's bar reads that file's size while it grows."""
-        self.slow_build()
-        self.folder_obj.install("built", True)
-        seen, t = [], time.time() + 20
-        while time.time() < t and self.folder_obj.installer.running():
-            j = self.folder_obj.installer.view() or {}
-            if j.get("state") == "building" and j.get("build"):
-                seen.append(j["build"]["done"])
-            time.sleep(0.05)
-        j = self.wait()
-        self.assertEqual((j["state"], j["error"]), ("done", None), j)
-        total = self.catalog["built"]["pack"]["size"]
-        self.assertTrue(any(0 < n < total for n in seen), seen[-5:])   # a size between nothing and the whole pack
+        """The converter writes a new pack under another name until it is whole: the card's bar reads that file's size while
+        it grows, whichever of the converter's two ways names it."""
+        for more in ("", " GRAFT"):
+            with self.subTest(more=more):
+                self.slow_build(more)
+                self.folder_obj.install("built", True)
+                seen, t = [], time.time() + 20
+                while time.time() < t and self.folder_obj.installer.running():
+                    j = self.folder_obj.installer.view() or {}
+                    if j.get("state") == "building" and j.get("build"):
+                        seen.append(j["build"]["done"])
+                    time.sleep(0.05)
+                j = self.wait()
+                self.assertEqual((j["state"], j["error"]), ("done", None), j)
+                total = self.catalog["built"]["pack"]["size"]
+                self.assertTrue(any(0 < n < total for n in seen), seen[-5:])   # a size between nothing and the whole pack
+                self.folder_obj.remove("built")
 
     def test_the_build_says_its_speed_and_time_left(self):
         """Under the bar during a build: its speed and the time left, measured on the pack as it grows. The catalog's fixed
@@ -748,19 +760,35 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(inst.job["_checked"], 500_000)
 
     def test_stop_during_the_build_removes_the_partial_pack(self):
-        self.slow_build()
-        self.folder_obj.install("built", True)
-        t = time.time() + 20
-        part = self.folder / ".install" / "built" / "Built.basalt.partial"
-        while time.time() < t and not part.exists():
-            time.sleep(0.02)
-        self.assertTrue(part.exists(), "the converter never wrote its partial pack")
-        self.folder_obj.cancel()
-        j = self.wait()
-        self.assertEqual(j["state"], "cancelled")
-        self.assertFalse(part.exists())                              # as big as the pack: never left behind
-        self.assertFalse((self.folder / ".install" / "built" / "Built.basalt").exists())
-        self.assertTrue((self.folder / ".install" / "built" / "checkpoint").is_dir())   # its sources stay for a resume
+        work = self.folder / ".install" / "built"
+
+        def parts():
+            return [p.name for p in work.glob("*") if p.name.endswith(".partial")]
+        for more in ("", " GRAFT"):
+            with self.subTest(more=more):
+                self.slow_build(more)
+                self.folder_obj.install("built", True)
+                t = time.time() + 20
+                while time.time() < t and not parts():
+                    time.sleep(0.02)
+                self.assertEqual(len(parts()), 1, "the converter never wrote its partial pack")
+                self.folder_obj.cancel()
+                j = self.wait()
+                self.assertEqual(j["state"], "cancelled")
+                self.assertEqual(parts(), [])                        # as big as the pack: never left behind
+                self.assertFalse((work / "Built.basalt").exists())
+                self.assertTrue((work / "checkpoint").is_dir())      # its sources stay for a resume
+
+    def test_a_build_removes_what_a_killed_one_left(self):
+        """(Lapilli) The server or the machine stopped during a build: the converter's file, up to the pack's size, stayed
+        for good, and every try added one."""
+        work = self.folder / ".install" / "built"
+        work.mkdir(parents=True)
+        for name in (".Built.basalt.0123abcd.partial", ".Built.basalt.89ef4567.partial", "Built.basalt.partial", "Built.basalt"):
+            (work / name).write_bytes(b"old" * 100)
+        (work / ".Other.basalt.0123abcd.partial").write_bytes(b"another pack's")
+        self.folder_obj.installer._drop(work / "Built.basalt")
+        self.assertEqual([p.name for p in work.iterdir()], [".Other.basalt.0123abcd.partial"])
 
     SMI = [{"index": 0, "uuid": "GPU-aaaa-1", "name": "Tesla V100-SXM2-32GB", "mib": 32768},
            {"index": 1, "uuid": "GPU-bbbb-2", "name": "Tesla V100-SXM2-32GB", "mib": 32768}]
