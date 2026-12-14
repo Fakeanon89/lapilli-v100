@@ -522,6 +522,7 @@ public:
         for (int i = 0; i < count; ++i) {
             Session& se = *ss[(size_t) i];
             se.n_draft_ = 0;
+            se.steps_made_ = -1;   // (Lapilli) the slot's last chain alone is done with: draft_end reads this batch's drafts
             if (se.max_window() < 2 || pos[i] < 1 || m_.o.max_context - pos[i] <= 1) continue;
             if (se.st_.tail_cell != pos[i] - 1) return fail(m_.o.arch + ": the drafter has no row before position " + std::to_string((long long) pos[i]));
             want[(size_t) i] = (int) std::min<int64_t>(std::clamp(n[i], 1, se.max_window() - 1), m_.o.max_context - pos[i] - 1);
