@@ -132,6 +132,22 @@ class TextPrompt(unittest.TestCase):
             primed(failing(), PromptText(ByteTokenizer(), "hi"))
         self.assertIs(primed(iter(()), [1, 2]).__class__, iter(()).__class__)
 
+    def test_primed_lets_a_stream_that_waits_for_its_turn_go(self):
+        # (Lapilli) the engine counts the prompt when the turn comes: the beats of the wait go out before that
+        prompt, turn = PromptText(ByteTokenizer(), "hi"), threading.Event()
+
+        def events():
+            while not turn.wait(0.02):
+                yield None
+            prompt.set_counted(2, 10)
+            yield "late"
+        with mock.patch("serve.prompt.PRIMED_HOLD_S", 0.1):
+            items = primed(events(), prompt)
+        self.assertFalse(tokens_known(prompt))
+        self.assertIsNone(next(items))
+        turn.set()
+        self.assertEqual([x for x in items if x is not None], ["late"])
+
     def test_byte_spans_handles_ascii_non_ascii_unsorted_overlapping_and_edge_indices(self):
         tok = ByteTokenizer()
         self.assertEqual(PromptText(tok, "hello", []).byte_spans(), [])

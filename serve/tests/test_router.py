@@ -716,9 +716,10 @@ class FailedLoad(Base):
                 c.request("POST", path, body=json.dumps({**ROUTES[path], "model": "B", "stream": True}).encode(),
                           headers={"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
                 conns.append((path, c, c.getresponse()))
-            for _, _, r in conns:
+            for path, _, r in conns:
                 self.assertEqual(r.status, 200)
-                self.assertEqual(r.fp.readline(), b": keep-alive\n")
+                # (Lapilli) an event for /v1/responses: Codex counts no comment, and hangs up after 5 minutes of them
+                self.assertEqual(r.fp.readline(), b"event: response.created\n" if path == "/v1/responses" else b": keep-alive\n")
             self.engines["A"].release.set()
             first.join(10)
             for path, c, r in conns:
@@ -726,6 +727,7 @@ class FailedLoad(Base):
                 c.close()
                 self.assertIn(expected[path], body, path)
                 self.assertIn(b"B did not load: boom", body, path)
+                self.assertEqual(b"event: response.failed" in body, path == "/v1/responses", path)
 
     def test_a_start_that_cannot_end_the_old_engine_keeps_it_current(self):
         from serve.engine.errors import EngineStuck

@@ -140,6 +140,12 @@ def _checked_max_tokens(req: dict, *keys: str) -> int:
     return picked
 
 
+def _err_type(e: ValueError, failure: str = "server_error") -> str:
+    """(Lapilli) The error type of an engine's ERR inside an open stream: `failure` when the engine failed (its 500), else
+    the refused request's, as its 400 says it."""
+    return failure if isinstance(e, EngineError) else "invalid_request_error"
+
+
 def _clean_log_token(text: str, limit: int = 64) -> str:
     """Strip ASCII control characters and bound length before printing an untrusted identifier."""
     clean = re.sub(r"[\x00-\x1f\x7f]+", " ", text).strip()
@@ -176,6 +182,7 @@ def make_handler(target: Service | Router):
         turn = None                                         # this request's router turn
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
+        asm = None                                          # (Lapilli) a /v1/responses request's events, numbered over its whole stream
 
         # a request's session identity, the headers a load balancer names its flows by (tinyllb's order), then the
         # request body's own field; the slot the engine runs a conversation in follows it.  The grok build CLI names
@@ -370,12 +377,24 @@ def make_handler(target: Service | Router):
                     if stream and time.monotonic() - beat >= QUEUE_BEAT_S:
                         beat = time.monotonic()
                         try:
-                            self._sse()
-                            self.wfile.write(b": keep-alive\n\n")
-                            self.wfile.flush()
+                            self._keep_alive()
                         except OSError:
                             raise ClientGone from None
             self.svc = self.turn.replica
+
+        def _keep_alive(self) -> None:
+            """(Lapilli) The sign of life of a stream whose answer has not begun, after its headers. /v1/responses gets an
+            event: Codex counts events, not comments, and hangs up after 5 minutes without one."""
+            self._sse()
+            if self.asm is None:
+                self.wfile.write(b": keep-alive\n\n")
+            else:
+                for e in self.asm.waiting():
+                    self._response_event(e)
+            self.wfile.flush()
+
+        def _response_event(self, e: dict) -> None:
+            self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n".encode())
 
         def _watch_client(self, cancel: threading.Event) -> None:
             """Cancel the request when its client hangs up: a readable socket with nothing to read is EOF (the
@@ -477,6 +496,8 @@ def make_handler(target: Service | Router):
             else:
                 data = b"data: " + json.dumps({"error": err}, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
+            if self.asm is not None:            # (Lapilli) /v1/responses: Codex passes an `error` event over and asks again
+                self._response_event(self.asm.refused(err))
 
         def _starting(self, e) -> None:
             self._json(503, {"error": {"type": "server_error", "message": str(e)}}, {"Retry-After": str(RETRY_AFTER_S)})
@@ -1165,6 +1186,7 @@ def make_handler(target: Service | Router):
                 self.watch_done.set()
             if self.live is not None:
                 router.live.close(self.live)
+            self.asm = None
 
         def _props(self):
             name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
@@ -1514,7 +1536,7 @@ def make_handler(target: Service | Router):
                 err = {"error": {"type": "server_error", "message": self._died(e)}}
                 self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")
             except ValueError as e:                          # engine ERR after the stream started: no 400 now
-                err = {"error": {"type": "server_error", "message": str(e)}}
+                err = {"error": {"type": _err_type(e), "message": str(e)}}
                 self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")
 
         def _responses(self, req):
@@ -1603,8 +1625,10 @@ def make_handler(target: Service | Router):
                 cancel.set()                                 # client left: stop the engine
             except EngineDied as e:                          # mid-stream: response.failed
                 self._responses_failed(asm, self._died(e), "server_error", send)
-            except ValueError as e:                          # engine ERR after the stream started
+            except EngineError as e:                         # engine ERR after the stream started
                 self._responses_failed(asm, str(e), "server_error", send)
+            except ValueError as e:                          # (Lapilli) it refused the request: the code its 400 has
+                self._responses_failed(asm, str(e), "context_length_exceeded" if "context" in str(e) else "invalid_prompt", send)
             finally:
                 try:
                     items.close()
@@ -1676,6 +1700,9 @@ def make_handler(target: Service | Router):
             except ValueError as e:
                 raise ResponsesError(str(e), "stop") from None
             self._open_live(responses_api.new_id("resp"), req)
+            include = req.get("include") if isinstance(req.get("include"), list) else []
+            asm = self.asm = responses_api.Assembler(req, self.svc.model, 0, names,
+                                                     "reasoning.encrypted_content" in include, rid=self.live.id)
             self._take_turn(bool(req.get("stream")), messages=messages)
             self.svc.load()
             try:
@@ -1687,9 +1714,7 @@ def make_handler(target: Service | Router):
                 raise ResponsesError(str(e), "input", "context_length_exceeded" if "context" in str(e) else None) \
                     from None
             _debug_req("responses", req, messages, tools, max_new, thinking, len(ids))
-            include = req.get("include") if isinstance(req.get("include"), list) else []
-            asm = responses_api.Assembler(req, self.svc.model, len(ids), names,
-                                          "reasoning.encrypted_content" in include, rid=self.live.id)
+            asm.prompt_tokens = len(ids)
             return ids, thinking, tools, max_new, asm, req, force
 
         def _request_grammar(self, req) -> dict | None:
@@ -2023,7 +2048,7 @@ def make_handler(target: Service | Router):
                 err = {"type": "error", "error": {"type": "api_error", "message": self._died(e)}}
                 self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
             except ValueError as e:                          # engine ERR after the stream started
-                err = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
+                err = {"type": "error", "error": {"type": _err_type(e, "api_error"), "message": str(e)}}
                 self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
 
     return Handler

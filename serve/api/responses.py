@@ -511,12 +511,24 @@ class Assembler:
         return copy.deepcopy(self.response)
 
     def start(self) -> list[dict]:
+        if self.seq:
+            return []                                # (Lapilli) sent already, while the request waited
         return [self.event("response.created", response=self.snapshot()),
                 self.event("response.in_progress", response=self.snapshot())]
 
     def in_progress(self) -> dict:
         """A keep-alive event; SSE comments would not reset a client's idle timer."""
         return self.event("response.in_progress", response=self.snapshot())
+
+    def waiting(self) -> list[dict]:
+        """(Lapilli) The signs of life of a request whose answer has not begun: its start, then keep-alive events."""
+        return self.start() or [self.in_progress()]
+
+    def refused(self, err: dict) -> dict:
+        """(Lapilli) response.failed with an error body's `error`. A refused request without a code is OpenAI's
+        `invalid_prompt`: Codex sends the request again after `server_error` or no code."""
+        return self.failed(err.get("message"), err.get("code") or (
+            "invalid_prompt" if err.get("type") == "invalid_request_error" else "server_error"))
 
     def _open(self, item) -> list[dict]:
         self.response["output"].append(item)

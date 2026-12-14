@@ -1624,6 +1624,7 @@ class ProcessEngine:
             self.slot_cv.notify_all()
         self.ctl.release()
 
+    WAIT_BEAT_S = 10.0      # (Lapilli) a request waiting for a slot yields a heartbeat this often
     SOLO_AGAIN_MAX = 2      # times a request alone in a slot returns to the solo path
     SOLO_AGAIN_MIN_LEFT = 32  # ... and only with this many tokens still allowed
 
@@ -1842,7 +1843,7 @@ class ProcessEngine:
                             return
                         self._carry_run(carry, first, last0, False)
                         extra = list(out)                   # continues in a batch slot
-                ticket = None
+                ticket, beat = None, time.monotonic()
                 try:
                     while True:
                         if slot is None:
@@ -1885,9 +1886,15 @@ class ProcessEngine:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=10.0)
+                                    self.slot_cv.wait(timeout=max(0.0, beat + self.WAIT_BEAT_S - time.monotonic()))
                                     if cancel.is_set():
                                         return
+                                    if time.monotonic() - beat >= self.WAIT_BEAT_S:
+                                        break           # (Lapilli) a heartbeat, sent without the lock
+                            if slot is None and not refresh:
+                                beat = time.monotonic()
+                                yield None
+                                continue
                             if refresh:
                                 if not holding:
                                     ok = yield from self._take_control(cancel, size(), priority=prio)

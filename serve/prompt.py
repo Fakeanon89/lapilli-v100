@@ -6,12 +6,15 @@ reply segment, engines that take ids), and `+` gives the id list those paths ext
 """
 from __future__ import annotations
 
+import time
+
 from serve.engine.errors import split_err
 
 
 CTX_SLACK = 8               # the engine rejects prompt + max_new + 8 > context
 REPLY_KEY = "_reply"        # sampling key: the prompt's token count where the reply this request continues begins
 CLIP_KEY = "_clip"          # an id continuation keeps the text prompt's permission to clip to the remaining room
+PRIMED_HOLD_S = 9.0         # (Lapilli) `primed` holds a stream back this long at most: under the first keep-alive of a wait (10 s)
 
 
 def room_error(n: int, ctx: int) -> ValueError:
@@ -187,12 +190,14 @@ def tokens_known(prompt) -> bool:
 def primed(events, prompt):
     """`events` (a generator) advanced until the engine has counted a text prompt, so an error the count finds (a prompt
     over the context) is raised before a stream's headers go out, as it was when the server counted the tokens. The
-    items read on the way are replayed first. A prompt that is not text needs no wait."""
+    items read on the way are replayed first. A prompt that is not text needs no wait.
+    (Lapilli) For PRIMED_HOLD_S at most: the engine counts a prompt when its turn comes, and a stream still held then would
+    hold back the keep-alives of the wait. What the count finds after that ends the open stream (handler.py)."""
     if not isinstance(prompt, PromptText) or tokens_known(prompt):
         return events
-    held, later = [], None
+    held, later, until = [], None, time.monotonic() + PRIMED_HOLD_S
     try:
-        while not tokens_known(prompt):
+        while not tokens_known(prompt) and time.monotonic() < until:
             held.append(next(events))
     except StopIteration:
         pass

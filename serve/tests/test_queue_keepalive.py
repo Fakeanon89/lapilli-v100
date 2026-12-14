@@ -1,12 +1,18 @@
 """A request waiting for its turn, or whose tool argument is held back, keeps the stream alive."""
+import contextlib
+import io
+import json
 import threading
 import unittest
+import urllib.request
 from unittest.mock import Mock, patch
 from pathlib import Path
 
 from serve import service as service_module
+from serve.engine.errors import EngineError
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate
+from serve.handler import serve
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -116,6 +122,85 @@ class QueueKeepAlive(unittest.TestCase):
         gen.close()
         self.assertEqual(svc.status["queued"], 0)
         svc.fifo.release()
+
+
+class CountingEngine(MockEngine):
+    """An engine that takes text and counts it when the request's turn comes; `err` ends the request then."""
+    takes_text = True
+    err = None
+
+    def _run(self, ids, max_new, sampling, cancel, embeddings=None):
+        if self.err is not None:
+            raise self.err
+        ids, max_new = ids.resolve(max_new, self.max_context)
+        yield None
+        yield from super()._run(ids, max_new, sampling, cancel, embeddings)
+
+
+class WaitingStream(unittest.TestCase):
+    """(Lapilli) The one turn is taken by a long answer: what the stream of the next request carries meanwhile, in each API."""
+    APIS = {"/v1/chat/completions": {"messages": [{"role": "user", "content": "hi"}]},
+            "/v1/messages": {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 200},
+            "/v1/responses": {"input": "hi"}, "/v1/completions": {"prompt": "hi"}}
+
+    def setUp(self):
+        for where, beat in ((service_module, "QUEUE_BEAT_S"), (__import__("serve.prompt").prompt, "PRIMED_HOLD_S")):
+            p = patch.object(where, beat, 0.02)
+            p.start()
+            self.addCleanup(p.stop)
+        tok = ByteTokenizer()
+        self.engine = CountingEngine(tok, "</think>\n\nok", max_context=4096)
+        self.svc = Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        self.httpd = serve(self.svc, port=0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def waited(self, path) -> str:
+        """What a stream receives once the turn is its own, after three signs of life while it was not."""
+        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}", headers={"Content-Type": "application/json"},
+                                     data=json.dumps({"model": "basalt", "stream": True, **self.APIS[path]}).encode())
+        self.svc.fifo.acquire()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), urllib.request.urlopen(req, timeout=10) as r:
+                beats = 0
+                while beats < 3:
+                    beats += r.readline() == b": keep-alive\n"
+                self.assertEqual(self.engine.requests, [])
+                self.svc.fifo.release()
+                return r.read().decode()
+        except BaseException:
+            self.svc.fifo.release()
+            raise
+
+    def test_every_api_sends_signs_of_life_then_the_answer(self):
+        for path in self.APIS:
+            with self.subTest(path=path):
+                self.engine.requests.clear()
+                self.assertIn("ok", self.waited(path))
+                self.assertEqual(len(self.engine.requests), 1)
+
+    def test_a_refusal_after_the_wait_keeps_its_own_code(self):
+        self.APIS = {**self.APIS, "/v1/responses": {"input": "x" * 5000}, "/v1/completions": {"prompt": "x" * 5000},
+                     "/v1/messages": {"messages": [{"role": "user", "content": "x" * 5000}], "max_tokens": 200},
+                     "/v1/chat/completions": {"messages": [{"role": "user", "content": "x" * 5000}]}}
+        for path in self.APIS:
+            with self.subTest(path=path):
+                got = [json.loads(x[6:]) for x in self.waited(path).splitlines() if x.startswith("data: {")][-1]
+                if path == "/v1/responses":         # (Codex asks again five times after any other code)
+                    self.assertEqual((got["type"], got["response"]["status"], got["response"]["error"]["code"]),
+                                     ("response.failed", "failed", "context_length_exceeded"))
+                    got = got["response"]
+                else:
+                    self.assertEqual(got["error"]["type"], "invalid_request_error")
+                self.assertIn("request exceeds the context window", got["error"]["message"])
+
+    def test_another_refusal_and_a_failure_of_the_engine(self):
+        for err, code, kinds in ((ValueError("sampling top_p: 0 < top_p <= 1"), "invalid_prompt", ("invalid_request_error",) * 2),
+                                 (EngineError("verify: a device wait timed out"), "server_error", ("api_error", "server_error"))):
+            self.engine.err = err
+            self.assertIn(f'"code": "{code}"', self.waited("/v1/responses"))
+            self.assertIn(f'"type": "{kinds[0]}"', self.waited("/v1/messages"))
+            self.assertIn(f'"type": "{kinds[1]}"', self.waited("/v1/chat/completions"))
 
 
 class HeldArgumentKeepAlive(unittest.TestCase):

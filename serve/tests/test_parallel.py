@@ -668,6 +668,40 @@ class ParallelService(unittest.TestCase):
         with self.engine.slot_cv:
             self.engine.slot_busy[0] = False
 
+    def test_a_request_waiting_for_a_slot_sends_signs_of_life(self):
+        """(Lapilli) Every slot is taken: the stream of the request that waits for one says so every WAIT_BEAT_S, whatever
+        wakes it meanwhile, then answers once a slot frees."""
+        self.start(2)
+        self.engine.WAIT_BEAT_S = 0.2
+        with self.engine.slot_cv:
+            self.engine.slot_busy[:] = [True, True]
+        over = threading.Event()
+
+        def stir():                     # the other requests' doings wake every waiter, faster than the beat
+            while not over.wait(0.03):
+                with self.engine.slot_cv:
+                    self.engine.slot_cv.notify_all()
+        threading.Thread(target=stir, daemon=True).start()
+        body = {"model": "basalt", "messages": [{"role": "user", "content": "waits for a slot"}], "stream": True,
+                "reasoning_effort": "none"}
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                beats = 0
+                while beats < 4:        # (the first one says that the prompt was counted)
+                    beats += r.readline() == b": keep-alive\n"
+                self.assertFalse(any(x.startswith("BGEN") for x in self.log.read_text().splitlines()))
+                with self.engine.slot_cv:
+                    self.engine.slot_busy[:] = [False, False]
+                    self.engine.slot_cv.notify_all()
+                rest = r.read().decode()
+        finally:
+            over.set()
+        text = "".join(json.loads(x[6:])["choices"][0]["delta"].get("content") or "" for x in rest.splitlines() if x.startswith("data: {"))
+        self.assertEqual(text, "ok, done.")
+        self.assertEqual(len(self.engine.admission), 0)
+
     def test_reads_that_gave_way_in_every_slot_do_not_stall(self):
         """Two long reads, then short requests: no read gives way to a request that finds no free slot, and
         nothing stalls with every slot holding a read that gave way (issue #2)."""
