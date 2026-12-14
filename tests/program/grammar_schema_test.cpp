@@ -3,6 +3,7 @@
 #include "tool_form_fixture.hpp"
 #include "basalt/program/grammar/grammar.hpp"
 #include "basalt/program/grammar/schema.hpp"
+#include "json_value.hpp"
 
 #include <cstdio>
 #include <string>
@@ -1309,6 +1310,28 @@ static void test_mixed_union_and_param_close_exclusion() {
             CHECK(call_ok(g, R"(<|tool_call>call:send{msg:{"t":"hi"},opt:null}<tool_call|>)"));
             CHECK(call_ok(g, R"(<|tool_call>call:send{msg:{"t":"hi"},opt:<|"|>yes<|"|>}<tool_call|>)"));
             CHECK(!call_ok(g, R"(<|tool_call>call:send{msg:"plain"}<tool_call|>)"));
+        }
+    }
+
+    // (Lapilli) the Gemma 4 calls of gemma4_calls.inc: the grammar writes each of them, and the server's reader reads each
+    // of them (serve/tests/test_gemma4_dialect.py, the same file)
+    {
+        const char* text =
+#include "gemma4_calls.inc"
+            ;
+        JsonValue tools;
+        CHECK(JsonReader::parse(text, tools, err) && tools.items.size() > 1);
+        for (const JsonValue& tool : tools.items) {
+            const std::string list = "[{\"name\":\"f\",\"parameters\":" + tool.get("parameters")->dump() + "}]";
+            auto g = Grammar::parse(tool_call_gbnf(list, ToolGrammarOptions{}, err), err);
+            CHECK(g);
+            for (const JsonValue& call : tool.get("calls")->items) {
+                const std::string& args = call.get("text")->s;
+                if (!g || !call_ok(g, "<|tool_call>call:f" + args + "<tool_call|>")) {
+                    std::printf("FAIL the grammar refuses %s\n", args.c_str());
+                    ++g_fail;
+                }
+            }
         }
     }
 

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "schema_internal.hpp"
 
@@ -758,6 +759,8 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
             } else if (!form.param_sep.empty()) {
                 std::vector<std::string> opts;
                 for (const auto& it : all_items) opts.push_back(it.rule);
+                // (Lapilli) an undeclared one is one of them, so a separator stands between any two
+                if (std::exchange(extra, false)) opts.push_back(make_extra_param());
                 const std::string opt_r = c.add_rule(fn_id + "-opt", join(opts, " | "));
                 body = "(" + opt_r + " (" + sep + opt_r + ")*)? ";
             } else {

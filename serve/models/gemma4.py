@@ -3,7 +3,8 @@
 A reply is optional reasoning, `<|channel>thought\\n...<channel|>`, then the answer, then any number of calls
 `<|tool_call>call:NAME{key:value,...}<tool_call|>`. A string value is wrapped in `<|"|>`, a number, `true`, `false`
 and `null` are bare, and `[...]` and `{...}` nest by the same rules (an object's keys are bare, or wrapped when the
-model writes them as the declarations do). After its calls the model writes `<|tool_response>` and stops to wait for
+model writes them as the declarations do). (Lapilli) Under the engine's call grammar what nests in an argument is JSON
+instead: strings and keys in `"`, blanks between. After its calls the model writes `<|tool_response>` and stops to wait for
 the results. The template has a thinking switch and no levels; it asks for a thought channel with `<|think|>` in the
 first system turn and, with thinking off, ends the prompt with the empty channel.
 
@@ -36,6 +37,8 @@ OWN_TOKENS = (BOS, EOS, "<pad>", "<|turn>", END_TURN, "<|think|>", CHANNEL, CLOS
 MARK0 = 0xF2500                         # the marks of the dialect's own tokens while a message is rendered
 _NUMBER = re.compile(r"-?\d+(\.\d+)?([eE][+-]?\d+)?")
 _WORDS = {"true": True, "false": False, "null": None}
+_TEXT = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.S)     # (Lapilli) a JSON string
+_BLANKS = re.compile(r"[ \t\r\n]*")
 
 
 def _colon(s: str, i: int):
@@ -49,17 +52,27 @@ def _colon(s: str, i: int):
     return None
 
 
+def _skip(s: str, i: int) -> int:
+    return _BLANKS.match(s, i).end()
+
+
 def _value(s: str, i: int):
     """(value, end) of the value written at `s[i:]`, or None while the text may still grow into one. A bare value ends
-    before the `,`, `}` or `]` that follows it. Text that cannot be a value is a ValueError."""
+    before the `,`, `}` or `]` that follows it. Text that cannot be a value is a ValueError. (Lapilli) The model's own
+    notation and JSON, the call grammar's for nested values (schema.cpp), are both read, in any mix."""
+    i = _skip(s, i)
     if i >= len(s):
         return None
     if s.startswith(QUOTE, i):
         j = s.find(QUOTE, i + len(QUOTE))
         return None if j < 0 else (s[i + len(QUOTE):j], j + len(QUOTE))
+    if s[i] == '"':
+        m = _TEXT.match(s, i)
+        return None if m is None else (json.loads(m.group(), strict=False), m.end())
     if s[i] == "[":
         pos, items = i + 1, []
         while True:
+            pos = _skip(s, pos)
             if pos >= len(s):
                 return None
             if s[pos] == "]":
@@ -68,7 +81,7 @@ def _value(s: str, i: int):
             if r is None:
                 return None
             items.append(r[0])
-            pos = r[1]
+            pos = _skip(s, r[1])
             if pos >= len(s):
                 return None
             if s[pos] == ",":
@@ -78,15 +91,16 @@ def _value(s: str, i: int):
     if s[i] == "{":
         pos, obj = i + 1, {}
         while True:
+            pos = _skip(s, pos)
             if pos >= len(s):
                 return None
             if s[pos] == "}":
                 return obj, pos + 1
-            if s.startswith(QUOTE, pos):
-                j = s.find(QUOTE, pos + len(QUOTE))
-                if j < 0:
+            if s.startswith(QUOTE, pos) or s[pos] == '"':
+                r = _value(s, pos)
+                if r is None:
                     return None
-                key, pos = s[pos + len(QUOTE):j], j + len(QUOTE)
+                key, pos = r[0], _skip(s, r[1])
             else:
                 j = _colon(s, pos)
                 if j is None:
@@ -99,7 +113,7 @@ def _value(s: str, i: int):
             r = _value(s, pos + 1)
             if r is None:
                 return None
-            obj[key], pos = r
+            obj[key], pos = r[0], _skip(s, r[1])
             if pos >= len(s):
                 return None
             if s[pos] == ",":
@@ -134,6 +148,7 @@ class Gemma4Parser:
         self.args: dict = {}
         self.first = True               # no argument written yet
         self.key = ""
+        self.read = 0                   # (Lapilli) the characters of a value already found to need more
 
     # ------------------------------------------------------------------ helpers
     def _args(self, out: list, piece: str) -> None:
@@ -263,7 +278,7 @@ class Gemma4Parser:
             if self.buf[colon] != ":":
                 self._close(out)
                 return True
-            self.key, self.buf, self.sub = key, self.buf[colon + 1:], "value"
+            self.key, self.buf, self.sub, self.read = key, self.buf[colon + 1:], "value", 0
             return True
         if sub == "value":
             if self.buf.startswith(QUOTE):
@@ -273,6 +288,12 @@ class Gemma4Parser:
                 return True
             if QUOTE.startswith(self.buf):
                 return False
+            # (Lapilli) a list or an object is whole once its bracket closes: until one comes, nothing is read again
+            closing = {"[": "]", "{": "}"}.get(self.buf[0])
+            if self.read and closing and self.buf.find(closing, self.read) < 0:
+                self.read = len(self.buf)
+                return False
+            self.read = len(self.buf)
             try:
                 r = _value(self.buf, 0)
             except ValueError:
@@ -295,6 +316,7 @@ class Gemma4Parser:
             self.buf, self.sub = self.buf[end + len(QUOTE):], "after"
             return True
         if sub == "after":
+            self.buf = self.buf.lstrip()    # (Lapilli) JSON may leave a blank behind a value
             if not self.buf:
                 return False
             if self.buf[0] == ",":

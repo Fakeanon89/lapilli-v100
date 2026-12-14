@@ -16,6 +16,7 @@ from serve.service import Service
 from serve.util.text import ByteTokenizer
 
 OFFICIAL = (Path(__file__).resolve().parent / "fixtures" / "gemma4_chat_template.jinja").read_text(encoding="utf-8")
+WRITTEN = Path(__file__).resolve().parents[2] / "tests/program/gemma4_calls.inc"      # what the engine's call grammar writes
 TOOLS = [{"name": "get_weather", "description": "Get weather",
           "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City"},
                                                           "n": {"type": "integer"}}, "required": ["city"]}},
@@ -263,6 +264,27 @@ class Parse(unittest.TestCase):
     def test_object_keys_the_model_wraps_are_read(self):
         reply = call("f", 'o:{<|"|>a b<|"|>:1,c:<|"|>d<|"|>}')
         self.agree(reply, [("args", '{"o":{"a b":1,"c":"d"}}'), ("call", "f", {"o": {"a b": 1, "c": "d"}})])
+
+    def test_the_calls_the_grammar_writes_are_read(self):
+        # (Lapilli) JSON inside an argument, the model's own notation around it: grammar_schema_test.cpp holds the grammar to
+        # the same calls, so neither half changes alone
+        text = WRITTEN.read_text(encoding="utf-8")
+        tools = json.loads(text[text.index("(") + 1:text.rindex(")")])
+        self.assertGreater(len(tools), 1)
+        for c in (c for tool in tools for c in tool["calls"]):
+            for chunk in splits(c["text"]):
+                events = parse(CALL + "call:f" + c["text"] + CALL_END + "After.", chunk)
+                self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [c["arguments"]], (c["text"], chunk))
+                self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")), c["arguments"], chunk)
+                self.assertEqual("".join(e.text for e in events if e.kind == "content"), "After.")
+
+    def test_json_and_the_models_notation_mix_in_a_value(self):      # (Lapilli)
+        self.agree(call("f", 'o:{"a": <|"|>b<|"|>, c:["d" , <|"|>e<|"|>], <|"|>f<|"|>:"g\\"h"}'),
+                   [("args", '{"o":{"a":"b","c":["d","e"],"f":"g\\"h"}}'), ("call", "f", {"o": {"a": "b", "c": ["d", "e"], "f": 'g"h'}})])
+        for cut in ('o:{"a', 'o:{"a":"b', 'o:["a\\', 'o:["a" ', 'o:{"a":1 '):      # not whole yet: no call, valid JSON
+            events = parse(CALL + "call:f{" + cut)
+            self.assertEqual([e for e in events if e.kind == "tool_call"], [])
+            self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")), {}, cut)
 
     def test_a_string_is_streamed_as_it_arrives(self):
         reply = call("f", 'a:<|"|>one two<|"|>')
