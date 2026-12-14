@@ -2895,6 +2895,7 @@ class Service:
         engine_last0 = getattr(self.engine, "last", None)
         counted_last = engine_last0
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
+        arrived = getattr(self.request_ctx, "arrived", None) or time.time()
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
             self.status["queued"] += 1
@@ -3086,6 +3087,10 @@ class Service:
                                                               "at": time.time()}
                             ft = st.get("first_token")
                             ttft = ft - st["started"] if ft and st.get("started") else None
+                            account.prom.record(
+                                finish=finish, ttft_s=(ft - arrived) if ft else None, duration_s=time.time() - arrived,
+                                decode_ms=last.get("decode_ms"), output_tokens=n,
+                                drafts_offered=last.get("drafts_offered"), drafts_accepted=last.get("drafts_accepted"))
                             windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
                             dl = window_tokens / windows if windows else None
                             self.history.append({
