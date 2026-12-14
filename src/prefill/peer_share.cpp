@@ -154,13 +154,17 @@ struct PeerShare::Impl {
     int32_t* piece_h[2] = {};             // the pieces' tables on the host, one a layer in turn
     // (Lapilli) A run in pieces and a whole one use set 0's buffers, each behind events of its own: the first of one kind waits
     // here until the last of the other is over.  A chunk's two halves alternate the two at every layer when only one of them is
-    // longer than a piece; otherwise the runs of a chunk are all of one kind.
+    // longer than a piece; otherwise the runs of a chunk are all of one kind.  Over: its last rows read, and what was sent ahead for a layer
+    // that then had no rows here (send_activations), which no run follows.
     bool in_pieces = false;
     bool settle(bool pieces, std::string& why) {
         if (pieces == in_pieces) return true;
         in_pieces = pieces;
         drain();   // its end is recorded
-        const cudaError_t e = cudaEventSynchronize(ev_end);
+        cudaError_t e = cudaEventSynchronize(ev_end);
+        if (e == cudaSuccess) e = cudaEventSynchronize(ev_xin);
+        for (const PieceSet& q : piece_set)
+            if (e == cudaSuccess && q.x_in != nullptr) e = cudaEventSynchronize(q.x_in);
         if (e != cudaSuccess) why = std::string("peer share: ") + cudaGetErrorString(e);
         return e == cudaSuccess;
     }
@@ -943,7 +947,9 @@ bool PeerShare::send_activations(int gu_type, const float* x, int n_tokens, void
     if (m_ == nullptr || !on) return false;
     Impl& m = *m_;
     const Dims& d = m.d;
-    if (n_tokens > d.max_tokens && n_tokens <= longest_run()) {   // (Lapilli) a long run: its first two pieces, one a set
+    if (n_tokens <= 0 || n_tokens > longest_run()) return false;
+    if (std::string why; !m.settle(n_tokens > d.max_tokens, why)) return false;   // (Lapilli) the buffers are the other kind's until then
+    if (n_tokens > d.max_tokens) {   // (Lapilli) a long run: its first two pieces, one a set
         {
             const core::OnDevice od(m.main);
             m.note_err(cudaEventRecord(m.ev_x, (cudaStream_t) main_stream));
@@ -961,7 +967,6 @@ bool PeerShare::send_activations(int gu_type, const float* x, int n_tokens, void
         });
         return true;
     }
-    if (n_tokens <= 0 || n_tokens > d.max_tokens) return false;
     int parts = 1;
     cudaError_t e = cudaSuccess;
     {
