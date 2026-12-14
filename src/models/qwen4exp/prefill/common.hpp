@@ -120,8 +120,9 @@ inline int ring_slots(size_t T) {
     return std::min(g_ring_depth, deep ? kPrefillRingDeep : kPrefillRing);
 }
 // (Lapilli) A chunk in two lanes (state.hpp, Lane) stages its experts through this many slots: one layer's, and what the next
-// lane's copies need while those are read. kLanesMin: below it two halves cost more than the waits they hide.
-constexpr int64_t kLanesMin = 1281;
+// lane's copies need while those are read. kLanesMin: below it two halves cost more than the waits they hide (on two V100s one lane is
+// 3 to 8% faster at 1,400 to 2,000 tokens, 1 to 5% slower at 2,050 to 2,700).
+constexpr int64_t kLanesMin = 2049;
 constexpr int kLaneRing = 192;
 inline int lane_ring() { return std::min(g_ring_depth, kLaneRing); }
 // The experts copied ahead of a layer's routing between two lanes: about what the link moves while the first lane computes its

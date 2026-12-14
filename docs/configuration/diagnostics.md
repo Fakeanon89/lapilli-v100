@@ -115,10 +115,11 @@ Environment variables read once at the start, to compare a prompt's read with an
 the replies are of the same quality with any of them.
 
 - `BASALT_LANES=0`: a prompt chunk goes through the layers whole instead of in two halves one step apart; `=N` sets the fewest tokens
-  a chunk needs for two halves (1,281).
+  a chunk needs for two halves (2,049).
 - `BASALT_MOE_V70=0`: the prompt's routed experts run on MMQ's integer products, as on other cards.
 - `BASALT_PEER_PIECES=0`: the second card takes no chunk longer than its buffers; its experts are then streamed to the main card.
 - `BASALT_PEER_SUMS10=0`: the second card's sums cross the link as FP16 rows instead of 10 bits a value.
+- `BASALT_PEER_PARTS=1`: the second card's activations and its sums cross whole, instead of in up to eight parts.
 - `BASALT_GDN_SERIAL=1`: the GDN recurrence one token after the other instead of in blocks of sixteen.
 - `BASALT_LOAN_RETURN=0`: the experts a prompt's read moved out of the cache are all back before the first window.
 - `BASALT_PLE_VIEW=0` or `1`: the n-gram table's rows of a prompt through reads in flight, or through a view of the file (the default
