@@ -90,6 +90,10 @@ public:
         df_rows_ = rows;
         df_layers_ = std::move(layers);
     }
+    /// The DMTP drafter's taps: the same rows for its target layers, in place of the dflash2 drafter's.
+    void set_dmtp_taps(float* taps, int64_t ld, int64_t rows, std::vector<int> layers) {
+        set_dflash2_taps(taps, ld, rows, std::move(layers));
+    }
     /// The taps' rows of the chunk on_chunk is called with: its last `n` ones, from the taps' row `row0` on.  (Lapilli) Two chunks
     /// read together share them: the second one's rows, then as many of the first one's last ones as `rows` leaves.
     struct TapRows { int64_t row0 = 0, n = 0; };

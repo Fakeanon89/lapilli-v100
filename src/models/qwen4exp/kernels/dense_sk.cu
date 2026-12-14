@@ -21,6 +21,10 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include "basalt/kernels/volta_card.hpp"
+#include "basalt/kernels/volta_never.hpp"
+#define asm BASALT_ASM_NEVER_ON_VOLTA   // (Lapilli) int8 rows on tensor cores: dense_sk_supported refuses a V100
+
 namespace basalt::kernels {
 namespace {
 
@@ -403,7 +407,7 @@ void launch_ch(int ncols, const void* w0, float* y0, int n0, const void* w1, flo
 }  // namespace
 
 bool dense_sk_supported(int n_in, int ncols, int n_out0, int n_out1, const void* w0, const void* w1, const void* x) noexcept {
-    return (n_in == 2048 || n_in == 4096) && ncols >= 1 && ncols <= 8 * 65535 && n_out0 % kRowsPerCta == 0 && (w1 == nullptr || n_out1 % kRowsPerCta == 0) &&
+    return !basalt::volta::card() && (n_in == 2048 || n_in == 4096) && ncols >= 1 && ncols <= 8 * 65535 && n_out0 % kRowsPerCta == 0 && (w1 == nullptr || n_out1 % kRowsPerCta == 0) &&
            ((uintptr_t) w0 & 15) == 0 && (w1 == nullptr || ((uintptr_t) w1 & 15) == 0) && ((uintptr_t) x & 3) == 0;
 }
 

@@ -261,7 +261,7 @@ GPU_KEYS = ("util", "mem_used", "mem_total", "temp", "power", "power_limit", "pc
 # expert lookups a second by where the expert lives (the engine's XMAP lines, Service.telemetry_extra; Lapilli)
 SPEEDS = ("tok_s", "prefill_tok_s_mean", "experts_vram_s", "experts_peer_s", "experts_ram_s", "experts_file_s")
 SERIES = SPEEDS + ("cpu", "disk_read_mb", "disk_write_mb")   # series kept as history (the machine's: Lapilli)
-GPU_SERIES = ("util", "power", "temp", "pcie_rx_mb", "pcie_tx_mb")   # per-card series kept as history
+GPU_SERIES = ("util", "power", "temp", "mem_used", "pcie_rx_mb", "pcie_tx_mb")   # per-card series kept as history
 
 
 def _r2(v):

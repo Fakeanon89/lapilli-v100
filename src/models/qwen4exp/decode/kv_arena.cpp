@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/kv_arena.cpp - the elastic KV pools.  Read the header first.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"
 
@@ -20,15 +21,8 @@ bool KvArena::open(const std::vector<uint64_t>& page_bytes, int64_t pages, int64
         err = "KvArena: empty layout";
         return false;
     }
-    if (!vmm::supported() || (gran_ = vmm::granularity()) == 0) {
-        if (!whole_ok_) {
-            err = "KvArena: the elastic KV needs the driver's virtual memory management, which this GPU or driver does "
-                  "not offer";
-            return false;
-        }
-        whole_ = true;   // allow_whole: every array whole, in plain device memory
-        gran_ = 256;
-    }
+    flat_ = !vmm::supported() || (gran_ = vmm::granularity()) == 0;
+    if (flat_) gran_ = 256;   // (Lapilli) plain device memory needs no coarser rounding: the drafter's stores are many and small
     pages_ = pages;
     page_cells_ = page_cells;
     for (size_t i = 0; i < page_bytes.size(); ++i) {
@@ -37,62 +31,34 @@ bool KvArena::open(const std::vector<uint64_t>& page_bytes, int64_t pages, int64
         a.page_bytes = pb;
         a.tail_bytes = i < tail_bytes.size() ? tail_bytes[i] : 0;
         a.reserved = (pb * (uint64_t) pages + a.tail_bytes + gran_ - 1) / gran_ * gran_;
-        if (whole_) {
+        if (flat_) {
             void* p = nullptr;
-            if (cudaMalloc(&p, (size_t) a.reserved) != cudaSuccess) {
-                (void) cudaGetLastError();
-                size_t fb = 0, tb = 0;
-                (void) cudaMemGetInfo(&fb, &tb);
-                err = std::string(kKvNoVram) + " (" + std::to_string(fb >> 20) + " MiB free, " +
-                      std::to_string(a.reserved >> 20) + " MiB wanted)";
-                close();
-                return false;
-            }
-            a.base = (uint8_t*) p;
-            a.extents.push_back({0, a.reserved, 0});   // backed from the start: one extent, no handle
-            arrays_.push_back(a);
-            if (cudaMemset(a.base, 0, (size_t) a.reserved) != cudaSuccess) {
-                err = std::string("zeroing new KV pages failed: ") + cudaGetErrorString(cudaGetLastError());
-                close();
-                return false;
-            }
-            continue;
+            a.base = cudaMalloc(&p, (size_t) a.reserved) == cudaSuccess ? (uint8_t*) p : nullptr;
+            if (a.base == nullptr) (void) cudaGetLastError();
+        } else {
+            a.base = vmm::reserve(a.reserved);
         }
-        a.base = vmm::reserve(a.reserved);
         if (a.base == nullptr) {
-            err = "KvArena: cannot reserve the address range of a KV pool";
+            err = flat_ ? std::string(kKvNoVram) + " (no virtual memory management: a KV pool is allocated whole, " +
+                              std::to_string(a.reserved >> 20) + " MiB)"
+                        : "KvArena: cannot reserve the address range of a KV pool";
             close();
             return false;
         }
         arrays_.push_back(a);
     }
-    if (whole_) {
-        recount();
-        // the zeroing is ordered before work on any stream that follows, as map's
-        if (cudaDeviceSynchronize() != cudaSuccess) {
-            err = std::string("zeroing new KV pages failed: ") + cudaGetErrorString(cudaGetLastError());
-            close();
-            return false;
-        }
-    }
     return true;
 }
 
 void KvArena::set_contents(size_t i, std::vector<uint8_t> bytes) {
-    if (i >= arrays_.size()) return;
-    // whole: every byte is backed already and map backs nothing new, so the table lands now
-    if (whole_ && !bytes.empty()) {
-        const size_t n = (size_t) std::min<uint64_t>(bytes.size(), arrays_[i].reserved);
-        (void) basalt::core::device_copy(arrays_[i].base, bytes.data(), n, cudaMemcpyHostToDevice);
-    }
-    arrays_[i].contents = std::move(bytes);
+    if (i < arrays_.size()) arrays_[i].contents = std::move(bytes);
 }
 
 void KvArena::close() {
     if (!arrays_.empty()) cudaDeviceSynchronize();
     for (Array& a : arrays_) {
-        if (whole_) {
-            (void) cudaFree(a.base);
+        if (flat_) {
+            cudaFree(a.base);
             continue;
         }
         for (const Extent& x : a.extents) vmm::unmap(a.base + x.off, x.bytes, x.handle);
@@ -101,7 +67,6 @@ void KvArena::close() {
     arrays_.clear();
     cells_ = 0;
     pages_ = 0;
-    whole_ = false;
 }
 
 uint64_t KvArena::need(const Array& a, int64_t cells) const {
@@ -131,6 +96,7 @@ uint64_t KvArena::bytes_for(int64_t cells) const {
 }
 
 uint64_t KvArena::grow_bytes(int64_t cells) const {
+    if (flat_) return 0;   // already backed
     uint64_t b = 0;
     for (const Array& a : arrays_) b += std::max(need(a, cells), a.mapped()) - a.mapped();
     return b;
@@ -146,12 +112,12 @@ bool KvArena::map(int64_t cells, std::string& err) {
             const int64_t step = extent_cells_ > 0 ? std::max(extent_cells_, page_cells_) : 0;
             for (int64_t c = step; c > 0 && c < max_cells(); c += step)
                 if (need(a, c) > at) { end = std::min(end, need(a, c)); break; }
-            const unsigned long long h = vmm::map(a.base + at, end - at);
+            const unsigned long long h = flat_ ? 1ull : vmm::map(a.base + at, end - at);
             if (h == 0) {
                 (void) cudaGetLastError();
                 recount();
                 size_t fb = 0, tb = 0;
-                (void) cudaMemGetInfo(&fb, &tb);
+                (void) basalt::core::gpu_mem_info(&fb, &tb);
                 err = std::string(kKvNoVram) + " (" + std::to_string(fb >> 20) + " MiB free, " +
                       std::to_string((end - at) >> 20) + " MiB wanted)";
                 return false;
@@ -177,7 +143,6 @@ bool KvArena::map(int64_t cells, std::string& err) {
 }
 
 bool KvArena::unmap(int64_t cells, std::string& err) {
-    if (whole_) return true;   // plain device memory: nothing to give back (allow_whole)
     bool synced = false;
     for (Array& a : arrays_) {
         const uint64_t want = need(a, cells);
@@ -191,7 +156,7 @@ bool KvArena::unmap(int64_t cells, std::string& err) {
                 synced = true;
             }
             const Extent x = a.extents.back();
-            if (!vmm::unmap(a.base + x.off, x.bytes, x.handle)) {
+            if (!flat_ && !vmm::unmap(a.base + x.off, x.bytes, x.handle)) {
                 recount();
                 err = "the driver refused to release a KV pool mapping";
                 return false;

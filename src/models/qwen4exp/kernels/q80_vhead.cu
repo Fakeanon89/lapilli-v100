@@ -12,6 +12,7 @@
 #include "basalt/kernels/q80p.cuh"
 #include "smem_opt_in.cuh"
 #include "basalt/kernels/q80p_dot.cuh"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/kernels/volta_never.hpp"
 
 #include <cuda_fp16.h>
@@ -820,8 +821,17 @@ void q80p_unpack(void* rows, int n_in, int64_t n, void* stream) {
 }
 
 void q80p_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
-    if (ncols <= kWideFrom - 1) {
+    const bool v70 = basalt::volta::card();
+    if (ncols <= kWideFrom - 1 || (v70 && ncols <= 8)) {
         dispatch(weights, x_q8_1, y, n_in, n_out, ncols, nullptr, nullptr, stream, "q80p_mmvq", n_out);
+        return;
+    }
+    if (v70) {   // (Lapilli) no int8 m16n8k32 on a V100: tiles of 8 columns (each column its own dots: the head's planes are read once
+                 // per tile, from L2 where they fit, else memory)
+        const size_t xrow = (size_t) (n_in / 32) * 36;
+        for (int c0 = 0; c0 < ncols; c0 += 8)
+            dispatch(weights, (const uint8_t*) x_q8_1 + (size_t) c0 * xrow, y + (size_t) c0 * n_out, n_in, n_out, std::min(8, ncols - c0),
+                     nullptr, nullptr, stream, "q80p_mmvq", n_out);
         return;
     }
     // a wider window: the wide pass, the head read once (the 8-column tiles' bits)

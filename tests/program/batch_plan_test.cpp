@@ -144,6 +144,11 @@ void prompt_windows() {
         const PromptGridSlice b = plan_prompt_grid(8192, 25000, true, true, 4096, 8192, kInf);
         check(b.grid == 4096 && b.end == 12288 && b.between && !b.beside && b.next_n == 0,
               "active batch uses tighter window_rows with between=true and no wasted lookahead");
+        const PromptGridSlice w = plan_prompt_grid(8192, 25000, true, true, 4096, 8192, kInf, true);
+        check(w.grid == 0 && w.end == 25000 && !w.between && !w.beside && w.next_n == 0,
+              "a read shorter than the model's between minimum reads whole beside running slots");
+        const PromptGridSlice a = plan_prompt_grid(7148, 25000, true, false, 4096, 8192, kInf, true);
+        check(a.grid == 8192 && a.end == 8192, "the between minimum leaves a read with no slot running on its alone grid");
     }
     {
         // Models that read beside windows keep beside=true and window_rows without lookahead.
@@ -343,6 +348,15 @@ int run_batch_plan_test() {
     check(batch_fair_shares({3, 7}, 8) == Rows{3, 5}, "the window wanting less is served in full, the other takes the rest");
     check(batch_fair_shares({8, 8}, 8) == Rows{4, 4}, "equal wants split evenly");
     check(batch_fair_shares({8, 8, 8}, 8) == Rows{3, 3, 2}, "a remainder row goes to the earlier slot");
+    using basalt::program::serve::full_window_rows;
+    check(full_window_rows(8, 1) == 8 && full_window_rows(8, 2) == 4, "a slot or two split the rows evenly");
+    check(full_window_rows(8, 3) == 3, "every slot drafts: the remainder rows go to slots (3, 3, 2 after fair shares)");
+    check(full_window_rows(8, 4) == 2 && full_window_rows(12, 6) == 2, "an even split keeps its rows");
+    check(full_window_rows(8, 5) == 1 && full_window_rows(8, 7) == 1 && full_window_rows(12, 7) == 1,
+          "one row a slot stays one row: no round where only some slots draft");
+    check(full_window_rows(12, 5) == 3 && batch_fair_shares({3, 3, 3, 3, 3}, 12) == Rows{3, 3, 2, 2, 2},
+          "12 rows over 5 slots: 3, 3, 2, 2, 2");
+    check(full_window_rows(0, 3) == 1 && full_window_rows(8, 0) == 8, "no rows or no slots: one row at least");
     check(batch_fair_shares({1, 8, 2, 8}, 8) == Rows{1, 3, 2, 2}, "small windows in full, the rest split what is left");
     bool filled = true, fair = true;
     for (int n = 1; n <= 16; ++n) {

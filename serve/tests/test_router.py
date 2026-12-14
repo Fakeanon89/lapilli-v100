@@ -332,6 +332,7 @@ class Routing(Base):
         for row in data.values():   # the OpenAI model object's required fields
             self.assertIs(type(row["created"]), int)
             self.assertEqual(row["owned_by"], "basalt")
+            self.assertEqual(row["source"], "preset")   # the llama.cpp router name for a configured model
 
     def test_status_routes_answer_for_the_loaded_model(self):
         self.assertEqual(self.chat("B")[0], 200)
@@ -748,7 +749,7 @@ class Preload(Base):
         t.join(10)
         self.assertEqual(later["A"][0], 200)
         self.assertEqual(self.order(), [("start", "A")])
-        self.assertEqual(self.router.running, 0)
+        self.wait_until(lambda: self.router.running == 0)   # the turn leaves after the reply is written
 
     def test_a_failed_preload_leaves_the_server_up(self):
         self.engines["A"].fail = "boom"
@@ -847,7 +848,8 @@ class Startup(unittest.TestCase):
             conf.write_text(json.dumps(cfg))
             for entry in cfg.get("models", []):                  # the launch check wants every model file to exist
                 (Path(d) / entry["model"]).write_bytes(b"")
-            args = ["server", "--config", str(conf), "--engine-bin", str(eng), "--lazy", *argv]
+            # port 0: the start's port probe never meets a server already running on the box
+            args = ["server", "--config", str(conf), "--engine-bin", str(eng), "--lazy", "--port", "0", *argv]
             tok = {"vocab.json": b"{}", "merges.txt": b"", "token_type.json": b"[]"}
             with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", sys.stdout), \
                     mock.patch("serve.engine.modelfile.model_config", side_effect=lambda spec, binary: {

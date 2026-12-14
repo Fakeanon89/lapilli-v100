@@ -115,7 +115,7 @@ struct RecSmemCore {
 };
 
 // NJ: uint4 of bf16 per lane in an alpha/beta row (its width / 256); M: rows (rec_rows)
-template<int NJ, int M = 8, bool SPLIT = false>
+template<int NJ, int M = 8, bool SPLIT = false, bool GIN = false>
 struct RecSmem : RecSmemCore<M> {
     float oc[M][32];
     float wsum[M][4];       // every rank's sum of squares per token, pushed by the ranks
@@ -123,9 +123,12 @@ struct RecSmem : RecSmemCore<M> {
 };
 
 template<int NJ, int M>
-struct RecSmem<NJ, M, true> : RecSmemCore<M> {
+struct RecSmem<NJ, M, true, false> : RecSmemCore<M> {
     uint4 wab[2][32 * NJ];         // the head's alpha and beta rows
 };
+
+template<int NJ, int M>
+struct RecSmem<NJ, M, true, true> : RecSmemCore<M> {};
 
 // alpha and beta of `head` for token t: gdn_ab_multi_unrolled_kernel's two sums, one warp, side by side over one read
 // of the token's activations (80 per lane).  The rows' weights are in shared memory.
@@ -232,7 +235,8 @@ using DmRecClusterPtr = BASALT_CLUSTER_T*;
 template<int MAXT, int NJ, bool SPLIT, bool SUB = false, bool GIN = false, bool TREES = true,
          class Smem = RecSmem<NJ, rec_rows(MAXT), SPLIT, GIN>>
 __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, int rank, Smem& sm,
-                                          DmRecClusterPtr cluster) {
+                                          DmRecClusterPtr cluster, const float* gin_a = nullptr,
+                                          const float* gin_b = nullptr) {
     const int rg = threadIdx.x / 32, lane = threadIdx.x % 32, tid = threadIdx.x;
     stamp(a, 0);
     const int col = rank * 32 + lane;
@@ -263,13 +267,12 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
         }
         basalt::volta::cp_async_commit();
     }
-    asm volatile("cp.async.commit_group;" ::: "memory");
     [[maybe_unused]] const float gam = a.gamma[col];   // read by the norm, which a build below sm_90 does not compile
     stamp(a, 1);
     if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights (a no-op below sm_90)
     // alpha and beta read only the hc output and constants, both complete before this kernel can launch (its
     // predecessor passed its own wait on the hc read), so they are computed while the projections still run
-    {
+    if constexpr (!GIN) {
         const float dt = a.dt[gh], sa = a.ssm_a[gh];
         basalt::volta::cp_async_wait_all();
         rec_sync<SUB>();
@@ -299,6 +302,9 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
 #if !DM_REC_NO_CLUSTERS
     if constexpr (!SPLIT) BASALT_CLUSTER_ASM("barrier.cluster.wait.acquire.aligned;");
 #endif
+    if constexpr (GIN) {   // thread t's gates, read by thread t and, past the barriers below, the block
+        if (tid < T) { sm.g[tid] = gin_a[(size_t) tid * a.h_v + gh]; sm.b[tid] = gin_b[(size_t) tid * a.h_v + gh]; }
+    }
     stamp(a, 2);
 
     // ---- every load of the previous kernels' outputs, issued together

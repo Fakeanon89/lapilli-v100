@@ -16,8 +16,8 @@ public:
 
     /// Positions [a0, b0) read into the session (across the cards when the part is long enough and they are idle).
     bool read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e);
-    /// Return the prompt's loan and release its own buffers.
-    bool finish(const std::vector<uint32_t>& hist, std::string& e);
+    /// Return the prompt's loan and, with `release_own`, its own buffers (a read paused between chunks keeps them).
+    bool finish(const std::vector<uint32_t>& hist, std::string& e, bool release_own = true);
     /// (Lapilli) How many chunks a read of `tokens` takes when it owns the card and lends its buffers from the expert cache
     /// (lend()'s plan, the part read on the main card).
     static int64_t chunks_alone(QfnEngine& rt, int64_t tokens);

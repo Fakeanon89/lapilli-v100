@@ -169,18 +169,18 @@ class TheStream(unittest.TestCase):
         texts = ["Il pleut, et le vent souffle encore sur la plage. " * 1300, "x" * 65536, "a1" * 32768, "Voilà une phrase sans aucune fin " * 1900, "```\n" + "z = 1. " * 9000,
                  "x" * 65000 + ", oui.", "https://x.fr/" + "a1" * 30000, "mmm " * 16000 + "oui", "9" * 65536, "1 234 567 890 123 456 789 " * 2500, "- un\n" * 13000, "**a " * 16000, "[a](" * 16000, "<b" * 30000, "a-" * 32000]
         for text in texts:
-            t0 = time.perf_counter()
+            t0 = time.process_time()
             pieces = self.pieces(text, len(text))
             said = [vt.spoken(p, lang) for p in pieces for lang in ("fr", "en")]
-            self.assertLess(time.perf_counter() - t0, 3.0, text[:20])                                   # it was up to 49 s
+            self.assertLess(time.process_time() - t0, 3.0, text[:20])                                   # it was up to 49 s
             self.assertTrue(all(len(p) <= vt.NEAR for p in pieces), text[:20])
             self.assertFalse(any(c.isdigit() for s in said for c in s), text[:20])
 
     def test_a_long_hum_is_read_at_once(self):
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         for w in ("mmm", "mm-hmm", "euh", "ha"):
             vt.without_fillers("Alors " + f"{w} " * 400 + "d'accord.")
-        self.assertLess(time.perf_counter() - t0, 1.0)                                                # eighteen took a quarter of a second, each two more, nine times that
+        self.assertLess(time.process_time() - t0, 1.0)                                                # eighteen took a quarter of a second, each two more, nine times that
         self.assertEqual(vt.without_fillers("Alors mmm mmm mmm d'accord."), "Alors d'accord.")
 
 

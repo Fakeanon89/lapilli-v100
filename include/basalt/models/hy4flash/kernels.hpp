@@ -202,6 +202,8 @@ void swiglu_split_clamped(const float* gu, float* h, int64_t rows, int n_ff, flo
 /// card's rows of the token, weighted and summed there (prefill::PeerShare::Dims::combine)
 void weighted_sum_tokens(const float* rows, const int32_t* map, const float* w, int n_tok, int K, int n, float* out, void* stream,
                          const float* extra = nullptr);
+/// out[t][i] = sum_k w[t * K + k] * rows[(t * K + k) * n + i] for k < K, fp16 rows to fp32 out.
+void weighted_sum_tokens_f16(const uint16_t* rows, const float* w, int n_tok, int K, int n, float* out, void* stream);
 
 // ---- hyper-connection streams -------------------------------------------------------------------------------------
 

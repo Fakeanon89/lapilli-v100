@@ -1,9 +1,8 @@
 // The elastic KV pools (kv_arena.hpp).  Mapping backs whole pages of every array, zeroed; unmapping gives the VRAM
 // back and keeps the cells below the cut exactly as they were; the addresses never move.  Needs a CUDA device with
-// virtual memory management for those (without one only `allow_whole` is checked, and the elastic cases are skipped).
+// virtual memory management (exits 77 without one: the arena then allocates whole and gives nothing back).
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/vmm.hpp"
 
 #include <cuda_runtime.h>
 
@@ -39,44 +38,15 @@ int main() {
         std::puts("no CUDA device: skipped");
         return 77;
     }
-    // allow_whole, as the drafter's per-slot stores use it (open, a ring, every cell backed at once): without virtual
-    // memory management plain device memory, backed and zeroed at open, the same address through map and unmap, the
-    // VRAM given back at close; with it, the elastic arena behind the same calls
-    {
-        constexpr int64_t kPage = 64, kPages = 256;
-        constexpr uint64_t kPageBytes = 1u << 20;   // 256 MiB in all
-        const bool elastic = basalt::core::vmm::supported() && basalt::core::vmm::granularity() != 0;
-        basalt::core::KvArena w;
-        w.allow_whole();
-        std::string err;
-        const size_t before = free_vram();
-        if (!w.open({kPageBytes}, kPages, kPage, err)) return fail("whole open", err);
-        w.set_ring(4 * kPage);
-        if (!w.map(w.max_cells(), err)) return fail("whole map", err);
-        if (w.cells() <= w.max_cells() || w.mapped_bytes() < kPageBytes * kPages || w.grow_bytes(w.max_cells()) != 0)
-            return fail("whole: every cell backed");
-        if (before - free_vram() + (4u << 20) < kPageBytes * kPages) return fail("whole: VRAM taken");
-        uint8_t* p = w.array(0);
-        if (!all(p, kPageBytes * kPages, 0)) return fail("whole: zeroed");
-        if (cudaMemset(p, 7, (size_t) (kPageBytes * kPages)) != cudaSuccess) return fail("whole: write");
-        if (!w.map(w.max_cells(), err) || !w.unmap(w.max_cells(), err) || w.array(0) != p || !all(p, kPageBytes * kPages, 7))
-            return fail("whole: kept", err);
-        w.close();
-        if (w.valid() || free_vram() + (16u << 20) < before) return fail("whole: given back at close");
-        std::printf("kv arena: allow_whole on %s\n",
-                    elastic ? "the elastic arena (virtual memory management)" : "plain device memory");
-    }
     // INT8 geometry of one QSA layer: per page of 64 cells, 4 KV heads x 128 codes (K, V) and 2 scales each (K, V)
     constexpr int64_t kPage = 64, kPages = 4096;
     const std::vector<uint64_t> page_bytes = {kPage * 4 * 128, kPage * 4 * 128, kPage * 4 * 2 * 2, kPage * 4 * 2 * 2};
     basalt::core::KvArena a;
     std::string err;
-    if (!a.open(page_bytes, kPages, kPage, err)) {
-        if (err.find("virtual memory management") != std::string::npos) {
-            std::printf("%s: the elastic cases skipped\n", err.c_str());
-            return 0;   // such a device's stores take allow_whole, checked above
-        }
-        return fail("open", err);
+    if (!a.open(page_bytes, kPages, kPage, err)) return fail("open", err);
+    if (a.flat()) {
+        std::puts("no virtual memory management: the arena allocates whole, skipped");
+        return 77;
     }
     if (a.cells() != 0 || a.mapped_bytes() != 0 || a.max_cells() != kPages * kPage) return fail("open sizes");
     std::vector<uint8_t*> base;

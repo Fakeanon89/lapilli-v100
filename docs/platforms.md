@@ -44,7 +44,7 @@ and CMake 3.22, so a source build there needs a newer toolchain first.
 ## Container image
 
 `Dockerfile` builds the engine, the server and the server's venv into one image on a CUDA 12.6 base, for the V100 (sm_70; CUDA 13
-no longer builds for Volta): the release archive's tree, with the venv already installed. Building it needs no GPU.
+no longer builds for Volta): the release archive's tree, with the venv and the FFmpeg libraries of video input already installed. Building it needs no GPU.
 
 ```sh
 docker build -t basalt .
@@ -71,12 +71,30 @@ OS code lives only behind the platform layer: [platform code](architecture/platf
 
 ## FFmpeg for video
 
-Video input loads FFmpeg's shared libraries at run time (libavformat, libavcodec, libavutil and libswscale of release 6, 7, 8 or 9; nothing
-is linked or shipped). Linux: the distribution's runtime packages (`libavformat62` and its siblings on Ubuntu 26.04, `libavformat60`
+Video input loads FFmpeg's shared libraries at run time (libavformat, libavcodec, libavutil and libswscale of release 6, 7, 8 or 9;
+the release archives do not include them). Linux: the distribution's runtime packages (`libavformat62` and its siblings on Ubuntu 26.04, `libavformat60`
 on 24.04), found by the system loader. Windows: a shared FFmpeg build (`avformat-62.dll` for 8, `avformat-63.dll` for 9, and the rest, from gyan.dev or BtbN) beside
 `basalt.exe` or in a `PATH` directory; the current directory is never searched. Without them video is off and the server says why.
 GPU decoding needs an FFmpeg build with NVDEC (the distribution packages and the gyan.dev and BtbN builds have it); without it
 frames decode on the CPU.
+
+## WSL2
+
+The Linux archive runs under WSL2 on the Windows driver's CUDA libraries (`/usr/lib/wsl/lib`, which forwards to the driver store
+under `/usr/lib/wsl/drivers/`).
+
+- A Linux NVIDIA driver package inside the distribution (Ubuntu's `libnvidia-compute-*`, which a CUDA meta-package or unattended
+  upgrades can pull in) puts its own `libnvidia-ptxjitcompiler.so.1` in `/usr/lib/x86_64-linux-gnu`. `/usr/lib/wsl/lib` has none,
+  so the Windows driver's `libcuda` loads that copy, whose version does not match it, and the engine dies at start with `SIGSEGV`
+  inside `cudaGetDeviceCount` (`__cuda_CallJitEntryPoint` in the stack). Remove the package (NVIDIA's WSL guide says not to install
+  a Linux driver inside WSL), or put the driver store folder, which holds the matching library, first on the library path:
+
+```sh
+export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_*/libnvidia-ptxjitcompiler.so.1 | head -1)"):$LD_LIBRARY_PATH"
+```
+
+- WSL2 reports every disk as rotational (`lsblk -d -o NAME,ROTA` shows 1 for SSDs too), so the start-up warning that the n-gram
+  table is on a rotational disk appears there whatever the drive is.
 
 ## Windows limitations
 
@@ -84,6 +102,9 @@ frames decode on the CPU.
   Whole-expert slices retain their own device aliases; the unregistered tail is locked in the working set.
   Qwen and DeepSeek's resident RAM tiers share CUDA host VMM when supported, with ordinary registration as the fallback.
   Allocation-backed pins stay in RAM across SLEEP/WAKE; the expert caches can still return their VRAM.
+- The driver charges every GPU allocation and all page-locked RAM to the commit charge (RAM plus page file), so a model
+  with experts in RAM can need more commit than it uses RAM. A load that cannot pin its memory says how much commit was
+  free; when that is near zero, a larger page file lets it load.
 - Large pages need "Lock pages in memory" (Administrators). Without it the engine uses 4 KiB pages and says so at start.
 - No shared arena files and no cgroup limits. `--ple-io direct` reads through the file cache.
 - `basalt serve` runs the Python server as a child.
@@ -91,7 +112,8 @@ frames decode on the CPU.
 
 ## Building on Windows
 
-From a Developer command prompt (or after `vcvarsall.bat x64`):
+From a Developer command prompt for the architecture being built (or after `vcvarsall.bat x64`, `vcvarsall.bat arm64` on an Arm64
+machine):
 
 ```bat
 cmake -S . -B build70 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared -DBUILD_TESTING=ON ^
@@ -99,6 +121,9 @@ cmake -S . -B build70 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_RUNTIME_L
 cmake --build build70
 ctest --test-dir build70 -L cpu -j 8 --output-on-failure
 ```
+
+On Arm64 the CUDA architecture defaults to 121 and CUDA 13.4 or newer is needed, the first with Windows-on-Arm support
+([arm64](arm64.md)). An x64 prompt on an Arm64 machine builds an x86-64 binary, which then refuses that GPU at start.
 
 The executables land in `bin/` whatever the generator is (a Visual Studio generator would otherwise put them in `bin/Release`, away from `data/`).
 
@@ -108,7 +133,7 @@ If tests fail to create fixtures, point `TEMP` and `TMP` into the build tree.
 
 ## Numerics across the two builds
 
-The CPU expert kernel is compiled by MSVC on Windows and GCC on Linux. On one commit, `expert_parity` and `pool_test` give 0 failures
-on both, and the pool output matches the serial run bit for bit.
+The CPU expert kernels are compiled by MSVC on Windows and GCC on Linux, AVX2 and AVX-512 on x86-64 and NEON on Arm64. On one
+commit, `expert_parity` and `pool_test` give 0 failures on both, and the pool output matches the serial run bit for bit.
 
 Greedy tokens can differ across the builds. One build matches itself run to run, so the difference is the host compiler's CPU expert code.
