@@ -179,7 +179,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
    lookups, an ember edge for a lookup off the GPUs in the last second. Cells change only when the data does. ---- */
 const T_VRAM = "var(--t-vram)", T_PEER = "var(--t-peer)", T_CPU = "var(--t-cpu)", T_SSD = "var(--warn)";
 const TIERS = ["t0", "t1", "t2", "t3"], SPLIT_CELLS = 640;
-let mapKey = "";
+let mapKey = "", easeSeq = 0;
 function mapLayout(N, W, H, g = 2) {
   let best = null;
   for (let c = 8; c <= 90; c++) {
@@ -187,6 +187,13 @@ function mapLayout(N, W, H, g = 2) {
     if (w > 3 && need <= H && (!best || w > best.w)) best = { c, r, w, h };
   }
   return best || { c: 40, r: Math.ceil(N / 40), w: 8, h: 9.2 };
+}
+// the cells ease from one state to the next once the map is painted; never in a hidden tab, which gets no frame to end a transition in
+function easeMap() {
+  const seq = ++easeSeq, el = $("#exp-map");
+  el.classList.remove("eased");
+  if (document.hidden) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (seq === easeSeq && !document.hidden) el.classList.add("eased"); }));
 }
 function buildMap(N) {
   const el = $("#exp-map"), W = el.clientWidth, H = el.clientHeight;
@@ -204,7 +211,7 @@ function buildMap(N) {
   }
   el.classList.remove("eased");     // a rebuilt map paints at once; only later changes ease
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">${p}</svg>`;
-  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("eased")));
+  easeMap();
   return true;
 }
 // cls[i], op[i]: each cell's class and fill opacity ("" keeps the stylesheet's)
@@ -810,7 +817,7 @@ new ResizeObserver(() => { if (SS.on) { saverLayout(); saverFrame(true); } }).ob
 
 /* ---- the whole page ---- */
 function draw() {
-  if (!M) return;
+  if (!M || document.hidden) return;     // drawn when shown again (below)
   const live = M.live || {}, eng = M.engine || {}, hist = M.history || {}, reqs = M.requests || [];
   const total = (live.slots || {}).total || 1, slots = M.slots || [];
   const name = (live.state || "idle")[0].toUpperCase() + (live.state || "idle").slice(1);
@@ -846,6 +853,14 @@ function draw() {
   else if (tab === "slots") drawSlots(slots, slots.map((_, k) => tail((hist.slot_tok_s || [])[k])), reqs, total);
   else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
 }
+
+// hiding the tab ends the transitions under way; showing it paints the latest state at once, then eases again
+document.addEventListener("visibilitychange", () => {
+  easeMap();
+  if (document.hidden) { $("#exp-map").getAnimations({ subtree: true }).forEach(a => a.cancel()); return; }
+  draw();
+  if (tab === "logs" && follow) logEl.scrollTop = logEl.scrollHeight;
+});
 
 /* ---- logs: a level class per line, a warning count, the footer ticker, a filter ---- */
 // the engine's long conversation cache lines, shortened for the panel (the log and the API keep the raw line)
