@@ -141,6 +141,14 @@ int main() {
         std::printf("two GPUs needed; skipped\n");
         return 77;
     }
+    {   // (Lapilli) as window_gemm_parity: these products are Blackwell's tensor cores, their first launch fails on a V100
+        int major = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0) != cudaSuccess) (void) cudaGetLastError();
+        if (major < 10) {
+            std::printf("window_gemm_two_gpu: skipped below compute capability 10.0 (%d.x here)\n", major);
+            return 77;
+        }
+    }
     int sms[2] = {};
     for (int d = 0; d < 2; ++d) cudaDeviceGetAttribute(&sms[d], cudaDevAttrMultiProcessorCount, d);
     std::printf("CUDA0 %d SMs, CUDA1 %d SMs\n", sms[0], sms[1]);
