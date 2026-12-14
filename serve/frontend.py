@@ -1215,6 +1215,7 @@ def _deref(root: dict, schema):
             return None
         cur = root
         for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")      # (Lapilli) a JSON pointer's escapes, as the grammar reads them
             if isinstance(cur, dict):
                 cur = cur.get(part)
             elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
@@ -1222,6 +1223,20 @@ def _deref(root: dict, schema):
             else:
                 return None
         schema = cur
+    return None         # (Lapilli) a circle of references names nothing
+
+
+def _resolved(root: dict, schema):
+    """(Lapilli) A parameter's schema as the tool-call grammar reads it (schema.cpp): its own $ref followed, and those of its
+    union's branches; the empty schema for one that names nothing."""
+    schema = _deref(root, schema)
+    if not isinstance(schema, dict):
+        return {} if schema is None else schema
+    for k in ("anyOf", "oneOf", "allOf"):
+        branches = schema.get(k)
+        if isinstance(branches, list) and any(isinstance(b, dict) and "$ref" in b for b in branches):
+            # `$ref` stays on the union: the grammar writes string choices raw only when they stand in it, not behind a reference
+            schema = {**schema, k: [_deref(root, b) for b in branches], "$ref": None}
     return schema
 
 
@@ -1240,9 +1255,11 @@ def _union_variants(root: dict, schema, out: list, depth: int = 0) -> None:
 
 def _tool_properties(tool: dict | None) -> dict:
     """A tool's parameter schemas by name. Parameters sent as a union ({"properties": {}, "oneOf": [...]}) take the
-    properties of every variant, string enums united, as the tool-call grammar does."""
+    properties of every variant, string enums united, as the tool-call grammar does; (Lapilli) references followed too."""
     params = (tool or {}).get("parameters") or {}
     props = params.get("properties") if isinstance(params, dict) else None
+    if isinstance(props, dict) and props:
+        return {name: _resolved(params, prop) for name, prop in props.items()}
     if props or not isinstance(params, dict):
         return props or {}
     variants = []
@@ -1252,8 +1269,7 @@ def _tool_properties(tool: dict | None) -> dict:
     merged = {}
     for v in variants:
         for name, prop in v["properties"].items():
-            value = _deref(params, prop)
-            value = value if value is not None else {}
+            value = _resolved(params, prop)
             cur = merged.get(name)
             if cur is None:
                 merged[name] = value

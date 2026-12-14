@@ -182,6 +182,48 @@ class TextOrAnotherType(unittest.TestCase):
                 self.assertEqual(self.read(parser, form % "5", 1)[0], "5")
 
 
+class References(unittest.TestCase):
+    """(Lapilli) A type given by a local $ref, as Python's MCP servers write an enum or a named type, is the type it names, as in
+    the tool-call grammar."""
+    DEFS = {"Id": {"type": "string"}, "Version": {"type": "string", "enum": ["3.9", "3.10"], "title": "Version"},
+            "Opt": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "Count": {"type": "integer"}, "a/b~c": {"type": "string"},
+            "Again": {"$ref": "#/$defs/Id"}, "Round": {"$ref": "#/$defs/Round"}, "Only": {"const": "3.10"}}
+
+    def ref(self, name):
+        return {"$ref": "#/$defs/" + name}
+
+    def check(self, schema, value, want):
+        for params in ({"properties": {"v": schema}}, {"properties": {}, "oneOf": [{"type": "object", "properties": {"v": schema}}]}):
+            tool = {"name": "f", "parameters": {"type": "object", **params, "$defs": self.DEFS}}
+            for parser, form in TextOrAnotherType.parsers(self, tool):
+                for step in (1, 1000):
+                    got = TextOrAnotherType.read(self, parser, form % value, step)[0]
+                    self.assertEqual((got, type(got)), (want, type(want)), (schema, value, form[:8], step))
+
+    def test_a_reference_is_the_type_it_names(self):
+        for name in ("Id", "Version", "Again", "a~1b~0c", "Opt"):
+            self.check(self.ref(name), "3.10", "3.10")
+            self.check({**self.ref(name), "description": "d"}, "12345", "12345")
+        self.check(self.ref("Opt"), "null", None)
+        self.check(self.ref("Count"), "5", 5)
+
+    def test_the_branches_of_a_union_too(self):
+        self.check({"anyOf": [self.ref("Id"), {"type": "null"}]}, "3.10", "3.10")
+        self.check({"anyOf": [self.ref("Id"), {"type": "null"}]}, "null", None)
+        self.check({"allOf": [self.ref("Id")]}, "true", "true")
+        self.check({"anyOf": [self.ref("Count"), self.ref("Id")]}, "5", 5)
+        self.check({"anyOf": [self.ref("Count"), self.ref("Id")]}, "3.10", "3.10")
+
+    def test_choices_behind_a_reference_are_quoted(self):     # in a union the grammar writes them as JSON (string_choice_union)
+        self.check({"anyOf": [self.ref("Version"), {"type": "null"}]}, '"3.10"', "3.10")
+        self.check({"anyOf": [self.ref("Version"), self.ref("Only")]}, '"3.10"', "3.10")
+
+    def test_one_that_names_nothing_is_untyped(self):
+        for name in ("Absent", "Round", "Id/type/x"):
+            self.check(self.ref(name), "words", "words")
+            self.check(self.ref(name), "[1]", [1])
+
+
 UNION = {"name": "automation", "parameters": {"type": "object", "properties": {},
     "oneOf": [{"$ref": "#/$defs/view"}, {"$ref": "#/$defs/write"}],
     "$defs": {
