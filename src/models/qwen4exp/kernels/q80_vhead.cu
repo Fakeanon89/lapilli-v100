@@ -75,18 +75,24 @@ __host__ __device__ inline size_t list_bytes(int n_out) { return (size_t) kListH
 
 // The warp's sums of v[0..M) (M a power of two, 2..16), scattered: lane L ends with the sum of v[(L / (32 / M)) % M].
 // Each step trades half of the values with the lane `mask` away and keeps the half its bit selects.
-template <int M>
-__device__ __forceinline__ float sum_scatter(float (&v)[M], int lane) {
-#pragma unroll
-    for (int h = M / 2; h >= 1; h /= 2) {
-        const int mask = 32 * h / M;
+// (Lapilli) the steps by recursion: as a loop over h, sixteen values stayed in local memory (28 loads and 26 to 40 stores a row), which
+// cost the screen of five to eight columns up to 400 us a window on a V100
+template <int M, int H>
+__device__ __forceinline__ void scatter_steps(float (&v)[M], int lane) {
+    if constexpr (H >= 1) {
+        constexpr int mask = 32 * H / M;
         const bool up = (lane & mask) != 0;
 #pragma unroll
-        for (int i = 0; i < h; ++i) {
-            const float send = up ? v[i] : v[i + h];
-            v[i] = (up ? v[i + h] : v[i]) + __shfl_xor_sync(0xffffffff, send, mask);
+        for (int i = 0; i < H; ++i) {
+            const float send = up ? v[i] : v[i + H];
+            v[i] = (up ? v[i + H] : v[i]) + __shfl_xor_sync(0xffffffff, send, mask);
         }
+        scatter_steps<M, H / 2>(v, lane);
     }
+}
+template <int M>
+__device__ __forceinline__ float sum_scatter(float (&v)[M], int lane) {
+    scatter_steps<M, M / 2>(v, lane);
     float r = v[0];
 #pragma unroll
     for (int mask = 16 / M; mask >= 1; mask /= 2) r += __shfl_xor_sync(0xffffffff, r, mask);
@@ -222,6 +228,162 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
 #pragma unroll
         for (int j = 0; j < NC; ++j)
             if (lane == j && ((e >> (16 + j)) & 1u)) y[(size_t) j * n_out + r] = v[j];
+        cur = nxt;
+    }
+}
+
+// ---- (Lapilli) the exact pass on a V100: q80p_dot.cuh's chains, every logit bit for bit, laid out for its shared memory
+//
+// q80p_rows_kernel's lanes read a column's codes 64 bytes apart: 32 lanes over 8 of the shared memory's 32 banks, four times the
+// cycles.  With eight columns over 248,320 rows of 2,560 the pass took 1,583 us a window that way, against 824 for the order of the
+// sums it replaced, which ran at the speed of the card's memory.  Here
+//   the codes of a column lie by halves of a block, side by side: the lanes read 16 bytes next to one another's, and the scales apart;
+//   the blocks past 64 (2,560 columns: 64..79, the third term of streams 0..15) are cut in two, one half for lane s and one for lane
+//   s + 16, which would have none: their integer sums meet by one exchange;
+//   the columns' totals leave the warp as one reduce-scatter (the same tree, a + b for b + a).
+template <int NC>
+constexpr int kColsP2 = NC <= 1 ? 1 : NC <= 2 ? 2 : NC <= 4 ? 4 : 8;
+template <int NB, int NC>
+constexpr size_t kV70Smem = (size_t) NC * NB * (2 * sizeof(int4) + sizeof(float));   // [column][half][block] codes, [column][block] scales
+
+template <int NB>
+struct RowV70 {
+    uint4 nib[2];   // blocks lane and lane + 32, whole
+    uint2 top[2], low[2];
+    float d[2];
+    uint2 hn;   // half lane / 16 of block 64 + lane % 16 (NB 80)
+    uint32_t ht, hl;
+    float hd;
+};
+template <int NB>
+__device__ __forceinline__ void row_load_v70(const uint8_t* __restrict__ row, int lane, RowV70<NB>& r) {
+    static_assert(NB == 64 || NB == 80, "two whole blocks a lane, and the halves of sixteen more");
+    const half* const d = reinterpret_cast<const half*>(row + q80p::kScales);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int b = lane + 32 * i;
+        r.nib[i] = __ldg(reinterpret_cast<const uint4*>(row + q80p::nib_at(NB)) + b);
+        r.top[i] = __ldg(reinterpret_cast<const uint2*>(row + q80p::top_at(NB)) + b);
+        r.low[i] = __ldg(reinterpret_cast<const uint2*>(row + q80p::low_at(NB)) + b);
+        r.d[i] = __half2float(__ldg(d + b));
+    }
+    if constexpr (NB > 64) {
+        const int b = 64 + (lane & 15), h = lane >> 4;
+        r.hn = __ldg(reinterpret_cast<const uint2*>(row + q80p::nib_at(NB)) + 2 * b + h);
+        r.ht = __ldg(reinterpret_cast<const uint32_t*>(row + q80p::top_at(NB)) + 2 * b + h);
+        r.hl = __ldg(reinterpret_cast<const uint32_t*>(row + q80p::low_at(NB)) + 2 * b + h);
+        r.hd = __half2float(__ldg(d + b));
+    }
+}
+// The row's logits: lane L returns column (L / (32 / P)) % P's, P = kColsP2<NC>.
+template <int NB, int NC>
+__device__ __forceinline__ float row_dot_v70(const RowV70<NB>& r, const int4* __restrict__ cx, const float* __restrict__ dx, int lane) {
+    constexpr int P = kColsP2<NC>;
+    float acc[P];
+#pragma unroll
+    for (int j = 0; j < P; ++j) acc[j] = 0.0f;
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int b = lane + 32 * i;
+        const uint32_t nib[4] = {r.nib[i].x, r.nib[i].y, r.nib[i].z, r.nib[i].w}, tp[2] = {r.top[i].x, r.top[i].y},
+                       lw[2] = {r.low[i].x, r.low[i].y};
+        int v[8];
+#pragma unroll
+        for (int p = 0; p < 4; ++p) q80p::codes(nib[p], tp[p >> 1], lw[p >> 1], p, v[2 * p], v[2 * p + 1]);
+#pragma unroll
+        for (int j = 0; j < NC; ++j) {
+            const int4 a = cx[(size_t) (2 * j) * NB + b], e = cx[(size_t) (2 * j + 1) * NB + b];
+            int sum = DP4A(v[0], a.x, 0);
+            sum = DP4A(v[1], a.y, sum);
+            sum = DP4A(v[2], a.z, sum);
+            sum = DP4A(v[3], a.w, sum);
+            sum = DP4A(v[4], e.x, sum);
+            sum = DP4A(v[5], e.y, sum);
+            sum = DP4A(v[6], e.z, sum);
+            sum = DP4A(v[7], e.w, sum);
+            const float dd = __fmul_rn(r.d[i], dx[(size_t) j * NB + b]);
+            acc[j] = i == 0 ? __fmul_rn(dd, __int2float_rn(sum)) : __fmaf_rn(dd, __int2float_rn(sum), acc[j]);
+        }
+    }
+    if constexpr (NB > 64) {
+        const int b = 64 + (lane & 15), h = lane >> 4;
+        int v[4];
+        q80p::codes(r.hn.x, r.ht, r.hl, 0, v[0], v[1]);
+        q80p::codes(r.hn.y, r.ht, r.hl, 1, v[2], v[3]);
+#pragma unroll
+        for (int j = 0; j < NC; ++j) {
+            const int4 a = cx[(size_t) (2 * j + h) * NB + b];
+            int sum = DP4A(v[0], a.x, 0);
+            sum = DP4A(v[1], a.y, sum);
+            sum = DP4A(v[2], a.z, sum);
+            sum = DP4A(v[3], a.w, sum);
+            sum += __shfl_xor_sync(0xffffffffu, sum, 16);
+            const float t = __fmaf_rn(__fmul_rn(r.hd, dx[(size_t) j * NB + b]), __int2float_rn(sum), acc[j]);
+            acc[j] = lane < 16 ? t : acc[j];
+        }
+    }
+    return sum_scatter<P>(acc, lane);
+}
+
+template <int NB, int NC>
+__global__ void __launch_bounds__(WPB * WARP) q80p_rows_v70_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                                                   float* __restrict__ y, int n_out, int n_scr, int per_block,
+                                                                   const int* __restrict__ k, const VScratch* __restrict__ vs) {
+    extern __shared__ __align__(16) int4 cx[];
+    float* const dx = reinterpret_cast<float*>(cx + (size_t) NC * 2 * NB);
+    __shared__ uint32_t list[kListCap];
+    __shared__ int cnt;
+    constexpr int P = kColsP2<NC>;
+    constexpr size_t RB = q80p::row_bytes(NB);
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, col = (lane / (32 / P)) % P;
+    const bool writes = lane % (32 / P) == 0 && col < NC;
+    const int keep = k != nullptr ? __ldg(k) : 0;   // set before the launch
+    for (int i = tid; i < NC * NB; i += blockDim.x) {
+        const int j = i / NB, b = i % NB;
+        const Q81Block* blk = x + i;
+        const int* q = reinterpret_cast<const int*>(blk->qs);
+        const unsigned dsb = __ldg(reinterpret_cast<const unsigned*>(&blk->ds));
+        cx[(size_t) (2 * j) * NB + b] = make_int4(__ldg(q), __ldg(q + 1), __ldg(q + 2), __ldg(q + 3));
+        cx[(size_t) (2 * j + 1) * NB + b] = make_int4(__ldg(q + 4), __ldg(q + 5), __ldg(q + 6), __ldg(q + 7));
+        dx[i] = __low2float(*reinterpret_cast<const half2*>(&dsb));
+    }
+    RowV70<NB> cur, nxt;
+    if (keep == 0) {   // every row and column: one wave, a warp a row, the next row loaded while this one is computed
+        const int stride = gridDim.x * WPB;
+        int row = blockIdx.x * WPB + warp;
+        if (row < n_out) row_load_v70<NB>(w + (size_t) row * RB, lane, cur);
+        __syncthreads();
+        for (; row < n_out; row += stride) {
+            if (row + stride < n_out) row_load_v70<NB>(w + (size_t) (row + stride) * RB, lane, nxt);
+            const float s = row_dot_v70<NB, NC>(cur, cx, dx, lane);
+            if (writes) y[(size_t) col * n_out + row] = s;
+            cur = nxt;
+        }
+        return;
+    }
+    const int r0 = blockIdx.x * per_block, r1 = min(n_scr, r0 + per_block);   // the listed rows: the screened ones
+    if (tid == 0) cnt = 0;
+    __syncthreads();
+    {
+        float thr[NC];
+#pragma unroll
+        for (int j = 0; j < NC; ++j) thr[j] = __ldcg(&vs->thr[j]);
+        for (int i = tid; i < r1 - r0; i += blockDim.x) {
+            uint32_t m = 0u;
+#pragma unroll
+            for (int j = 0; j < NC; ++j)
+                if (!(__ldcg(y + (size_t) j * n_out + r0 + i) < thr[j])) m |= 1u << j;   // NaN: scored
+            if (m != 0u) list[atomicAdd(&cnt, 1)] = (uint32_t) i | m << 16;
+        }
+    }
+    __syncthreads();
+    const int n = cnt;
+    if (warp < n) row_load_v70<NB>(w + (size_t) (r0 + (int) (list[warp] & 0xffffu)) * RB, lane, cur);
+    for (int i = warp; i < n; i += WPB) {
+        if (i + WPB < n) row_load_v70<NB>(w + (size_t) (r0 + (int) (list[i + WPB] & 0xffffu)) * RB, lane, nxt);
+        const float s = row_dot_v70<NB, NC>(cur, cx, dx, lane);
+        const uint32_t e = list[i];
+        if (writes && ((e >> (16 + col)) & 1u)) y[(size_t) col * n_out + r0 + (int) (e & 0xffffu)] = s;
         cur = nxt;
     }
 }
@@ -366,7 +528,12 @@ void launch_wide(const void* w, const void* x, float* y, int n_out, int ncols, c
 // Lane L takes blocks L, L + 32, ... of a row (below NB): their scales and bits 2..7.
 template <int NB>
 struct ScreenRow {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 750
+    static constexpr int N = 2;   // (Lapilli) the whole blocks of a lane on a V100 (ScreenHalf: the rest)
+    static_assert(NB == 64 || NB == 80, "two whole blocks a lane, and the halves of sixteen more");
+#else
     static constexpr int N = (NB + 31) / 32;
+#endif
     uint4 nib[N];
     uint2 top[N];
     float d[N];
@@ -383,6 +550,26 @@ __device__ __forceinline__ void screen_load(const uint8_t* __restrict__ row, int
         }
     }
 }
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 750
+// (Lapilli) on a V100 lanes 16..31 take half of what lanes 0..15 have past block 64 (NB 80): half lane / 16 of block 64 + lane % 16, whose
+// integer sums meet by one exchange a column.  Every bound keeps its bits.
+struct ScreenHalf {
+    uint2 nib;
+    uint32_t top;
+    float d;
+};
+template <int NB>
+__device__ __forceinline__ void screen_load_half(const uint8_t* __restrict__ row, int lane, ScreenHalf& r) {
+    const int b = 64 + (lane & 15), h = lane >> 4;
+    r.nib = __ldcs(reinterpret_cast<const uint2*>(row + q80p::nib_at(NB)) + 2 * b + h);
+    r.top = __ldcs(reinterpret_cast<const uint32_t*>(row + q80p::top_at(NB)) + 2 * b + h);
+    r.d = __half2float(__ldcs(reinterpret_cast<const half*>(row + q80p::kScales) + b));
+}
+#define BASALT_SCREEN_HALVES 1
+#else
+#define BASALT_SCREEN_HALVES 0
+#endif
 
 // Flush one warp's disjoint chunk of rows' per-column maximum lower bounds into the histogram and reset lmax.
 template <int NC>
@@ -425,6 +612,11 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
     constexpr size_t RB = q80p::row_bytes(NB);
     ScreenRow<NB> cur;
     if (keep != 0 && row0 < n_scr) screen_load<NB>(w + (size_t) row0 * RB, lane, cur);   // weights: before the wait
+#if BASALT_SCREEN_HALVES
+    ScreenHalf curh{};
+    if constexpr (NB > 64)
+        if (keep != 0 && row0 < n_scr) screen_load_half<NB>(w + (size_t) row0 * RB, lane, curh);
+#endif
     pdl_wait();
     if (keep == 0) return;   // the exact pass takes every row
     if (n_scr < n_out) {     // another card's rows: below every entry of the merged column
@@ -463,6 +655,11 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         const int nrow = row + stride;
         ScreenRow<NB> nxt;
         if (nrow < n_scr) screen_load<NB>(w + (size_t) nrow * RB, lane, nxt);
+#if BASALT_SCREEN_HALVES
+        ScreenHalf nxth{};
+        if constexpr (NB > 64)
+            if (nrow < n_scr) screen_load_half<NB>(w + (size_t) nrow * RB, lane, nxth);
+#endif
         constexpr int P = NC <= 1 ? 1 : NC <= 2 ? 2 : NC <= 4 ? 4 : 8;   // the columns, padded to a power of two
         float v[2 * P];   // c of each column, then its half-width
 #pragma unroll
@@ -494,6 +691,28 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
                 }
             }
         }
+#if BASALT_SCREEN_HALVES
+        if constexpr (NB > 64) {
+            const int b = 64 + (lane & 15), half_of = lane >> 4;
+            uint32_t h[4];
+            q80p::hi6(curh.nib.x, curh.top, 0, h[0], h[1]);
+            q80p::hi6(curh.nib.y, curh.top, 1, h[2], h[3]);
+#pragma unroll
+            for (int j = 0; j < NC; ++j) {
+                const int4 a = sy[j][half_of][b];
+                int u = 0;
+                u = DP4A((int) h[0], a.x, u);
+                u = DP4A((int) h[1], a.y, u);
+                u = DP4A((int) h[2], a.z, u);
+                u = DP4A((int) h[3], a.w, u);
+                u += __shfl_xor_sync(0xffffffffu, u, 16);
+                const float4 f = sc[j][b];
+                const float c1 = fmaf(curh.d * f.x, (float) u + f.y, v[j]), w1 = fmaf(curh.d, f.z, v[P + j]);
+                v[j] = lane < 16 ? c1 : v[j];
+                v[P + j] = lane < 16 ? w1 : v[P + j];
+            }
+        }
+#endif
         // lane L holds c of column (L / (16 / P)) % P when L < 16, and lane L + 16 its half-width
         const float cs = sum_scatter<2 * P>(v, lane);
         const float ws = __shfl_xor_sync(0xffffffff, cs, 16);
@@ -505,6 +724,9 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         for (int j = 0; j < NC; ++j)
             if (col == j && lane < 16) lmax[j] = fmaxf(lmax[j], cs - m);
         cur = nxt;
+#if BASALT_SCREEN_HALVES
+        curh = nxth;
+#endif
         if (++sub_cnt == chunk) {
             emit_screen_max<NC>(lmax, bad, lane, vs);
             sub_cnt = 0;
@@ -737,8 +959,11 @@ void grids(int& screen, int& rows) {
             int sms = 0, a = 0, b = 0;
             cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<NB, 8>, WPB * WARP, 0);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NB, NC>, WPB * WARP,
-                                                          (size_t) NC * NB * 4 * sizeof(int4));
+            if (basalt::volta::card())
+                cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_v70_kernel<NB, NC>, WPB * WARP, kV70Smem<NB, NC>);
+            else
+                cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NB, NC>, WPB * WARP,
+                                                              (size_t) NC * NB * 4 * sizeof(int4));
             g[dev][0] = (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
             g[dev][1] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             set[dev].store(true, std::memory_order_release);
@@ -759,6 +984,11 @@ void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const 
     if ((long long) grid * kListCap < n_out) grid = (n_out + kListCap - 1) / kListCap;
     const int per_block = (n_out + grid - 1) / grid;
     grid = (n_out + per_block - 1) / per_block;
+    if (basalt::volta::card()) {
+        q80p_rows_v70_kernel<NB, NC><<<(unsigned) grid, WPB * WARP, kV70Smem<NB, NC>, s>>>(
+            (const uint8_t*) w, (const Q81Block*) x, y, n_out, n_scr, per_block, k, (const VScratch*) vs);
+        return;
+    }
     launch_pdl(q80p_rows_kernel<NB, NC>, dim3((unsigned) grid), dim3(WPB * WARP), (size_t) NC * NB * 4 * sizeof(int4), s,
                (const uint8_t*) w, (const Q81Block*) x, y, n_out, n_scr, per_block, k, (const VScratch*) vs);
 }
@@ -897,7 +1127,8 @@ static void prepare_cols() {
     grids<NB, NC>(screen, rows);
     cudaFuncAttributes fa;
     cudaFuncGetAttributes(&fa, q80p_screen_kernel<NB, NC>);
-    cudaFuncGetAttributes(&fa, q80p_rows_kernel<NB, NC>);
+    if (basalt::volta::card()) cudaFuncGetAttributes(&fa, q80p_rows_v70_kernel<NB, NC>);
+    else cudaFuncGetAttributes(&fa, q80p_rows_kernel<NB, NC>);
     cudaFuncGetAttributes(&fa, q80p_list_kernel<NC>);
 }
 
