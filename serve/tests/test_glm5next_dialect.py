@@ -77,6 +77,16 @@ class Parser(unittest.TestCase):
         # a string argument stays as written, the rest follows its schema's type; the pieces join into the arguments
         self.assertEqual(json.loads(streamed), calls[0].arguments)
 
+    def test_an_argument_is_read_by_its_schema_as_every_reader_reads_it(self):      # (Lapilli)
+        props = {"any": True, "free": {}, "choice": {"enum": ["5", "10"]}, "ident": {"type": ["string", "null"]},
+                 "version": {"$ref": "#/$defs/V"}, "cell": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
+        tools = [{"name": "f", "parameters": {"type": "object", "properties": props, "$defs": {"V": {"type": "string"}}}}]
+        for name, text, want in (("any", "5", "5"), ("free", "5", "5"), ("choice", "5", "5"), ("ident", "12345", "12345"),
+                                 ("ident", "null", None), ("version", "3.10", "3.10"), ("cell", "2.5", 2.5), ("cell", "3.10", "3.10")):
+            _, _, calls, streamed = parse(call("f", **{name: text}), thinking=False, tools=tools)
+            self.assertEqual([c.arguments for c in calls], [{name: want}])
+            self.assertEqual(json.loads(streamed), {name: want})
+
     def test_two_calls_of_one_turn_end_the_answer(self):
         text = (THINK + "two cities" + THINK_END + "Checking both."
                 + call("get_weather", city="Paris") + "\n" + call("get_weather", city="Nice", days="2"))
