@@ -2206,7 +2206,7 @@ bool mtp_history_batch(Model& m, const MtpHist* hs, int S, cudaStream_t s, std::
             cudaMemcpyAsync(b.y + (size_t) r * H, st.hid, (size_t) (h.n - 1) * H * sizeof(float), cudaMemcpyDeviceToDevice, s);
         cudaMemcpyAsync(b.tok + rows, st.win_tok + (h.tail ? 0 : 1), (size_t) T * sizeof(int32_t), cudaMemcpyDeviceToDevice, s);
         for (int t = 0; t < T; ++t)
-            for (int a = 0; a < 3; ++a) p3.push_back(h.tail && t == 0 ? st.tail_pos3[a] : (int32_t) (c0 + t + st.rope_delta));
+            for (int a = 0; a < 3; ++a) p3.push_back(h.tail && t == 0 ? h.tail_pos3[a] : (int32_t) (c0 + t + st.rope_delta));
         first.push_back((int32_t) c0);
         segs.push_back({&st, T, c0});
         rows += T;

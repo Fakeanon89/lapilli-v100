@@ -1618,7 +1618,8 @@ private:
             if (!block_ctx_window(m_, st_, (int) n, pend_pos_, err)) return fail(err);
         }
         if (drafter_ && n > 0 && hist_out_ != nullptr) {   // the batched settle runs the history for several sessions at once
-            *hist_out_ = {&st_, (int) n, pend_pos_, st_.tail_cell == pend_pos_ - 1};
+            *hist_out_ = {&st_, (int) n, pend_pos_, st_.tail_cell == pend_pos_ - 1,
+                          {st_.tail_pos3[0], st_.tail_pos3[1], st_.tail_pos3[2]}};
             st_.tail_cell = pend_pos_ + n - 1;   // (the tail row moves once the batch has run)
             st_.tail_pos3[0] = st_.tail_pos3[1] = st_.tail_pos3[2] = (int32_t) (st_.tail_cell + st_.rope_delta);
             return {};

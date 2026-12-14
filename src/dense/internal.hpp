@@ -450,6 +450,7 @@ struct MtpHist {
     int n = 0;
     int64_t pos = 0;
     bool tail = false;
+    int32_t tail_pos3[3] = {};   // (Lapilli) the waiting row's rope position (the session's own is its next tail's by then)
 };
 bool mtp_history_batch(Model& m, const MtpHist* hs, int S, cudaStream_t s, std::string& err);
 /// The drafter's history over a prompt chunk's pairs (n <= kChunk), KV only: hidden rows `hid`, next tokens `tok`
