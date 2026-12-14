@@ -29,8 +29,7 @@ Inputs
                      (BASE's vocabulary must be the GGUF's; an unused id may be [PADn] in one and <|reserved_token_n|> in
                      the other); replaces --mmproj, --mtp-*, --draft-vocab and --dspark. A tensor with a section of its own
                      (the Engram table) whose shard stops after its header is copied from BASE's section of the same
-                     tensor. An MTP layer whose hyper-connection matrices only BASE's hc_fp8 holds is left out, and so is
-                     a DFlash 2 drafter stored rounded (Lapilli: its engine reads the one --drafter stores, in BF16)
+                     tensor. An MTP layer whose hyper-connection matrices only BASE's hc_fp8 holds is left out
   --mmproj FILE      the vision projector GGUF (required unless --no-vision)
   --hf-dir DIR       hy_v4_flash only: the tencent/Hy4-flash directory (LICENSE and config.json are embedded, the
                      weights are not read); the pack is the GGUF's tensors as they are, with the next-n block as mtp/*
@@ -1188,18 +1187,12 @@ def convert(a) -> None:
                 own_entries[name] = {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.shape],
                                      "bytes": size, "offset": 0, "section": section}
             mtp_lost = mtp_lost_matrices(base, base_meta) if base is not None and mtp_gguf is None else []
-            # (Lapilli) upstream's newer packs store the block drafter rounded, tensor by tensor; this engine reads the file
-            # dflash2_attach.py stores whole, and a pack that held the other one would not start
-            dflash2_rounded = base is not None and (base_meta.get("dflash2") or {}).get("format", "safetensors") != "safetensors"
             if base is not None:
                 prefixes = ("vision/", "dspark/") if mtp_gguf is not None else ("mtp/", "vision/", "dspark/")
                 if mtp_lost:
                     print(mtp_lost_note(a.sections_from), flush=True)
-                if dflash2_rounded:
-                    print(f"note: {a.sections_from}'s DFlash 2 drafter is stored rounded, a form this engine does not read: left out "
-                          "(--drafter DIR --into PACK adds one)", flush=True)
                 for name in base.names():
-                    if (mtp_lost and name in MTP_LAYER_SECTIONS) or (dflash2_rounded and name == "dflash2"):
+                    if mtp_lost and name in MTP_LAYER_SECTIONS:
                         continue
                     # the block drafters (hy4flash's DFly 2, qwen4exp's DFlash 2) read the model's own hidden states and
                     # tokens, so a pack of the same model takes them as they are
@@ -1276,7 +1269,7 @@ def convert(a) -> None:
                 **({"dspark": dspark_record(dspark)} if dspark else {}),
                 **({"dspark": base_meta["dspark"]} if base is not None and "dspark" in base_meta else {}),
                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
-                **({"dflash2": base_meta["dflash2"]} if base is not None and "dflash2" in base_meta and not dflash2_rounded else {}),
+                **({"dflash2": base_meta["dflash2"]} if base is not None and "dflash2" in base_meta else {}),
             }
             if mtp_lost:
                 meta["mtp"] = None   # the MTP layer was left out

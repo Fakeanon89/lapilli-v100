@@ -455,15 +455,13 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual((m.read("dflash2"), m.read("mtp/draft_vocab")), (bytes(range(64)), b"\1" * 16))
         self.assertEqual((new["dflash2"], new["mtp"]), (meta["dflash2"], None))
 
-    def test_sections_from_leaves_out_a_dflash2_stored_rounded(self):
-        # (Lapilli) the newer official Qwen4 pack: meta.dflash2's format is "tensors", its projections rounded; this engine reads
-        # the file --drafter stores whole ("safetensors"), and a pack holding the other one would not start
-        import dflash2_attach
+    def test_sections_from_copies_a_dflash2_stored_whole_or_rounded(self):
+        # (Lapilli) the engine reads each of the drafter's tensors in the type its record names, BF16 without one: a pack's
+        # drafter from before they were stored rounded ("safetensors") and from after ("tensors") both go into the new pack
         import pack_vision
         self.vision = pack_vision.vision_sections
-        self.assertIn('"format": "safetensors"', Path(dflash2_attach.__file__).read_text(encoding="utf-8"))
         path, _ = self.mixed_gguf(["Q6_K", "Q5_K"])
-        for form, kept in (("safetensors", True), ("tensors", False)):
+        for form in ("safetensors", "tensors"):
             with self.subTest(form=form):
                 base, new = self.t / f"base-{form}.basalt", self.t / f"new-{form}.basalt"
                 convert.convert(self.args(out=str(base)))
@@ -471,12 +469,12 @@ class ConvertTest(unittest.TestCase):
                 meta["dflash2"] = {"section": "dflash2", "format": form, "bytes": 64}
                 (self.t / "section.bin").write_bytes(bytes(range(64)))
                 append_section(str(base), "dflash2", str(self.t / "section.bin"), json.dumps(meta).encode(), str(self.t / f"undo-{form}"))
-                with contextlib.redirect_stdout(io.StringIO()) as log:
+                with contextlib.redirect_stdout(io.StringIO()):
                     convert.convert(self.args(gguf=[str(path)], out=str(new), sections_from=str(base), mmproj=None, name="Mixed"))
                 m = ModelFile(str(new))
                 said = json.loads(m.read("meta"))
-                self.assertEqual(("dflash2" in m.names(), "dflash2" in said, "dflash2" in said["sections_from"]["copied"]), (kept,) * 3)
-                self.assertEqual("stored rounded" in log.getvalue(), not kept)
+                self.assertEqual((m.read("dflash2"), said["dflash2"]), (bytes(range(64)), meta["dflash2"]))
+                self.assertIn("dflash2", said["sections_from"]["copied"])
 
     def test_sections_from_dry_run_matches_real_build(self):
         import pack_vision
