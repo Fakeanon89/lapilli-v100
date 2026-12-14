@@ -377,11 +377,11 @@ public:
     bool all_on_main() const;
     /// The experts only the file holds.
     program::ExpertSpill spill() const;
-    /// The server's expert map: the sample's pairs of all, each one's home and its lookups since the last call (the first
-    /// call starts counting them).  (Lapilli) Every expert when there are at most kMapAll of them (the Experts tab's whole
-    /// map: 7,680 or 3,072 experts drawn whole), else the sample.
+    /// The tier's pairs (layer-major) with each one's home (core::ExpertHome) and its lookups since the last call (the first
+    /// call starts counting them): what a model with several tiers joins before it builds one map (core::expert_map_send).
+    void expert_pairs(std::vector<uint8_t>& pair_home, std::vector<uint32_t>& lookups);
+    /// The server's expert map of this tier alone ((Lapilli) core::expert_map_send over expert_pairs: every expert).
     void expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed);
-    static constexpr int64_t kMapAll = 8192;
     /// (Lapilli) INFO words for the page's occupancy figures: expert_cache_mib (the main card's expert slots) and
     /// expert_tiers (main/peer/ram/file: experts per layer and MiB; main_copies=1 when the main card's slots copy RAM
     /// experts), with expert_layers and experts_per_layer.
@@ -617,7 +617,7 @@ private:
     unsigned long long* route_counts_ = nullptr;
     float* zero_row_ = nullptr;
 
-    core::ExpertMapTally map_;              ///< the expert map's sample, counted from the first expert_map()
+    core::ExpertMapTally map_;              ///< the expert map's cells, counted from the first expert_map()
     int64_t hits_ = 0, cpu_ = 0, ram_hits_ = 0, promoted_ = 0, fetched_ = 0, dropped_ = 0, peer_hits_ = 0, file_hits_ = 0;
 };
 

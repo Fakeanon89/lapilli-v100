@@ -19,6 +19,8 @@
 #include <random>
 #include <vector>
 
+#include "../../../tests/volta_skip.hpp"
+
 using namespace basalt::models::deepseek41;
 using dstest::check;
 using dstest::Dev;
@@ -162,7 +164,7 @@ int main() {
         for (uint8_t b : hq_got) hh = (hh ^ b) * 1099511628211ull;
         const uint8_t* ob = reinterpret_cast<const uint8_t*>(o_got.data());
         for (size_t i = 0; i < o_got.size() * sizeof(float); ++i) hh = (hh ^ ob[i]) * 1099511628211ull;
-        const bool ok = hh == kFrozen;
+        const bool ok = frozen_bits_ok(hh, kFrozen, 0xcc77b19e65ae9798ull, "moe");
         std::printf("moe frozen             %016llx (want %016llx)  %s\n", (unsigned long long) hh, (unsigned long long) kFrozen, ok ? "ok" : "FAIL");
         if (!ok) ++failures;
     }

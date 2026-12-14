@@ -41,12 +41,12 @@ for raw in sys.stdin:
         f.write(raw)
     if raw.strip() == "STATS":
         on = True
-        print("XMAP 6 001233 0,0,0,0,0,0", flush=True)
+        print("XMAP experts 6 001233 0,0,0,0,0,0", flush=True)
     elif raw.startswith("GEN"):
         print("T 65", flush=True)
         if on:
             print("XSLOT 0 2 3 30 40 8 4 2/2,1/2", flush=True)
-            print("XMAP 6 001233 4,0,2,0,1,9", flush=True)
+            print("XMAP experts 6 001233 4,0,2,0,1,9", flush=True)
         print("DONE 1 3 1.0 1.0 length 0 0 0", flush=True)
     elif raw.startswith("QUIT"):
         break
@@ -68,10 +68,10 @@ class Lines(unittest.TestCase):
         self.assertEqual(c, {"windows": 12, "tokens": 30, "hits": 300, "lookups": 400, "offloaded": 80, "files": 40,
                              "accept": [(9, 10), (5, 10), (1, 6)]})
         self.assertEqual(parse_xslot("XSLOT 0 0 0 0 0 0 0 -")[1]["accept"], [])     # before any draft
-        self.assertEqual(parse_xmap("XMAP 7680 0123 5,0,1,2\n"), (7680, [0, 1, 2, 3], [5, 0, 1, 2]))
-        self.assertIsNone(parse_xmap("XMAP 7680 0123 5,0,1"))                       # one count per expert or nothing
+        self.assertEqual(parse_xmap("XMAP experts 7680 0123 5,0,1,2\n"), ("experts", 7680, [0, 1, 2, 3], [5, 0, 1, 2]))
+        self.assertIsNone(parse_xmap("XMAP experts 7680 0123 5,0,1"))                       # one count per expert or nothing
         self.assertIsNone(parse_xslot("XSLOT 0 1 2"))
-        self.assertIsNone(parse_xmap("XMAP x 0 0"))
+        self.assertIsNone(parse_xmap("XMAP experts x 0 0"))
 
     def test_a_slot_split_and_its_rates(self):
         clk = Clock()
@@ -100,11 +100,11 @@ class Lines(unittest.TestCase):
         clk = Clock()
         con = ConsoleLines(clock=clk)
         self.assertIsNone(con.expert_map())
-        con.feed("XMAP 4 0123 0,0,0,0")
+        con.feed("XMAP experts 4 0123 0,0,0,0")
         clk.t += 0.5
-        con.feed("XMAP 4 0123 10,0,4,0")
+        con.feed("XMAP experts 4 0123 10,0,4,0")
         clk.t += 0.5
-        con.feed("XMAP 4 0123 10,2,0,0")
+        con.feed("XMAP experts 4 0123 10,2,0,0")
         m = con.expert_map()
         self.assertEqual(m["total"], 4)
         self.assertEqual(m["tier"], [0, 1, 2, 3])
@@ -121,7 +121,7 @@ class Lines(unittest.TestCase):
         con = ConsoleLines(clock=clk)
         self.assertIsNone(con.summary())
         for routed in ("0,0,0,0,0,0", "3,1,0,2,5,4", "1,0,2,2,0,7"):
-            con.feed(f"XMAP 6 001233 {routed}")
+            con.feed(f"XMAP experts 6 001233 {routed}")
             clk.t += 0.5
         m, s = con.expert_map(), con.summary()
         par = [0.0, 0.0, 0.0, 0.0]
@@ -210,7 +210,7 @@ class Views(unittest.TestCase):
 
     def test_the_map_the_tiers_and_a_slot_split(self):
         con = ConsoleLines()
-        con.feed("XMAP 6 001233 4,0,2,0,1,9")
+        con.feed("XMAP experts 6 001233 4,0,2,0,1,9")
         con.feed("XSLOT 0 2 3 30 40 8 4 2/2,1/2")
         self.engine.console = con
         self.engine.info = info_facts("INFO expert_tiers=main/2/20,peer/1/10,ram/1/10,file/2/20 expert_layers=1 "
@@ -241,13 +241,43 @@ class Views(unittest.TestCase):
         self.assertFalse(expert_tiers(info_facts("INFO expert_tiers=main/68/22304,peer/95/31160,ram/97/31816,file/0/0 "
                                                  "expert_layers=40 experts_per_layer=192"))["pool"])
 
-    def test_a_sampled_map_scales_its_lookups_to_all_the_experts(self):
+    def test_cells_of_several_experts_count_them_all_at_their_home(self):
         con = ConsoleLines()
-        con.feed("XMAP 600 0123 1,2,3,4")                        # 4 of 600 experts sampled
+        con.feed("XMAP experts 600 0123 1,2,3,4")                # 4 cells of 150 experts, their lookups summed
         self.engine.console = con
-        self.assertEqual(self.svc._expert_rates(), {"experts_vram_s": 150.0, "experts_peer_s": 300.0,
-                                                    "experts_ram_s": 450.0, "experts_file_s": 600.0})
+        self.assertEqual(self.svc._expert_rates(), {"experts_vram_s": 1.0, "experts_peer_s": 2.0,
+                                                    "experts_ram_s": 3.0, "experts_file_s": 4.0})
+        self.assertEqual(self.svc.metrics()["experts_live"]["homes"], [150, 150, 150, 150])
 
+    def test_a_dense_models_weights_are_no_experts(self):
+        con = ConsoleLines()
+        con.feed("XMAP weights 900 0012 0,0,0,0")
+        self.engine.console = con
+        self.assertIsNone(self.svc.metrics()["experts_live"])
+        self.assertIsNone(self.svc.metrics(full_map=True)["experts_map"])            # Lapilli's Experts tab
+        self.assertEqual(self.svc.metrics(include_slots=True)["experts_map"]["kind"], "weights")   # upstream's page draws them
+
+    def test_upstreams_page_gets_its_576_cells_from_the_whole_map(self):
+        import random
+        rng, n = random.Random(7), 5000
+        homes = [rng.choice((0, 0, 0, 1, 2, 2, 3)) for _ in range(n)]
+        routed = [rng.choice((0, 0, 0, 1, 5)) for _ in range(n)]
+        con = ConsoleLines()
+        con.feed(f"XMAP experts {n} {''.join(map(str, homes))} {','.join(map(str, routed))}")
+        self.engine.console = con
+        m = self.svc.metrics(include_slots=True)["experts_map"]
+        self.assertEqual((m["total"], len(m["tier"]), len(m["routed"]), len(m["recent"])), (n, 576, 576, 576))
+        for c in range(576):                                    # core/expert_map.hpp's rule, written out
+            run = range(c * n // 576, (c + 1) * n // 576)
+            look, held = [0] * 4, [0] * 4
+            for p in run:
+                look[homes[p]] += routed[p]
+                held[homes[p]] += 1
+            by = look if any(look) else held
+            over = [h for h in range(4) if by[h] * 4 > sum(by)] or [h for h in range(4) if by[h]]
+            self.assertEqual(m["tier"][c], over[-1], c)
+            self.assertEqual(m["routed"][c], sum(look), c)
+        self.assertEqual(self.svc.metrics(full_map=True)["experts_map"]["tier"], homes)            # ours: every expert
 
 if __name__ == "__main__":
     unittest.main()

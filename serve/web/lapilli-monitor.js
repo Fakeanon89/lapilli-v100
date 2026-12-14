@@ -818,7 +818,7 @@ const Moniteur = (() => {
   }
 
   // ------------------------------------------------------------------ the Experts tab
-  // what the server says of the model's experts: the map (all the experts, or a sample), the tiers, their lookups now
+  // what the server says of the model's experts: the map (all the experts, or runs of them past 32,768), the tiers, their lookups now
   function resumeExperts(m) {
     const em = m.experts_map, ti = m.experts, eng = m.engine || {}, vit = m.experts_live;
     if (!em && !vit && !ti && !eng.expert_slots) return null;
@@ -831,7 +831,7 @@ const Moniteur = (() => {
       em.tier.forEach((h, i) => {
         const k = Math.max(0, Math.min(3, h | 0));
         out.homes[k] += echelle;
-        out.maintenant[k] += (em.routed[i] || 0) * echelle;
+        out.maintenant[k] += em.routed[i] || 0;      // a cell's lookups are all its experts'
       });
     }
     out.total = out.maintenant.reduce((a, v) => a + v, 0);
@@ -931,12 +931,12 @@ const Moniteur = (() => {
       $("ex-note").textContent = tr("Activity: how many lookups each expert had in the last seconds, wherever it is kept. Hover an expert for its figures.", "Activité\u00a0: le nombre de consultations de chaque expert ces dernières secondes, où qu'il soit gardé. Survole un expert pour voir ses chiffres.");
     } else {
       $("ex-legende").innerHTML = MAISONS.map((mm, k) => (ex.homes[k] > 0 || k < 3 ? `<span class="cle" style="--c:${mm[1]}">${k === 2 ? (copiesPcie() ? tr("RAM (the CPU, or GPU 0 over PCIe)", "RAM (le processeur, ou la carte\u00a00 par PCIe)") : tr("RAM (the CPU computes it)", "RAM (le processeur le calcule)")) : esc(mm[0])} <b>${nf(Math.round(ex.homes[k]))}</b> <span class="doux">${pctFin(ex.homes[k] / total)}</span></span>` : "")).join("");
-      // a sample (an engine that sends fewer cells than it has experts) is one honeycomb, not a block per layer
+      // fewer cells than experts (past 32,768 of them: each cell a run of experts) is one honeycomb, not a block per layer
       const em = carte.m && carte.m.em, echantillon = !!em && (em.tier || []).length < (em.total || 0);
       $("ex-note").textContent = carte.mode === "place"
         ? tr("Placement: where each expert is kept now. Hover an expert for its figures.", "Emplacement\u00a0: où chaque expert est gardé maintenant. Survole un expert pour voir ses chiffres.")
         : echantillon
-          ? tr(`A sample of ${nf((em.tier || []).length)} of the ${nf(em.total)} experts, spread over every layer: one hexagon each. The color says where it is kept, the brightness how much it was used in the last seconds. Hover an expert for its figures.`, `Un échantillon de ${nf((em.tier || []).length)} des ${nf(em.total)}\u00a0experts, répartis sur toutes les couches\u00a0: un hexagone chacun. La couleur dit où il est gardé, la luminosité son usage ces dernières secondes. Survole un expert pour voir ses chiffres.`)
+          ? tr(`${nf((em.tier || []).length)} hexagons for the ${nf(em.total)} experts: each one stands for about ${nf(Math.round(em.total / em.tier.length))} experts in a row. The color says where most of their lookups are served, the brightness how much they were used in the last seconds. Hover one for its figures.`, `${nf((em.tier || []).length)} hexagones pour les ${nf(em.total)}\u00a0experts\u00a0: chacun en représente environ ${nf(Math.round(em.total / em.tier.length))} qui se suivent. La couleur dit d'où viennent leurs réponses, la luminosité leur usage ces dernières secondes. Survole un hexagone pour voir ses chiffres.`)
           : tr("One hexagon per expert, one block per layer. The color says where it is kept, the brightness how much it was used in the last seconds. Hover an expert for its figures.", "Un hexagone par expert, un bloc par couche. La couleur dit où il est gardé, la luminosité son usage ces dernières secondes. Survole un expert pour voir ses chiffres.");
     }
   }
@@ -962,7 +962,7 @@ const Moniteur = (() => {
     return carte.couleurs;
   }
 
-  // where each cell goes: one block of hexagons per layer (all the experts), or one honeycomb for a sample
+  // where each cell goes: one block of hexagons per layer (all the experts), or one honeycomb for runs of experts
   function geometrie(W) {
     const {em, couches, parCouche} = carte.m;
     const n = em.tier.length, total = em.total || n;
@@ -999,7 +999,7 @@ const Moniteur = (() => {
       H = Math.ceil(Math.floor((couches - 1) / par) * pasY + titre + hauteurBloc + 2);
       return {W, H, cx, cy, rayon, w, blocs, complet, cols};
     }
-    // a sample: one honeycomb, as wide as the box: hexagons of at most 18 px across and as many columns as fill the width
+    // runs of experts: one honeycomb, as wide as the box: hexagons of at most 18 px across and as many columns as fill the width
     // (the columns were sized for a square-ish honeycomb, and the 18 px cap left a gap at the right of a wide box)
     let cols = Math.max(8, Math.round(Math.sqrt(n * (W / 360))));
     if (W / (cols + 0.5) > 18) cols = Math.max(8, Math.min(n, Math.ceil(W / 18 - 0.5)));
@@ -1014,11 +1014,11 @@ const Moniteur = (() => {
     H = Math.ceil((rangs - 1) * 1.5 * rayon + 2 * rayon + 2);
     return {W, H, cx, cy, rayon, w, blocs, complet};
   }
-  // the (layer, expert) of the sample's cell i: the same pairs as the engine's (core/expert_map.hpp)
+  // the (layer, expert) of cell i, or the first of its run: the same pairs as the engine's (core/expert_map.hpp)
   function paireDe(i) {
     const {em, parCouche} = carte.m;
     const n = em.tier.length, total = em.total || n;
-    const p = n === total ? i : Math.floor(((2 * i + 1) * total) / (2 * n));
+    const p = Math.floor((i * total) / n);
     return [Math.floor(p / parCouche), p % parCouche];
   }
   function peindreCarte() {
@@ -1145,7 +1145,7 @@ const Moniteur = (() => {
   function parCouches(em, couches, parCouche) {
     const boite = $("ex-couches");
     if (!em || !couches || !parCouche || em.tier.length !== couches * parCouche) {
-      boite.innerHTML = `<p class="doux">${em ? tr("The map holds a sample of the experts: no figures by layer.", "Le plan ne contient qu'un échantillon des experts\u00a0: pas de chiffres par couche.") : tr("No expert map from this engine.", "Aucun plan des experts de ce moteur.")}</p>`;
+      boite.innerHTML = `<p class="doux">${em ? tr("Each hexagon stands for several experts: no figures by layer.", "Chaque hexagone représente plusieurs experts\u00a0: pas de chiffres par couche.") : tr("No expert map from this engine.", "Aucun plan des experts de ce moteur.")}</p>`;
       boite.classList.remove("colonnes");
       boite.style.height = "";
       boite._c = null;

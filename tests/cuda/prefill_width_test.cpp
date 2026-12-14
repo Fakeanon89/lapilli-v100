@@ -18,6 +18,7 @@
 // with too little; and rows known as FP16 images (Gemm::rows_at) against the same rows in BF16.
 #include "basalt/core/diag.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 
 #include <cuda_fp16.h>
@@ -79,7 +80,7 @@ void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int6
     }
     cudaMemcpy(x, host_x.data(), host_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice);
     cudaMemset(y, 0, (size_t) ldy * batch_rows * sizeof(float));
-    if (bf16) gemm.bf16(x, w, y, batch_rows, N, K, ldy, 0.0f);   // the weights on the device (a host pointer reads only under HMM)
+    if (bf16) gemm.bf16_w(x, w, y, batch_rows, N, K, ldy);   // (Lapilli) the prompt path's entry: a V100's own kernels where they apply
     else gemm.f16(x, w, y, batch_rows, N, K, ldy, 0.0f);
     cudaDeviceSynchronize();
 
@@ -127,7 +128,7 @@ void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
     cudaMemcpy(x, wide_x.data(), wide_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice);
 
     cudaMemset(y, 0, (size_t) ldy * WIDE * sizeof(float));
-    if (bf16) gemm.bf16(x, w, y, WIDE, N, K, ldy, 0.0f);
+    if (bf16) gemm.bf16_w(x, w, y, WIDE, N, K, ldy);
     else gemm.f16(x, w, y, WIDE, N, K, ldy, 0.0f);
     cudaDeviceSynchronize();
     std::vector<float> wide_y((size_t) ldy * WIDE);
@@ -255,7 +256,12 @@ int main(int argc, char** argv) {
     }
     for (bool bf16 : {false, true}) {
         std::printf("%s products\n", bf16 ? "BF16" : "FP16");
-        for (const Geometry& g : geometries) run_geometry(gemm, bf16, g);
+        for (const Geometry& g : geometries) {
+            // (Lapilli) a V100 reads the thin matrices with its own kernel, on rows the engine writes as FP16 images:
+            // narrow_product_v70_parity holds those to the same rule
+            if (g.N <= 256 && basalt::volta::card()) continue;
+            run_geometry(gemm, bf16, g);
+        }
     }
     kept_weights();
     if (failures) {

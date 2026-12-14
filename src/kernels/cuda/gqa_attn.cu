@@ -1222,7 +1222,8 @@ __global__ void __launch_bounds__(128 * NTB) decode_wmma2_kernel(const float* q_
 // with their own online softmax, no block barrier, O for the whole head in 16 fragments; another rounding, the same at every
 // width, 0.000392 against double): 255 registers, no room to fetch ahead (27 % of the stalls on memory): int8 64K cells
 // 1 row 351 -> 332 us, 16 rows 1678 -> 1724, the fp16 cache slower.
-template <int HD, int NTB, bool POOL, class SegView = DecSegs>
+// ANYQ: the queries may stand off a 16-byte boundary, read one by one (the others four at a time); the same bits
+template <int HD, int NTB, bool POOL, class SegView = DecSegs, bool ANYQ = false>
 __global__ void __launch_bounds__(128 * NTB) decode_wmma3_kernel(const float* q_all, int n_head, int n_kv, const SegView segs,
                                                                 int n_chunks, float scale, float* part_all) {
     using namespace nvcuda;
@@ -1425,7 +1426,11 @@ __global__ void __launch_bounds__(128 * NTB) decode_wmma3_kernel(const float* q_
     for (int u = 0; u < 16 * HD / 4 / 128; ++u) {   // the tiles' rows, four values a load
         const int idx = tid + NTH * u, row = idx / (HD / 4), d = (idx - row * (HD / 4)) * 4, g = row >> 4, m = (tile1 + g) * 16 + (row & 15);
         float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        if (tile1 + g < tiles && m < M) v = *reinterpret_cast<const float4*>(q + ((int64_t) (m / G) * n_head + kvh * G + m % G) * HD + d);
+        if (tile1 + g < tiles && m < M) {
+            const float* at = q + ((int64_t) (m / G) * n_head + kvh * G + m % G) * HD + d;
+            if constexpr (ANYQ) v = make_float4(at[0], at[1], at[2], at[3]);
+            else v = *reinterpret_cast<const float4*>(at);
+        }
         __half2* h = reinterpret_cast<__half2*>(&qs[g][row & 15][d]);
         h[0] = __floats2half2_rn(v.x * scale, v.y * scale);
         h[1] = __floats2half2_rn(v.z * scale, v.w * scale);
@@ -1893,7 +1898,11 @@ void launch_segs(const float* q, int n_head, int n_kv, DecSegs& segs, float* scr
             if (pool) launch_pdl(pooled, grid, block, 0, s, q, n_head, n_kv, segs, n_chunks, scale, scratch);
             else launch_pdl(plain, grid, block, 0, s, q, n_head, n_kv, segs, n_chunks, scale, scratch);
         };
-        if (decode_variant() == 4) {   // Volta's own instruction: row groups of 8, 1 to 4 a block
+        if (((uintptr_t) q & 15) != 0) {   // a buffer off a 16-byte boundary (no caller of the engine has one): the default's bits, one tile a block
+            for (int k = 0; k <= segs.n; ++k) segs.grp0[k] = segs.tile0[k];
+            launch_pdl(decode_wmma3_kernel<HD, 1, true, DecSegs, true>, dim3((unsigned) gx, (unsigned) n_kv, (unsigned) segs.grp0[segs.n]), dim3(128), 0, s,
+                       q, n_head, n_kv, segs, n_chunks, scale, scratch);
+        } else if (decode_variant() == 4) {   // Volta's own instruction: row groups of 8, 1 to 4 a block
             int most = 1;
             for (int k = 0; k < segs.n; ++k) most = std::max(most, ((segs.row0[k + 1] - segs.row0[k]) * (n_head / n_kv) + 7) / 8);
             const int rg = most >= 4 ? 4 : most >= 2 ? 2 : 1;
@@ -3434,7 +3443,8 @@ void gqa_decode_attn_segs_dev(const float* q, int n_head, int n_kv, int rows, in
                               const AttnSegKv* kv, int kv_stride, bool i8, bool f4, const AttnBatchShape& shape, float* scratch,
                               int64_t max_cells, float* out, void* stream, const float* gate_q, uint16_t* gated16, int ntl) {
     if (rows < 1 || rows > kGqaMaxWindow || total_tiles < 1 || !meta || !kv || kv_stride < 1 || n_kv < 1 ||
-        n_head % n_kv || n_head / n_kv > GMAX || max_cells < 1 || (ntl != 1 && ntl != 2)) {
+        n_head % n_kv || n_head / n_kv > GMAX || max_cells < 1 || (ntl != 1 && ntl != 2) ||
+        (volta_decode() && ((uintptr_t) q & 15) != 0)) {   // (Lapilli) its only V100 kernel reads the queries four at a time
         basalt::log::error("basalt", "gqa_decode_attn_segs_dev: invalid arguments");
         std::exit(1);
     }

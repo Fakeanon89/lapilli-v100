@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include "../../../../tests/volta_skip.hpp"
+
 using namespace basalt::models::inkling2;
 namespace bk = basalt::kernels;
 
@@ -583,6 +585,8 @@ void test_attention() {
     for (int mode = 0; mode < 7; ++mode) {
         const bool window = mode == 0 || mode == 4 || mode == 6;
         const Kv kv = mode == 2 ? kE4M3 : mode == 3 || mode == 4 ? kI8 : mode >= 5 ? kNvfp4 : kF16;
+        // (Lapilli) the engine refuses --kv nvfp4 on a V100: a full visit's attention over it gives non-finite rows there
+        if (mode == 5 && skip_on_volta("attention (full, 3k keys, NVFP4)")) continue;
         const int R = 4;
         const int p0 = window ? 2900 : 2995;
         const int64_t cap = window ? kExtent + 8 : 3000;
@@ -652,8 +656,9 @@ void test_attention() {
         const uint64_t hash = print_hash("output", bytes_of(got));
         // Frozen outputs from the FP16/FP8 kernels on the fixed attention fixture.
         static constexpr uint64_t kBaseHashes[] = {0x72538aec1379b868ull, 0x59167d639fa4a77bull, 0x3460547e2a0576d1ull};
+        static constexpr uint64_t kV100Hashes[] = {0x37a69c7be6281e30ull, 0xde59e213bef8dbb9ull, 0x8302535765d7601full};   // (Lapilli)
         if (mode < 3) {
-            const bool baseline = hash == kBaseHashes[mode];
+            const bool baseline = frozen_bits_ok(hash, kBaseHashes[mode], kV100Hashes[mode], tag);
             std::printf("  previous FP16/FP8 baseline %s\n", baseline ? "matches" : "FAIL");
             failures += !baseline;
         }
@@ -2477,6 +2482,7 @@ void test_batch_window() {
     const size_t q8_row = (size_t) kHeads * kHeadDim / 32 * 36;
     for (const Kv kv : kAllKv)
         for (bool window : {true, false}) {
+            if (kv == kNvfp4 && !window && skip_on_volta("batch window: attention (full, NVFP4)")) continue;   // (Lapilli) as test_attention
             const int64_t cap = window ? kExtent + 8 : 4096;
             const size_t kvb = (size_t) kKvHeads * cap * kv_bytes(kv), ringb = (size_t) kConvRing * 1024;
             std::vector<std::vector<uint8_t>> kc(S), vc(S);

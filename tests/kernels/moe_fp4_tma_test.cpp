@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include "../volta_skip.hpp"
+
 namespace {
 namespace fp4 = basalt::prefill::fp4;
 
@@ -576,6 +578,7 @@ void print_hash(const char* name, const Run& r) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (skip_on_volta("moe_fp4_tma_test")) return 77;
     const bool bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     if (!fp4::tma_fits(N, FF)) {
         std::printf("FAIL: %d / %d do not take the TMA kernels\n", N, FF);

@@ -3,9 +3,12 @@
 
     XSLOT <slot> <windows> <tokens> <hits> <lookups> <offloaded> <files> <accepted>/<offered>,...
         the counts of the slot's current or last request run, from its start
-    XMAP <total> <homes> <routed>,...
-        the expert map's sample: one home digit per sampled expert (0 VRAM, 1 peer card, 2 RAM, 3 file) and its
-        lookups since the last XMAP line
+    XMAP <kind> <total> <homes> <routed>,...
+        the map's cells (576, or one per pair when fewer): one home digit per cell (0 VRAM, 1 peer card, 2 RAM,
+        3 file) and its lookups since the last XMAP line.  kind "experts": a cell is a slice of the model's
+        (layer, expert) pairs, its home the slowest tier serving over a quarter of its lookups; kind "weights" (a
+        dense model): a slice of the layers' weight bytes, its home where most of them live, all counts 0
+        (Lapilli: an expert map comes whole, one cell a pair, up to 32,768 of them; expert_cells() makes the 576)
     XGAP v=1 enabled=... bar_ms=... now_ms=... start_ms=... counts=... gap_max_ms=... decode_busy_s=...
         decode_tokens=... last=... slots=...
         the decode-gap warnings (src/program/serve/decode_gaps.hpp): the over-bar gap counts by cause, the latest
@@ -14,7 +17,7 @@
         first window): both count the very same windows.
 """
 # Lapilli: upstream Basalt's serve/engine/console.py (github.com/jesdga95/basalt, MIT), but for parse_xmap's total (read
-# inside its try) and the per-line sums of _map (for summary()).  Added below the upstream part: summary() and
+# inside its try) and the per-line sums of _map (for summary()).  Added below the upstream part: summary(), expert_cells() and
 # expert_tiers(), the occupancy words of the engines (INFO expert_tiers= per layer, or expert_tiers_total= for a pool).
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ RATE_SPAN_S = 2.0       # the lookup rates are over the lines of the last second
 STALE_S = 2.5           # no line for this long: no window runs (a prompt read, or idle), the rates are 0
 RATE_MAP_S = 1.0        # the expert map's lookups a second are over about this many seconds of XMAP lines
 DECAY = 0.85            # a sampled expert's recent lookups fade by this much a second
+
+MAP_CELLS = 576         # upstream's map, on its console page (Lapilli: expert_cells)
 
 COUNTS = ("windows", "tokens", "hits", "lookups", "offloaded", "files")
 
@@ -49,18 +54,22 @@ def parse_xslot(line: str) -> tuple[int, dict] | None:
         return None
 
 
-def parse_xmap(line: str) -> tuple[int, list[int], list[int]] | None:
-    """An XMAP line as (total, homes, routed); None when it is not one."""
+MAP_KINDS = ("experts", "weights")
+
+
+def parse_xmap(line: str) -> tuple[str, int, list[int], list[int]] | None:
+    """An XMAP line as (kind, total, homes, routed); None when it is not one.  The kind is "experts" (total pairs,
+    routed their lookups) or "weights" (a dense model: total bytes of its layers, routed all 0)."""
     f = line.split()
-    if len(f) < 4 or f[0] != "XMAP":
+    if len(f) < 5 or f[0] != "XMAP" or f[1] not in MAP_KINDS:
         return None
     try:
-        total = int(f[1])       # (Lapilli: read inside the try; upstream's int() outside it would end the engine's pump)
-        homes = [int(c) for c in f[2]]
-        routed = [int(x) for x in f[3].split(",")]
+        total = int(f[2])       # (Lapilli: read inside the try; upstream's int() outside it would end the engine's pump)
+        homes = [int(c) for c in f[3]]
+        routed = [int(x) for x in f[4].split(",")]
     except ValueError:
         return None
-    return (total, homes, routed) if len(homes) == len(routed) else None
+    return (f[1], total, homes, routed) if len(homes) == len(routed) else None
 
 
 def parse_xgap(line: str) -> dict | None:
@@ -179,7 +188,7 @@ class ConsoleLines:
                 else:
                     q.append((sec, d["tokens"], d["windows"]))
 
-    def _map(self, total: int, homes: list[int], routed: list[int], now: float) -> None:
+    def _map(self, kind: str, total: int, homes: list[int], routed: list[int], now: float) -> None:
         with self.lock:
             m = self.map
             if m is None or len(m["recent"]) != len(routed):
@@ -199,7 +208,7 @@ class ConsoleLines:
                 kept[k] += 1
             sums = m["sums"] if m is not None and len(m["recent"]) == len(routed) else collections.deque(maxlen=16)
             sums.append((now, dt, by_home))
-            self.map = {"t": now, "total": total, "homes": homes, "lines": lines, "sums": sums, "kept": kept,
+            self.map = {"t": now, "kind": kind, "total": total, "homes": homes, "lines": lines, "sums": sums, "kept": kept,
                         "recent": [r + n for r, n in zip(recent, routed)]}
 
     def slot(self, b: int, since: float | None = None) -> dict:
@@ -256,7 +265,7 @@ class ConsoleLines:
             m = self.map
             if m is None:
                 return None
-            t_map, total, homes, recent = m["t"], m["total"], list(m["homes"]), list(m["recent"])
+            t_map, kind, total, homes, recent = m["t"], m["kind"], m["total"], list(m["homes"]), list(m["recent"])
             lines = list(m["lines"])
         age = max(0.0, now - t_map)
         k = DECAY ** age
@@ -269,7 +278,7 @@ class ConsoleLines:
                     break
                 span += dt
                 sums = [a + n for a, n in zip(sums, routed)]
-        return {"total": total, "window_s": 1, "tier": homes,
+        return {"kind": kind, "total": total, "window_s": 1, "tier": homes,
                 "routed": [round(n / span, 2) if span > 0 else 0 for n in sums],
                 "recent": [round(r * k, 2) for r in recent]}
 
@@ -307,7 +316,7 @@ class ConsoleLines:
         now = self.clock()
         with self.lock:
             m = self.map
-            if m is None:
+            if m is None or m["kind"] != "experts":     # a dense model's weights are no experts
                 return None
             lines = list(m["sums"])
             kept = list(m["kept"])
@@ -321,6 +330,48 @@ class ConsoleLines:
                 sums = [a + b for a, b in zip(sums, by_home)]
         return {"total": total, "cells": cells, "kept": kept,
                 "lookups_s": [round(v / span, 2) if span > 0 else 0 for v in sums]}
+
+    def expert_cells(self) -> dict | None:
+        """(Lapilli) expert_map() in the MAP_CELLS cells upstream's console page draws, made here from the whole map the
+        engine sends: cell c is the run of pairs [c * n / cells, (c + 1) * n / cells), its lookups their sum, its home the
+        slowest tier serving over a quarter of them (none: holding over a quarter of its experts), as
+        core/expert_map.hpp's expert_map_build."""
+        now = self.clock()
+        with self.lock:
+            m = self.map
+            n = 0 if m is None else len(m["homes"])
+            whole = n > MAP_CELLS and m["kind"] == "experts" and n == m["total"]
+            lines = list(m["lines"]) if whole else []
+        if not whole:
+            return self.expert_map()
+        homes, recent = m["homes"], m["recent"]         # (every line makes new lists)
+        at = [c * n // MAP_CELLS for c in range(MAP_CELLS + 1)]
+        runs = list(zip(at, at[1:]))
+        age = max(0.0, now - m["t"])
+        fade, span, taken = DECAY ** age, 0.0, []
+        if age <= STALE_S:
+            for _, dt, routed in reversed(lines):
+                if span >= RATE_MAP_S:
+                    break
+                span += dt
+                taken.append(routed)
+        tier = []
+        for a, b in runs:
+            own = homes[a:b]
+            home = max(own)
+            if home != min(own):                        # several tiers: the slowest over a quarter
+                by = [0, 0, 0, 0]
+                for routed in taken:
+                    for h, k in zip(own, routed[a:b]):
+                        by[min(h, 3)] += k
+                if not any(by):
+                    by = [own.count(0), own.count(1), own.count(2), sum(h >= 3 for h in own)]
+                over = [h for h in range(4) if by[h] * 4 > sum(by)] or [h for h in range(4) if by[h]]
+                home = over[-1]
+            tier.append(home)
+        return {"kind": "experts", "total": n, "window_s": 1, "tier": tier,
+                "routed": [round(sum(sum(r[a:b]) for r in taken) / span, 2) if span > 0 else 0 for a, b in runs],
+                "recent": [round(sum(recent[a:b]) * fade, 2) for a, b in runs]}
 
 
 # ---- Lapilli's addition: the expert tiers' occupancy (INFO expert_tiers=main/<per layer>/<MiB>,peer/..,ram/..,file/..)

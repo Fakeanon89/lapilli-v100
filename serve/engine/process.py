@@ -11,8 +11,13 @@ Protocol (one line each):
     context is `ERR <context_overflow|context_no_room> prompt=N [max_new=N] context=N [slot=N]: <message>`, one the KV
     pool cannot back with nothing running that could give room back `ERR context_kv_room prompt=N: <message>` (the
     message ends with the pool's reason); the server answers each as a request over the context (a 400).
-  * any time after READY: `CONV parked=N bytes=N evictions=N refused=N [restored=N restored_ms=X]`, the conversation cache's
-    figures after a park or a restore (never a reply line, like INFO).
+  * any time after READY: `CONV parked=N bytes=N evictions=N refused=N [restored=N restored_ms=X] [disk_*]`, the
+    conversation cache's figures after a park or a restore (never a reply line, like INFO).  With a disk tier the
+    `disk_*` words carry its own figures since the start, kept apart from the RAM tier's: `disk_files`, `disk_bytes`,
+    `disk_counted` (what the budget holds) and `disk_budget`, totals `disk_written`, `disk_written_bytes`,
+    `disk_whole_bytes`, `disk_read_bytes`, `disk_restored`, `disk_evicted`, `disk_dropped`, the streamed-path subset
+    `disk_streamed`, `disk_streamed_bytes` and `disk_kv_in_files`, and the gate refusals `disk_refused_budget`,
+    `disk_refused_volume` and `disk_refused_queue`.
   * solo, text (INFO text_prompt=1): `GENT <max_new> [k=v ...] <nbytes> [plain=a:b,...] [cut=c,...]`, a newline, then
     nbytes of raw UTF-8: the engine tokenizes (control literals on; `plain` byte spans are text; pre-tokenizing starts
     afresh at each `cut` byte offset, an encoder's segment boundary) and answers like a GEN, with
@@ -48,6 +53,8 @@ Protocol (one line each):
   * Requests share one pipe, serialized by the service FIFO (batch: by the `ctl` lock).
 """
 from __future__ import annotations
+
+import os
 
 import io
 import itertools
@@ -147,8 +154,9 @@ WLOCK_S = 10.0           # the longest another thread's line keeps QUIT waiting:
 
 
 def conversation_facts(line: str) -> dict:
-    """The facts of a `CONV` line (`CONV parked=N bytes=N evictions=N refused=N[ restored=N restored_ms=X]`): the cache's figures
-    after a park or, with restored and restored_ms, after a restore."""
+    """The facts of a `CONV` line (`CONV parked=N bytes=N evictions=N refused=N[ restored=N restored_ms=X][ disk_*]`): the
+    cache's figures after a park or, with restored and restored_ms, after a restore; the disk tier's own figures, when it
+    is on, as the `disk_*` keys."""
     facts = {}
     for kv in line.split()[1:]:
         k, _, v = kv.partition("=")
@@ -1151,6 +1159,13 @@ class ProcessEngine:
             # the window the penalties count over: the request's, else llama.cpp's default
             pln = sampling.get("penalty_last_n")
             keys += f" penalty_last_n={int(pln) if _number(pln) else PENALTY_LAST_N_DEFAULT}"
+        tt = sampling.get("thinking_temperature")
+        tc = sampling.get("think_close")
+        if _number(tt) and _number(tc) and float(tt) >= 0.0 and int(tc) >= 0:
+            keys += f" think_temp={float(tt)!r} think_close={int(tc)}"
+            seq = sampling.get("think_close_seq")
+            if seq:
+                keys += f" think_close_seq={seq}"
         seed = sampling.get("seed")
         if _number(seed) and seed == int(seed):
             keys += f" seed={int(seed)}"
@@ -1375,10 +1390,9 @@ class ProcessEngine:
             if line.startswith(until) or line.startswith("ERR"):
                 return line
 
-    def _release_slot_when_done(self, slot: int, rid: int, stream: int | None = None, wait_s: float = 0.0, cancel=None,
+    def _release_slot_when_done(self, slot: int, rid: int, prompt_size: int | None = None, wait_s: float = 0.0, cancel=None,
                                 born: int | None = None):
-        """BSTOP a slot whose consumer left and free it at BDONE; `stream` (the tokens of the prompt and the tokens so
-        far) becomes what the slot holds. Waits up to `wait_s` for the BDONE (or, while `cancel` is unset, until the
+        """BSTOP a slot whose consumer left and free it at BDONE. Waits up to `wait_s` (or, while `cancel` is unset, until the
         slot finishes or `cancel` fires) and returns its fields (None when it has not come: the rest is freed in the
         background)."""
         with self.slot_cv:
@@ -1393,7 +1407,6 @@ class ProcessEngine:
         proc, q = target[0], slots[slot]
         silence = float(self.silence_s or 0)
         heard = time.monotonic()
-        tail = [stream or 0]                            # the tokens the slot holds so far, one counted past the fed ones
 
         def drain(end, stop_ev=None):   # "done" (fields) | "gone" (engine ended) | "wait" (not yet)
             nonlocal heard
@@ -1411,18 +1424,13 @@ class ProcessEngine:
                 except queue.Empty:
                     if silence and time.monotonic() >= heard + silence:
                         self._batch_timeout(proc, f"the engine stopped answering BSTOP for slot {slot}")
-                        tail[0] = 0
                         return "gone", None
                     if stop_ev is not None and not self.alive():
-                        tail[0] = 0
                         return "gone", None
                     continue
                 if line is None:
-                    tail[0] = 0
                     return "gone", None
                 heard = time.monotonic()
-                if line.startswith("BT "):
-                    tail[0] += len(line.split()) - 2
                 if line.startswith("BDONE "):
                     f = line.split()
                     return "done", f
@@ -1435,7 +1443,10 @@ class ProcessEngine:
                 if fields is not None:
                     self._note_bdone(slot, fields)
                 cancelled = bool(cancel is not None and cancel.is_set())
-                self._hold(slot, tail[0] - 1 if stream and tail[0] else 0, cancelled=cancelled)
+                # BDONE counts the whole slot run even when the consumer closed partway through a BT line.
+                generated = int(fields[2]) if fields and len(fields) > 2 and fields[2].isdigit() else 0
+                self._hold(slot, prompt_size + generated - 1 if prompt_size is not None and generated else 0,
+                           cancelled=cancelled)
                 self.slot_busy[slot] = False
                 self.slot_cv.notify_all()
                 return fields
@@ -2105,8 +2116,7 @@ class ProcessEngine:
                 self.slot_used[slot] = time.time()
                 if phase == "slot":
                     self._hold(slot, 0)
-                    stream = size() + len(out) - gen0 if gen0 is not None and len(out) > gen0 else None
-                    f = self._release_slot_when_done(slot, rid, stream, wait_s=self.BDONE_WAIT_S, cancel=cancel,
+                    f = self._release_slot_when_done(slot, rid, size(), wait_s=self.BDONE_WAIT_S, cancel=cancel,
                                                      born=slot_gen)
                     if f is not None:
                         self._bdone_last(f)

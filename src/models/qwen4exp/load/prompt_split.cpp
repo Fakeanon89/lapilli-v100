@@ -1,5 +1,6 @@
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "../serve/admission.hpp"   // kSplitMinChunk
 #include "context.hpp"
 
 #include "basalt/artifact/dequant.hpp"
@@ -29,7 +30,7 @@ int split_plan(Context& context) {
                         : !o.resident_cpu_experts ? "no RAM copy of the experts" : nullptr;
         if (off == nullptr && main_link_gbps <= 0) main_link_gbps = link_gbps(o.reproducible);   // (a set --pcie-frac skips it)
         // (Lapilli) a split reads chunks of 4,096 tokens or more (split_part): none of them, when those go in two lanes
-        // (QfnRead::split_plan), and its page-locked buffers are the RAM copy's then
+        // (PromptRead::split_plan), and its page-locked buffers are the RAM copy's then
         if (off == nullptr && basalt::prefill::Prefill::two_lanes(g, *context.ss, 4096)) off = "CUDA0 reads its chunks in two lanes";
         for (size_t j = o.peer_devices.size(); off == nullptr && j-- > 0;) {
             auto st = std::make_unique<PromptStage>();
@@ -174,8 +175,9 @@ int prompt_split(Context& context) {
             sp0.why = why;
             return sp0;
         }
-        if (schunk < 4096) {
-            std::snprintf(why, sizeof why, "chunks of %lld tokens, below the 4096 minimum", (long long) schunk);
+        if (schunk < serve_loans::kSplitMinChunk) {
+            std::snprintf(why, sizeof why, "chunks of %lld tokens, below the %lld minimum", (long long) schunk,
+                          (long long) serve_loans::kSplitMinChunk);
             sp0.why = why;
             return sp0;
         }

@@ -6,7 +6,8 @@
 // IQ2_XS and IQ2_S.  Checked against two CPU references:
 //   - `same`: double-precision math on MMQ's own roundings (x and H rounded to int8 per 32 values the way the
 //     quantizer does).  The gate/up product isolates the loader and the dot: only fp32 accumulation order differs.
-//     Tolerance: RMS 1e-5, worst row 1e-4.  After the down product an H value whose x/d lands within fp32 rounding
+//     Tolerance: RMS 1e-5, worst row 1e-4 ((Lapilli) over the tokens none of whose x/d stands on a .5 tie within fp32
+//     rounding: the others are judged as the down product is).  After the down product an H value whose x/d lands within fp32 rounding
 //     of a .5 tie takes the neighbouring int8 code, so the tolerance there is RMS 2e-4, worst row 1e-2.
 //   - `double`: the unrounded activations - the int8 activation rounding every MMQ format has.  Tolerance: RMS 2.5e-2.
 // The per-expert gather and the grouped gather must give bitwise equal outputs, and a token's output rows must be
@@ -94,6 +95,20 @@ void q8_round(const float* x, float* y, int n) {
         const float d_inv = 127.0f / amax, d = 1.0f / d_inv;
         for (int j = 0; j < 32; ++j) y[b + j] = amax == 0.0f ? 0.0f : std::round(x[b + j] * d_inv) * d;
     }
+}
+
+// (Lapilli) whether one of these rows' codes depends on the last bit of 127 / amax: x / d within a few fp32 steps of a .5 tie
+bool on_a_tie(const float* x, int n) {
+    for (int b = 0; b < n; b += 32) {
+        float amax = 0.0f;
+        for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x[b + j]));
+        if (amax == 0.0f) continue;
+        for (int j = 0; j < 32; ++j) {
+            const double c = std::fabs((double) x[b + j]) * 127.0 / amax;
+            if (std::fabs(c - std::floor(c) - 0.5) < 2e-5) return true;
+        }
+    }
+    return false;
 }
 
 struct Err {
@@ -340,17 +355,21 @@ int parity(cudaStream_t s, const Gate& gate) {
         }
     });
     const Err es = compare(y, r_same, (size_t) rows), ed = compare(y, r_dbl, (size_t) rows);
-    double ge2 = 0, gr2 = 0, gworst = 0, gmax = 0, gmaxref = 0;
+    double ge2 = 0, gr2 = 0, gworst = 0, gmax = 0, gmaxref = 0, tworst = 0;
+    std::vector<char> tie((size_t) T, 0);
+    int ties = 0;
+    for (int t = 0; t < T; ++t) ties += tie[(size_t) t] = on_a_tie(x.data() + (size_t) t * N, N);
     for (int64_t p = 0; p < rows; ++p) {
         double me = 0, mr = 0;
+        const bool half = tie[(size_t) L.src[(size_t) p]] != 0;
         for (int c = 0; c < 2 * FF; ++c) {
             const double d = (double) ygu[(size_t) p * 2 * FF + c] - r_gu[(size_t) p * 2 * FF + c];
-            ge2 += d * d;
-            gr2 += (double) r_gu[(size_t) p * 2 * FF + c] * r_gu[(size_t) p * 2 * FF + c];
+            if (!half) ge2 += d * d;
+            if (!half) gr2 += (double) r_gu[(size_t) p * 2 * FF + c] * r_gu[(size_t) p * 2 * FF + c];
             me = std::max(me, std::fabs(d));
             mr = std::max(mr, (double) std::fabs(r_gu[(size_t) p * 2 * FF + c]));
         }
-        if (mr > 0) gworst = std::max(gworst, me / mr);
+        if (mr > 0) (half ? tworst : gworst) = std::max(half ? tworst : gworst, me / mr);
         gmax = std::max(gmax, me);
         gmaxref = std::max(gmaxref, mr);
     }
@@ -362,6 +381,7 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::printf("  gate/up vs same-rounding reference: max abs %.3e (max |ref| %.3e)  "
                 "rms %.3e  worst row %.3e   (tol 1e-5, 1e-4)\n",
                 gmax, gmaxref, grms, gworst);
+    std::printf("  %d of %d tokens have an activation on a .5 tie: worst row %.3e   (tol 1e-2)\n", ties, T, tworst);
     std::printf("  MMQ vs same-rounding reference: max abs %.3e (max |ref| %.3e)  "
                 "rms %.3e  worst row %.3e   (tol 2e-4, 1e-2)\n",
                 es.maxabs, es.maxref, es.rms, es.worst);
@@ -371,7 +391,7 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::printf("  grouped gather == per-expert gather (bitwise): %s; zero token exactly 0: %s\n",
                 same_gather ? "yes" : "NO", zero_ok ? "yes" : "NO");
     std::printf("  width/position invariance (bitwise): %s\n", width_ok ? "yes" : "NO");
-    const bool ok = grms <= 1e-5 && gworst <= 1e-4 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
+    const bool ok = grms <= 1e-5 && gworst <= 1e-4 && tworst <= 1e-2 && ties < T / 2 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
                     same_gather && zero_ok && width_ok;
     std::printf("parity (%s): %s\n", gate.name(), ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

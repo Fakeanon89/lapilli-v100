@@ -120,7 +120,7 @@ __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict
                                  threadIdx.x);
     __syncthreads();   // the ids the block wrote, read back by other threads of the block
     resident_plan_block((int) (threadIdx.y * blockDim.x + threadIdx.x), ids, n_tok * KT, KT, p.res, p.n_expert,
-                        p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0, p.plan_err);
+                        p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0, p.plan_err, p.tally);
 }
 // (Lapilli) route_row's selection and weights, bit for bit; the taken positions are kept in a mask (a taken position reads
 // as -INFINITY, which route_row writes into values[]), so values[] stays in registers
@@ -184,8 +184,8 @@ __global__ void route_v2(const float* __restrict__ logits, int32_t* __restrict__
     route_row_v2<REG, KT, NORM>(logits + (size_t) blockIdx.x * (REG * 32), ids + (size_t) blockIdx.x * KT,
                                 weights + (size_t) blockIdx.x * KT, threadIdx.x);
 }
-// (Lapilli) route_plan on route_row_v2
-template <int REG, int KT, bool NORM>
+// (Lapilli) route_plan on route_row_v2; SCAN: the plan by resident_plan_block's scans, else by resident_plan_block_few
+template <int REG, int KT, bool NORM, bool SCAN>
 __launch_bounds__(kResidentPlanMax, 1)
 __global__ void route_plan_v2(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                               int n_tok, ResidentPlanArgs p) {
@@ -194,8 +194,13 @@ __global__ void route_plan_v2(const float* __restrict__ logits, int32_t* __restr
         route_row_v2<REG, KT, NORM>(logits + (size_t) t * (REG * 32), ids + (size_t) t * KT, weights + (size_t) t * KT,
                                     threadIdx.x);
     __syncthreads();   // the ids the block wrote, read back by other threads of the block
-    resident_plan_block((int) (threadIdx.y * blockDim.x + threadIdx.x), ids, n_tok * KT, KT, p.res, p.n_expert,
-                        p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0, p.plan_err);
+    const int tid = (int) (threadIdx.y * blockDim.x + threadIdx.x);
+    if constexpr (SCAN)
+        resident_plan_block(tid, ids, n_tok * KT, KT, p.res, p.n_expert, p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0,
+                            p.plan_err, p.tally);
+    else
+        resident_plan_block_few(tid, ids, n_tok * KT, KT, p.res, p.n_expert, p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0,
+                                p.plan_err, p.tally);
 }
 // One token: route_plan's output for n_tok == 1 from one warp. The picks are distinct experts, so every expert has one entry
 // and one group: entry j is group j (pointer of its slot, start j), dst j, token 0; the same bits as resident_plan_block's
@@ -211,6 +216,7 @@ __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restric
     const int lane = (int) threadIdx.x;
     const int expert = V2 ? route_row_v2<REG, KT, NORM>(logits, ids, weights, lane) : route_row<REG, KT, NORM>(logits, ids, weights, lane);
     const int32_t slot = lane < KT && expert >= 0 && expert < p.n_expert ? p.res[expert] : -1;
+    if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[expert], 1u);   // the expert map's routed counts
     if (__ballot_sync(0xffffffffu, lane < KT && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
         if (lane == 0) {
             p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
@@ -256,6 +262,7 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
     const int n = n_tok * KT;
     const int x = lane < n ? ids[lane] : -1;
     const int32_t slot = lane < n && x >= 0 && x < p.n_expert ? p.res[x] : -1;
+    if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[x], 1u);   // the expert map's routed counts
     if (__ballot_sync(0xffffffffu, lane < n && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
         if (lane == 0) {
             p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
@@ -436,12 +443,17 @@ RouteFn route_fn_v2(int n_expert, int k, bool norm) {
     if (n_expert == 256 && k == 10) return norm ? route_v2<8, 10, true> : route_v2<8, 10, false>;
     return nullptr;
 }
-RoutePlanFn route_plan_fn_v2(int n_expert, int k, bool norm) {
-    if (n_expert == 512 && k == 10) return norm ? route_plan_v2<16, 10, true> : route_plan_v2<16, 10, false>;
-    if (n_expert == 256 && k == 8) return norm ? route_plan_v2<8, 8, true> : route_plan_v2<8, 8, false>;
-    if (n_expert == 512 && k == 8) return norm ? route_plan_v2<16, 8, true> : route_plan_v2<16, 8, false>;
-    if (n_expert == 256 && k == 10) return norm ? route_plan_v2<8, 10, true> : route_plan_v2<8, 10, false>;
+template <bool SCAN> RoutePlanFn route_plan_fn_v2(int n_expert, int k, bool norm) {
+    if (n_expert == 512 && k == 10) return norm ? route_plan_v2<16, 10, true, SCAN> : route_plan_v2<16, 10, false, SCAN>;
+    if (n_expert == 256 && k == 8) return norm ? route_plan_v2<8, 8, true, SCAN> : route_plan_v2<8, 8, false, SCAN>;
+    if (n_expert == 512 && k == 8) return norm ? route_plan_v2<16, 8, true, SCAN> : route_plan_v2<16, 8, false, SCAN>;
+    if (n_expert == 256 && k == 10) return norm ? route_plan_v2<8, 10, true, SCAN> : route_plan_v2<8, 10, false, SCAN>;
     return nullptr;
+}
+// the entries from which the scans plan a window (BASALT_PLAN_SCAN=N, read at every call: route_plan_parity compares the two)
+int plan_scan_from() {
+    const char* e = std::getenv("BASALT_PLAN_SCAN");
+    return e != nullptr && *e != 0 ? std::atoi(e) : kResidentPlanMax + 1;
 }
 // (Lapilli) `route` and `route_plan` only with BASALT_ROUTE_V1=1, read at every call (the parity test compares the two)
 bool route_v1() {
@@ -498,7 +510,8 @@ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n
         launch_pdl(route_plan_few_fn(n_expert, k, norm), dim3(1), dim3(32, (unsigned) n_tok), 0,
                    static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
     } else {   // (Lapilli) v2
-        launch_pdl(route_v1() ? fn : route_plan_fn_v2(n_expert, k, norm), dim3(1), dim3(32, kResidentPlanMax / 32), 0,
+        launch_pdl(route_v1() ? fn : n_tok * k >= plan_scan_from() ? route_plan_fn_v2<true>(n_expert, k, norm) : route_plan_fn_v2<false>(n_expert, k, norm),
+                   dim3(1), dim3(32, kResidentPlanMax / 32), 0,
                    static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
     }
     static_assert(kRoutePlanMax == kResidentPlanMax, "the router's plan is resident_plan's block");

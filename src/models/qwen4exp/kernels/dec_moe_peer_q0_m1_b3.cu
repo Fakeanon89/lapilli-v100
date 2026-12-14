@@ -5,5 +5,5 @@
 #include "dec_moe_peer.hpp"
 
 namespace basalt::kernels {
-const void* dm_peer_fn_q0_m1_b3() { return (const void*) dm_peer_kernel<false, true, 3>; }
+const void* dm_peer_fn_q0_m1_b3() { return (const void*) dm_peer_kernel<false, true, false, 3>; }
 }  // namespace basalt::kernels

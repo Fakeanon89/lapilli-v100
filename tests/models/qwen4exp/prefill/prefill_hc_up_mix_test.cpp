@@ -16,6 +16,7 @@
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/kernels/volta_card.hpp"
 
 #include <cuda_runtime.h>
 
@@ -114,6 +115,10 @@ int main(int argc, char** argv) {
     }
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+    if (!only_v70 && basalt::volta::card()) {   // (Lapilli) a V100's two steps read FP16 images, and the engine never launches gr_up_mix there
+        std::printf("a V100: gr_up_mix is never launched there (BASALT_UP_MIX=1 aside); part 6, its own kernel, alone\n");
+        only_v70 = true;
+    }
     const int64_t TM = 27798;   // one chunk of a long prompt
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);

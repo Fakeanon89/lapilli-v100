@@ -31,6 +31,8 @@
 #include <thread>
 #include <vector>
 
+#include "../volta_skip.hpp"
+
 namespace {
 namespace bk = basalt::kernels;
 namespace ft = basalt::kernels::fp8_tma;
@@ -245,6 +247,7 @@ int main(int argc, char** argv) {
         std::printf("fp8_a8_gemm_test: no CUDA device, skipped\n");
         return 77;
     }
+    if (skip_on_volta("fp8_a8_gemm_test")) return 77;
     const Inputs in = make_inputs();
     uint8_t *dx = nullptr, *dw = nullptr;
     float *dxs = nullptr, *dy = nullptr;

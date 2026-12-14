@@ -181,7 +181,7 @@ struct Card {
     int dev = 0, hk = 0, hv = 0, c = 0, zv = 0;
     int tq = 0, tz = 0, to = 0;
     void *wqkv = nullptr, *wz = nullptr, *wo = nullptr, *xq = nullptr, *yq = nullptr;
-    float *conv_w, *dt, *ssm_a, *gamma, *state, *x, *qkv, *z, *h, *gate, *beta, *out;
+    float *conv_w, *dt, *ssm_a, *gamma, *state, *x, *qkv, *z, *h, *gate, *beta, *out, *o;
     uint16_t *wa, *wb;
     size_t state_n = 0;
 };
@@ -201,6 +201,7 @@ Card make_card(int dev, const HostLayer& L, int hk, const std::vector<float>& x)
     CK(cudaMalloc(&k.gate, sizeof(float) * kVerifyMaxT * k.hv));
     CK(cudaMalloc(&k.beta, sizeof(float) * kVerifyMaxT * k.hv));
     CK(cudaMalloc(&k.out, sizeof(float) * kVerifyMaxT * N));
+    CK(cudaMalloc(&k.o, sizeof(float) * kVerifyMaxT * k.zv));
     CK(cudaMalloc(&k.xq, native_q8_1_bytes(N, kVerifyMaxT)));
     CK(cudaMalloc(&k.yq, native_q8_1_bytes(k.zv, kVerifyMaxT)));
     CK(cudaDeviceSynchronize());
@@ -210,7 +211,7 @@ void free_card(Card& k) {
     CK(cudaSetDevice(k.dev));
     for (void* p : {k.wqkv, k.wz, k.wo, k.xq, k.yq, (void*) k.conv_w, (void*) k.dt, (void*) k.ssm_a, (void*) k.gamma,
                     (void*) k.state, (void*) k.x, (void*) k.qkv, (void*) k.z, (void*) k.h, (void*) k.gate, (void*) k.beta,
-                    (void*) k.out, (void*) k.wa, (void*) k.wb})
+                    (void*) k.out, (void*) k.o, (void*) k.wa, (void*) k.wb})
         CK(cudaFree(p));
 }
 
@@ -224,11 +225,7 @@ void run_card(const Card& k, int T, cudaStream_t s) {
     a.state = k.state; a.qkv = k.qkv; a.conv_w = k.conv_w; a.x = k.x; a.w_alpha = k.wa; a.w_beta = k.wb;
     a.dt = k.dt; a.ssm_a = k.ssm_a; a.z = k.z; a.gamma = k.gamma; a.h = k.h; a.gate = k.gate; a.beta = k.beta;
     a.yq = k.yq; a.C = k.c; a.n_embd = N; a.h_k = k.hk; a.h_v = k.hv; a.eps = EPS; a.early_trigger = false;
-    {   // the output buffer of the cluster-free path, one per card (never freed: the test exits)
-        static float* o_scr[8] = {};
-        if (o_scr[k.dev & 7] == nullptr) CK(cudaMalloc(&o_scr[k.dev & 7], (size_t) kVerifyMaxT * 4 * (size_t) S * 64 * sizeof(float)));
-        a.o = o_scr[k.dev & 7];
-    }
+    a.o = k.o;   // (Lapilli) the cluster-free path's raw rows: each layer its own, since the whole one and its slices run at once on one card
     dec_gdn_rec(a, T, s);
     native_mmvq(k.to, k.wo, k.yq, k.out, k.zv, N, T, s);
 }

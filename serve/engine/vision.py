@@ -819,17 +819,16 @@ class EngineVision(Vision):
             try:
                 for (img, _), k in zip(jobs, todo):
                     img.write_bytes(datas[k])
-                if jobs:
-                    register = self.media_cache and getattr(self.engine, "info", {}).get("media_cache") == 1
-                    lines = self.engine.encode_images(jobs, register=True) if register else self.engine.encode_images(jobs)
-                    for k, (_, part), line in zip(todo, jobs, lines):
-                        n = int(line.split()[1])              # an ERR line raises here, as it did before
-                        out = directory / f"{k}.sve"
-                        os.replace(part, out)                 # published whole: a reader never sees half of it
-                        results[k] = self._remember(k, out, n)
-                        handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
-                        if register and handle:
-                            self._media_handles[k] = handle
+                register = self.media_cache and getattr(self.engine, "info", {}).get("media_cache") == 1
+                lines = self.engine.encode_images(jobs, register=True) if register else self.engine.encode_images(jobs)
+                for k, (_, part), line in zip(todo, jobs, lines):
+                    n = int(line.split()[1])              # an ERR line raises here, as it did before
+                    out = directory / f"{k}.sve"
+                    os.replace(part, out)                 # published whole: a reader never sees half of it
+                    results[k] = self._remember(k, out, n)
+                    handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
+                    if register and handle:
+                        self._media_handles[k] = handle
             finally:
                 for img, part in jobs:
                     _unlink_quietly(img)

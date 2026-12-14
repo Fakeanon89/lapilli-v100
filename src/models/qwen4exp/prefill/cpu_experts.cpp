@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 #include <future>
@@ -204,13 +205,28 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         m.cpu_need.assign((size_t) T, 0);   // the tokens the CPU's experts read
         m.cpu_toks.clear();
         m.cpu_jobs.clear();
+        const bool per_exp = lay.has_per_expert(l);
+        auto per_fmts = std::make_shared<std::vector<kc::NativeFmt>>();
+        if (per_exp) per_fmts->reserve((size_t) m.g->n_expert);
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             if (!on_cpu[(size_t) e]) continue;
             const uint8_t* const blob = m.src->blob(l, e);
             if (blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
+            const kc::NativeFmt* fmt = nullptr;   // a pack with a format per expert (experts.layout v8)
+            if (per_exp) {
+                kc::NativeFmt ef;
+                std::string ferr;
+                if (!kc::native_fmt(lay.gu_type(l, e), lay.d_type(l, e), cf.n_embd, cf.n_ff, ef, ferr, cf.swiglu_limit, lay.up_type(l, e))) {
+                    err = "prefill: " + ferr;
+                    return false;
+                }
+                per_fmts->push_back(ef);
+                fmt = &per_fmts->back();
+            }
             for (int32_t done = 0; done < m.cnt[(size_t) e];) {   // (Lapilli) more rows than a job takes: the next jobs are the same expert's
                 kc::ExpertJobMulti j;
                 j.blob = blob;
+                j.fmt = fmt;
                 j.nt = std::min<int32_t>(kc::MAXT, m.cnt[(size_t) e] - done);
                 for (int r = 0; r < j.nt; ++r) {
                     const int64_t pr = (int64_t) m.off[(size_t) e] + done + r;
@@ -225,7 +241,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 m.cpu_jobs.push_back(j);
             }
         }
-        cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride, packed]() -> bool {
+        cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride, packed, per_fmts]() -> bool {
             const core::OnDevice od(m.device);
             const auto t0 = Clock::now();
             if (cudaEventSynchronize(m.cpu_ev_x) != cudaSuccess) return false;   // the activations are on the host (or the read fails: finish)

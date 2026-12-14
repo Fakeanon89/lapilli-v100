@@ -27,6 +27,8 @@
 #include <random>
 #include <vector>
 
+#include "../volta_skip.hpp"
+
 namespace moe = basalt::kernels::moe;
 
 namespace {
@@ -106,6 +108,7 @@ int main() {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }
+    if (skip_on_volta("moe_mxfp8_tile_parity")) return 77;
     const size_t mat_gu = (size_t) F * (H / 128) * 132, mat_d = (size_t) H * (F / 128) * 132;
     const size_t blob = 2 * mat_gu + mat_d;
     std::printf("MXFP8 expert tiles: hidden %d, expert width %d, %d experts, %d used; blob %zu bytes\n", H, F, E, K, blob);

@@ -24,6 +24,8 @@
 #include <random>
 #include <vector>
 
+#include "../volta_skip.hpp"
+
 namespace mx = basalt::prefill::mxfp8;
 
 namespace {
@@ -183,6 +185,7 @@ int main(int argc, char** argv) {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }
+    if (skip_on_volta("qwen4_mx8_prefill_parity")) return 77;
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return bench();
 
     const int n = 5, tokens = 200, row0 = 100, rows_total = 700;

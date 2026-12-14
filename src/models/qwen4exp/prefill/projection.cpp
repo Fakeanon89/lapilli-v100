@@ -84,6 +84,7 @@ bool native_pair(Gemm& gm, const core::WeightRef* w0, const core::WeightRef* w1,
 }
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ldy, bool x_f16) {
+    if (X == nullptr) { err = "prefill: " + name + " has no input rows (null operand)"; return false; }
     if (w->kind != core::WeightKind::Bf16InF32 || !w->data) { err = "prefill: " + name + " is not a resident BF16 tensor"; return false; }
     gm.bf16_w(X, (const uint16_t*) w->data, Y, T, w->ne1 > 0 ? w->ne1 : 1, w->ne0, ldy, x_f16);
     return true;

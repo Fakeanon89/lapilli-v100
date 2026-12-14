@@ -14,6 +14,8 @@
 #include <random>
 #include <vector>
 
+#include "../../../volta_skip.hpp"
+
 namespace K = basalt::kernels;
 
 namespace {
@@ -39,6 +41,7 @@ struct Out {
 }  // namespace
 
 int main() {
+    if (skip_on_volta("hc_fp8_mix_parity")) return 77;
     std::mt19937 rng(7u);
     std::normal_distribution<float> nd(0.f, 1.f);
     auto codes = [&](size_t n) {

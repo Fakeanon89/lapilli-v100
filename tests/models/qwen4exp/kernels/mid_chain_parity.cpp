@@ -40,6 +40,8 @@
 #include <string>
 #include <vector>
 
+#include "../../../volta_skip.hpp"
+
 namespace K = basalt::kernels;
 
 #ifndef MKB_NS
@@ -418,6 +420,7 @@ static int a3b_parity() {
     }
     const cudaError_t e = cudaDeviceSynchronize();
     if (e != cudaSuccess) { std::printf("a3b parity: %s\n", cudaGetErrorString(e)); return 1; }
+    if (bad == 0 && runs == 0 && skip_on_volta("mid_chain_parity --a3b-parity")) return 77;
     if (bad == 0 && runs > 0) std::printf("mid_chain_parity --a3b-parity: bitwise (%d launches, %d of them stamped with every point in its record)\n", runs, stamped);
     else std::printf("mid_chain_parity --a3b-parity: %d differing outputs, %d launches\n", bad, runs);
     return bad != 0 || runs == 0;

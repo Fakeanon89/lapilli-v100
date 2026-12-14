@@ -150,8 +150,9 @@ void Runtime::stats_tick(bool force, bool with_map) {
         int64_t total = 0;
         std::vector<uint8_t> homes;
         std::vector<uint32_t> routed;
-        if (expert_map(total, homes, routed)) {
-            out += ConsoleStats::map_line(total, homes, routed);
+        const char* kind = expert_map(total, homes, routed) ? "experts" : weight_map(total, homes, routed) ? "weights" : nullptr;
+        if (kind != nullptr) {
+            out += ConsoleStats::map_line(kind, total, homes, routed);
             map_last_ = now;
             map_every_ = homes.size() > kMapEveryCells ? 2 * ConsoleStats::kEverySeconds : ConsoleStats::kEverySeconds;
         }
