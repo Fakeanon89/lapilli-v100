@@ -267,6 +267,9 @@ int main() {
         float* y = dev_n<float>((size_t) T * VD);
         void* work = dev_n<uint8_t>(k::gdn_work_bytes(T));
         void *e1 = dev_n<uint8_t>(fp8::act_bytes(T, VD)), *e2 = dev_n<uint8_t>(fp8::act_bytes(T, VD));
+        // (Lapilli) a V100 takes FP32 rows in blocks of sixteen tokens (gdn_serial_parity) and BF16 ones, which its models never
+        // hand over, token by token: token by token for both here
+        k::gdn_serial_mode(0);
         k::gdn_recurrence(s1, dev(hcw), dg, db, dev(zf), gm, 1e-6f, work, y, nullptr, T, nullptr, k::GdnGate::Silu, nullptr,
                           (uint8_t*) e1, fp8::act_scales(e1, T, VD));
         k::gdn_recurrence_bf16(s2, hc2, dg, db, dev(zb), gm, 1e-6f, work, y, T, nullptr, k::GdnGate::Silu, (uint8_t*) e2,
@@ -287,6 +290,7 @@ int main() {
         ok &= report("gdn_recurrence_bf16 (BF16 out, row amax, state)",
                      all_finite_f32(yn1h) && all_finite_bf16(yn2h) && all_finite_f32(s3h) && round_rows(yn1h) == yn2h &&
                          row_amax(yn2h, T, VD) == host(ymax, T * 4) && s3h == host(s4, st0.size() * 4));
+        k::gdn_serial_mode(-1);
     }
     {   // attention: q/k norm + rope into the int8 cache from BF16 q_full / k / v, and the gate to E4M3
         const int NH = 24, NKV = 4, HD = 256;
