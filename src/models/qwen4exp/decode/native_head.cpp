@@ -5,6 +5,7 @@
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/kernels/head_index_build.hpp"
+#include "basalt/models/qwen4exp/kernels/q80_index.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
@@ -42,7 +43,8 @@ bool draft_index_on() {
 }  // namespace
 
 uint64_t NativeHead::index_bytes(int type, int64_t n_in, int64_t n_out) {
-    if (type != 8 || !basalt::kernels::q80p_supported((int) n_in, 1) || !basalt::kernels::head_index_fits(n_out, n_in) || !draft_index_on())
+    if (type != 8 || !basalt::kernels::q80p_supported((int) n_in, 1) || !basalt::kernels::q80_index_cols(n_in) ||
+        !basalt::kernels::head_index_fits(n_out, n_in) || !draft_index_on())
         return 0;
     return basalt::kernels::head_index_bytes(n_out, n_in);
 }

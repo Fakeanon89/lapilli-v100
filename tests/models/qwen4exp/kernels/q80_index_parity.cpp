@@ -1,6 +1,7 @@
 // tests/models/qwen4exp/kernels/q80_index_parity.cpp - (Lapilli, V100) the draft head's pick through the index of a Q8_0 head kept in
 // bit planes (q80_index.hpp) against the same index over the ggml rows (kernels/head_index.hpp, whose search dense_head_index_parity
-// checks against the host's): the same token, its probability that pick's, a second pick the same two values; then their times.
+// checks against the host's): the same token, its probability that pick's, a second pick the same two values; then their times.  Heads of
+// 2,560 and 2,048 columns.
 //   q80_index_parity [rows to search]
 // Exit 1 on a difference, 77 without a GPU.
 #include "basalt/kernels/dense_mmvq.hpp"
@@ -29,14 +30,11 @@ template<class T> T* device(size_t n) {
     if (cudaMalloc(&p, n * sizeof(T)) != cudaSuccess) { std::printf("no room\n"); std::exit(1); }
     return (T*) p;
 }
-}  // namespace
-
-int main(int argc, char** argv) {
-    int dev = 0;
-    if (cudaGetDeviceCount(&dev) != cudaSuccess || dev == 0) { std::printf("no GPU\n"); return 77; }
-    constexpr int H = 2560, kBlocks = H / 32;
-    constexpr size_t rb = (size_t) kBlocks * 34;
-    const int64_t V = 65536, asked = argc > 1 ? std::atoll(argv[1]) : 0, nq = asked > 0 ? asked : 256;
+int width(const int H, const int64_t nq) {
+    const int kBlocks = H / 32;
+    const size_t rb = (size_t) kBlocks * 34;
+    const int64_t V = 65536;
+    std::printf("-- a head of %lld x %d\n", (long long) V, H);
     std::mt19937 rng(7);
     std::normal_distribution<float> g(0.0f, 1.0f);
     const int nc = 1024;
@@ -131,4 +129,13 @@ int main(int argc, char** argv) {
     if (err != cudaSuccess) { std::printf("CUDA error: %s\n", cudaGetErrorString(err)); return 1; }
     std::printf("%s\n", differ ? "FAIL" : "PASS");
     return differ ? 1 : 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    int dev = 0;
+    if (cudaGetDeviceCount(&dev) != cudaSuccess || dev == 0) { std::printf("no GPU\n"); return 77; }
+    const int64_t asked = argc > 1 ? std::atoll(argv[1]) : 0, nq = asked > 0 ? asked : 256;
+    const int a = width(2560, nq), b = width(2048, nq);
+    return a != 0 || b != 0 ? 1 : 0;
 }

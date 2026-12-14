@@ -13,7 +13,10 @@
 
 namespace basalt::kernels {
 
-/// The index's pick for one row: `x_q8_1` its q8_1 activations (native_quantize_q8_1, n_in 2560), ix.head the head's plane rows.
+/// Whether the pick reads a head of `cols` columns (the widths a head is kept in planes for: 2048, 2560).
+bool q80_index_cols(int64_t cols);
+
+/// The index's pick for one row: `x_q8_1` its q8_1 activations (native_quantize_q8_1, n_in = ix.cols), ix.head the head's plane rows.
 /// `out_id` the token, `out_prob` its probability among the rows scored.  One launch on `stream`; capturable.
 void q80_index_pick(const HeadIndex& ix, const void* x_q8_1, int* out_id, float* out_prob, void* stream);
 
