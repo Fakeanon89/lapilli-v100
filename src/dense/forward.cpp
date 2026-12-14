@@ -2153,21 +2153,28 @@ bool mtp_batch(Model& m, const MtpRow* rows, int S, cudaStream_t s, std::string&
         kernels::to_bf16(b.tmp, b.x, (int64_t) S * H, s);
         batch_attn(m, d.layer, -1, segs.data(), S, S, s);
         win_ffn(m, d.layer, S, s);
-        const int64_t nv = mtp_vocab(m);
-        const Linear& hd = m.mtp_head.w ? m.mtp_head : m.w.head;
-        const void* hq = wnorm(m, b.x, d.norm, b.xn, hd.type, H, S, g.eps, s);
-        if (hd.type == kTypeNvfp4Planes && nv < hd.rows) {
-            wg::Call c = wcall(hd);
-            c.m[0] = wmat(hd, b.hl);
-            c.m[0].rows = c.m[0].ld_y = nv;
-            c.m[0].scales = (const uint8_t*) hd.w + kernels::nvfp4p::scale_offset(hd.rows, hd.cols);
-            wg::gemm(c, hq, S, m.ws.w8, s);
+        if (m.head_ix.blocks > 0 && route(m.w.head.type, H, 1) == Route::Dense) {
+            for (int i = 0; i < S; ++i) {   // (Lapilli, V100) each row's pick from the head's index, as mtp_body takes a lone one
+                const void* hq = wnorm(m, b.x + (size_t) i * H, d.norm, b.xn + (size_t) i * H, m.w.head.type, H, 1, g.eps, s);
+                kernels::head_index_pick(m.head_ix, hq, b.lp + (size_t) i * kernels::kLogprobStride, nullptr, s);
+            }
         } else {
-            Linear head = hd;
-            head.rows = nv;
-            prod(m, head, hq, b.hl, S, s);
+            const int64_t nv = mtp_vocab(m);
+            const Linear& hd = m.mtp_head.w ? m.mtp_head : m.w.head;
+            const void* hq = wnorm(m, b.x, d.norm, b.xn, hd.type, H, S, g.eps, s);
+            if (hd.type == kTypeNvfp4Planes && nv < hd.rows) {
+                wg::Call c = wcall(hd);
+                c.m[0] = wmat(hd, b.hl);
+                c.m[0].rows = c.m[0].ld_y = nv;
+                c.m[0].scales = (const uint8_t*) hd.w + kernels::nvfp4p::scale_offset(hd.rows, hd.cols);
+                wg::gemm(c, hq, S, m.ws.w8, s);
+            } else {
+                Linear head = hd;
+                head.rows = nv;
+                prod(m, head, hq, b.hl, S, s);
+            }
+            kernels::row_logprobs(b.hl, S, (int) nv, b.tok, 1, b.lp, b.lp_scratch, s);
         }
-        kernels::row_logprobs(b.hl, S, (int) nv, b.tok, 1, b.lp, b.lp_scratch, s);
     }
     for (int i = 0; i < S; ++i) {   // each row's output and pick into its session's chain
         cudaMemcpyAsync(rows[i].out, b.xn + (size_t) i * H, (size_t) H * sizeof(float), cudaMemcpyDeviceToDevice, s);
