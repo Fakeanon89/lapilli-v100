@@ -49,6 +49,8 @@ pms = "--pms" in args                 # a run that extends an earlier prompt re-
 seen = []                             # prompts (as id lists) of earlier runs
 keep = "--reuse" in args              # a conversation cache: a prompt reuses the longest start some earlier stream had
 share_head = "--share-head" in args   # PMATCH reports the head a conversation shares with a prompt it does not continue
+turns = "--turns" in args             # (Lapilli) PMATCH marks the slot whose latest turn the prompt keeps, its client having left out what came before the answer
+turn_slot = {}                        # slot -> its latest turn: the tokens of the last prompt it ran
 longer = 2 if "--respelled" in args else 0   # (Lapilli) it kept the model's own spelling of an earlier reply: what a slot holds counts two tokens more than the server's count
 held = []                             # streams (prompt + tokens read so far) of earlier requests
 def lcp(a, b):
@@ -114,8 +116,10 @@ def match(b, ids):   # what a slot's idle conversation continues of a prompt: it
     h = held_slot.get(b, [])
     if h and len(h) < len(ids) and ids[:len(h)] == h:
         return len(h)
+    k = lcp(h, ids) if turns or share_head else 0
+    if turns and k > turn_slot.get(b, len(h)) - 40:       # (the reply's first tokens are written another way in the next turn)
+        return k if k < len(ids) - 1 else 0
     if share_head:              # unless asked: the head it shares, a conversation that holds more than the prompt covers
-        k = lcp(h, ids)
         return k if 0 < k < len(ids) - 1 and k < len(h) else 0
     return 0
 lp_top = {}          # slot (None: solo) -> the request's logprobs=K
@@ -182,7 +186,8 @@ while True:
         continue
     if line.startswith("PMATCH "):
         pids = prompts[int(line.split()[1])]
-        pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, [])) + (longer if held_slot.get(b) else 0)}" for b in range(fit))
+        pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, [])) + (longer if held_slot.get(b) else 0)}"
+                         + (":turn" if turns and 0 < match(b, pids) < len(held_slot[b]) else "") for b in range(fit))
         print(f"PMATCH {line.split()[1]} {pairs}".rstrip(), flush=True)
         continue
     if line.startswith(("GEN ", "BGEN ", "SGEN ")):
@@ -197,6 +202,7 @@ while True:
             ids = [str(x) for x in prompts[int(hh)]] + [x for x in more.split(",") if x]
         if slot is not None:
             held_slot.pop(slot, None)             # the run overwrites what the slot held
+            turn_slot[slot] = len(ids)
         lp = next((int(x[9:]) for x in f if x.startswith("logprobs=")), None)
         lp_top[None] = lp
         if bslot is not None:
@@ -383,7 +389,7 @@ class ParallelService(unittest.TestCase):
 
     def start(self, slots, fit=None, slot_cache=False, fail=False, ready=None, multi=None, drafts=False, counts=False,
               nopp=False, reuse=False, slot0_solo=False, solo_any=False, pms=False, windows=False, bwait=0,
-              continuous=False, share_head=False, respelled=False):
+              continuous=False, share_head=False, respelled=False, turns=False):
         self.tmp = tempfile.TemporaryDirectory()
         script = Path(self.tmp.name) / "fake_engine.py"
         script.write_text(FAKE_BATCH, encoding="utf-8")
@@ -406,6 +412,7 @@ class ParallelService(unittest.TestCase):
         extra += ["--continuous"] if continuous else []
         extra += ["--share-head"] if share_head else []
         extra += ["--respelled"] if respelled else []
+        extra += ["--turns"] if turns else []
         with mock.patch.object(subprocess, "Popen",
                                lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
             self.engine = ProcessEngine("basalt", extra)
@@ -1137,6 +1144,28 @@ class ParallelService(unittest.TestCase):
         u = self.convo(b, "after C")                                    # B was the one evicted
         self.assertLess(u["prompt_tokens_details"]["cached_tokens"], 100, u)
 
+    def sessions_then_a_chat(self, solo_any):
+        """(Lapilli) Two sessions, then a chat that names none, their clients leaving out what came before each answer, and a title
+        and tags asked on their own after it: the slots each of the three ran in."""
+        self.start(4, slot_cache=True, slot0_solo=True, solo_any=solo_any, turns=True, ready=200000)
+        ran = {}
+        for name, headers in (("one", {"x-session-id": "s1"}), ("two", {"x-session-id": "s2"}), ("chat", None)):
+            msgs, ran[name] = [], []
+            for text in ("conversation " + name * 1000, "and then?", "what else?"):
+                self.convo(msgs, text, headers)
+                msgs[-1]["content"] = "done."
+                ran[name].append(self.log.read_text().splitlines()[-1].split()[1])
+                for side in ("title", "tags"):
+                    self.chat(f"the {side} of this chat: " + text[:300])
+        self.assertEqual({x.split()[0] for x in self.log.read_text().splitlines()}, {"SGEN" if solo_any else "BGEN"})
+        return {name: len(set(slots)) for name, slots in ran.items()}
+
+    def test_a_chat_without_a_session_keeps_its_slot_after_sessions(self):
+        self.assertEqual(self.sessions_then_a_chat(True), {"one": 1, "two": 1, "chat": 1})
+
+    def test_a_chat_without_a_session_keeps_its_slot_after_sessions_as_a_batch_of_one(self):
+        self.assertEqual(self.sessions_then_a_chat(False), {"one": 1, "two": 1, "chat": 1})
+
     def test_slot_rows_are_the_engine_s_slots(self):
         # each idle row shows what its own engine slot holds for the next turn, not the last request it showed
         self.start(3, reuse=True, slot_cache=True, slot0_solo=True, ready=200000)
@@ -1392,6 +1421,49 @@ class SessionAffinity(PickSlot):
         self.assertEqual(e.pick_slot(meet, 1250, turns=turns), 1)
         self.assertEqual(e.pick_slot(meet, 1250, "s"), 1)  # a different prompt with only the shared head
         self.assertEqual(e.pick_slot([1216, 0, 0], 1250, "s", turns=turns), 1)  # the slot changed
+
+    def test_the_slot_a_turn_would_have_taken_counts_as_the_sessions(self):
+        """(Lapilli) A session kept in its slot by its latest turn leaves the others unowned: one more counts as its own at each such
+        turn, so a request without a session is not confined to the last ones."""
+        e = self.engine(4)
+        e.claim_slot(0, "s1")
+        e.claim_slot(1, "s2")
+        e.slot_held, e.slot_used = [1700, 1700, 200, 300], [5.0, 6.0, 8.0, 7.0]
+        meet = [1500, 0, 0, 0]
+        self.assertEqual(e.pick_slot([0] * 4, 300), 3)                                   # a title: the two unowned slots only
+        self.assertEqual(e.pick_slot(meet, 1600, "s1", turns={0}), 0)
+        # nothing to count when the session would stay there anyway, and nothing for a request without one
+        for held, cancelled, session, pin in ((1500, False, "s1", False), (1700, True, "s1", False), (1700, False, "s1", True),
+                                              (1700, False, None, False)):
+            e.slot_held[0], e.slot_cancelled = held, [cancelled, False, False, False]
+            e.claim_spare(0, meet, 1600, session, pin)
+            self.assertEqual(e.slot_owner, {0: "s1", 1: "s2"}, (held, cancelled, session, pin))
+        e.slot_held[0], e.slot_cancelled = 1700, [False] * 4
+        e.claim_spare(0, meet, 1600, "s1")
+        self.assertEqual(e.slot_owner, {0: "s1", 1: "s2", 3: "s1"})                      # the unowned one used longest ago
+        e.claim_spare(0, meet, 1600, "s1")
+        self.assertEqual(e.slot_owner, {0: "s1", 1: "s2", 3: "s1", 2: "s1"})
+        self.assertEqual(e.pick_slot([0] * 4, 300), 0)                                   # every slot has an owner: any of them
+        e.claim_spare(0, meet, 1600, "s1")                                                  # and no other session loses its own
+        self.assertEqual(e.slot_owner[1], "s2")
+
+    def test_a_spare_slot_stands_for_what_the_session_would_have_left_behind(self):
+        """(Lapilli) The slot a turn would have taken holds nothing of the session, but had the session moved, its conversation as it
+        was then would be left in one of the two: what would be read there goes to the spare slot, not over the conversation."""
+        e = self.engine(3)
+        e.claim_slot(0, "s1")
+        e.slot_held, e.slot_used = [1700, 0, 0], [5.0, 0.0, 1.0]
+        e.claim_spare(0, [1500, 0, 0], 1600, "s1")
+        self.assertEqual(e.slot_owner, {0: "s1", 1: "s1"})
+        self.assertEqual(e.pick_slot([0] * 3, 300, "s1"), 2)            # another conversation of the session: an unowned slot first
+        e.claim_slot(2, "s2")
+        e.slot_held, e.slot_used = [6000, 211, 300], [5.0, 6.0, 7.0]
+        self.assertEqual(e.pick_slot([0] * 3, 300, "s1"), 1)            # then the spare one, though its conversation is the older
+        self.assertEqual(e.pick_slot([1200, 0, 0], 1300, "s1"), 1)      # also when the two share a system prompt
+        self.assertEqual(e.pick_slot([5000, 0, 0], 5100, "s1"), 0)      # an edited message of that conversation stays in its slot
+        e.claim_slot(1, None)                                           # a request without a session ran there: nothing left behind
+        self.assertEqual(e.slot_owner, {0: "s1", 1: "s1", 2: "s2"})
+        self.assertEqual(e.pick_slot([1200, 0, 0], 1300, "s1"), 0)
 
     def test_a_repeated_session_takes_its_own_slot(self):
         e = self.engine(3)

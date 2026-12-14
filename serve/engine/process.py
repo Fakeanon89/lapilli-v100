@@ -229,6 +229,11 @@ def _enc_path(path) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+class SpareOf(str):
+    """(Lapilli) The session a slot counts for although it did not move there (ProcessEngine.claim_spare)."""
+    turn = 0        # what the session's conversation held of its prompt then: had it moved, as much would be left behind
+
+
 def request_priority(sampling) -> int:
     """A request's scheduling priority (vLLM's field: a lower value runs first; default 0). The handler refused a
     value that is not an integer (config.checked_sampling)."""
@@ -1672,6 +1677,8 @@ class ProcessEngine:
                         if solo_slot is None:
                             alone = False
                         else:
+                            if solo_slot in turns:
+                                self.claim_spare(solo_slot, meets(), size(), session, pin_session)
                             self.slot_busy[solo_slot] = True
                             self.claim_slot(solo_slot, session, prio)
                             reserved, reserved_gen = solo_slot, self.gen
@@ -1705,6 +1712,8 @@ class ProcessEngine:
                                     with self.slot_cv:      # slot the partial read will wait in
                                         reserved = self.pick_slot(meets(), size(), session, pin_session, turns)
                                         if reserved is not None:
+                                            if reserved in turns:
+                                                self.claim_spare(reserved, meets(), size(), session, pin_session)
                                             self.slot_busy[reserved] = True
                                             self.claim_slot(reserved, session, prio)
                                             reserved_gen = self.gen
@@ -1764,6 +1773,8 @@ class ProcessEngine:
                                                      if self.slot_busy[b] and b in self.slot_owner}
                                     if (ticket is not None and slot is not None
                                             and self.admission.may_go(ticket, busy_sessions)):
+                                        if slot in turns:
+                                            self.claim_spare(slot, cur_meets, size(), session, pin_session)
                                         self.slot_busy[slot] = True
                                         self.claim_slot(slot, session, prio)
                                         slot_gen = self.gen
@@ -2153,7 +2164,8 @@ class ProcessEngine:
                 return head
             return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
 
-        mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
+        own = [b for b in free if session is not None and self.slot_owner.get(b) == session]
+        mine = [b for b in own if not isinstance(self.slot_owner[b], SpareOf)]
         if mine:
             top = best(mine)
             if pin_session or held_prefix(top) > 0 or (is_cancelled(top) and shared_head(top) > 0) or self.slot_held[top] == 0:
@@ -2161,7 +2173,22 @@ class ProcessEngine:
         unowned = [b for b in free if b not in self.slot_owner]   # slot_owner is keyed by slot
         if unowned:
             return best(unowned)
-        return best(mine or free)
+        spare = [b for b in own if b not in mine]
+        if mine:        # (Lapilli) a start that what it left behind would hold too is read there: its conversation stays
+            shared = shared_head(best(mine))
+            spare = [b for b in spare if self.slot_owner[b].turn >= shared]
+        return best(spare or mine or free)
+
+    def claim_spare(self, slot: int, meet: list[int], size: int, session: str | None, pin_session: bool = False) -> None:
+        """(Lapilli) For a session that goes on from its latest turn in `slot` (caller holds slot_cv, the slot not yet busy): bind to
+        it as well the slot it would go to without `turns`.  It used to move there, one more at each turn, until every slot had an
+        owner and a request without a session could take any of them, the one used longest ago.  Now it stays where it is; if the
+        other slot did not count as its own, the requests without a session would share the few left, and the title and the tags
+        asked after each answer would push their chat out at every turn."""
+        other = self.pick_slot(meet, size, session, pin_session)
+        if session is not None and other is not None and other not in self.slot_owner:
+            self.slot_owner[other] = SpareOf(session)
+            self.slot_owner[other].turn = meet[slot]
 
     def claim_slot(self, slot: int, session: str | None, priority: int = 0) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
@@ -2172,6 +2199,8 @@ class ProcessEngine:
         if prios is not None and slot < len(prios):
             prios[slot] = priority
         if session is None:
+            if slot in self.slot_owner:
+                self.slot_owner[slot] = str(self.slot_owner[slot])      # (Lapilli) no longer a spare one: it holds this request
             return
         self.slot_owner[slot] = session
 

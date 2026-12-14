@@ -65,6 +65,8 @@ slot by the longest shared prefix, then the least recently used. A session may h
 session and its parallel subagents (Claude Code's `x-claude-code-session-id`, OpenCode's `X-Session-Id` and `x-session-affinity`, which
 name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots
 takes an unowned one first; with every slot owned, the session's own least recently used one comes before another session's.
+A turn that goes on from the latest turn checkpoint also counts one more unowned slot as the session's, so the requests that name no
+session are not left to share the last ones.
 
 ### Prompts beside decoding slots
 
