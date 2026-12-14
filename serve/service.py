@@ -21,7 +21,7 @@ from serve.engine.process import request_priority
 from serve.engine.settings import CHOICES
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve.frontend import (LITERAL_TAGS, ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call,
+from serve.frontend import (LITERAL_TAGS, ChatTemplate, Event, OutputParser, effort_kwargs, ends_in_a_quote, forced_call,
                             images_of, literal_matcher, mark_think_literals, media_of, unmark_think_literals)
 from serve.util import vram
 from serve.util.logbuf import LogBuffer
@@ -2853,7 +2853,10 @@ class Service:
         finally:
             if emb:
                 Path(emb).unlink(missing_ok=True)
-        last_evs = cut(parser.finish())
+        if finish == "length" and isinstance(parser, OutputParser):
+            last_evs = cut(parser.finish(capped=True))      # a call the cap cut is dropped, not sent as text
+        else:
+            last_evs = cut(parser.finish())
         if stops is not None and stops.hit is not None and finish == "length":
             finish = "stop"
         if lp_channels is not None:
