@@ -9,7 +9,8 @@ typed SSE events.
     SDKs send `store: false`; a client that asks is served the answer it wants and just cannot retrieve it later).
   * Leading `instructions`/`developer` messages merge into one system message so the cache prefix is stable.
   * Function, `namespace` and `custom` tools are supported; hosted tools are dropped; `additional_tools` items,
-    the tool declarations Codex replays from a session's history, are skipped.
+    the tool declarations Codex replays from a session's history, are skipped. (Lapilli) A request without `tools` takes
+    the last such item's: that is where Codex declares them for the models it knows.
   * Foreign compaction items are skipped. Visible history before and after them is retained.
     If no readable conversation remains, the request is refused.
   * Thinking returns as `reasoning_text` and, unless the request sets `reasoning.summary` to `"none"`, also on the
@@ -249,7 +250,7 @@ def input_messages(req: dict) -> list[dict]:
             raise ResponsesError("item references need stored responses, and this server keeps none: send the items "
                                  "themselves", param, "unsupported_parameter")
         elif kind == "additional_tools":
-            continue                                # replayed tool declarations; the request's tools are the live set
+            continue                                # replayed tool declarations; the live set is request_tools' (given_tools)
         elif kind in COMPACTION_ITEMS:
             skipped_compaction = True
             open_turn = None
@@ -295,12 +296,23 @@ def _order_tool_results(messages):
             c.pop("_call_id", None)
 
 
+def given_tools(req: dict):
+    """(Lapilli) -> (the request's tool declarations, the field that holds them). Codex sends no `tools` for the models it
+    knows (its own default among them): it declares them in an `additional_tools` item of the input, the last one live."""
+    items = req.get("input")
+    if not req.get("tools") and isinstance(items, list):
+        for i in range(len(items) - 1, -1, -1):
+            if isinstance(items[i], dict) and items[i].get("type") == "additional_tools":
+                return items[i].get("tools") or [], f"input[{i}].tools"
+    return req.get("tools") or [], "tools"
+
+
 def request_tools(req: dict):
     """-> (template tools or None, {template name: (namespace, name, kind)}, names of hosted tools left out)."""
     tools, names, skipped = [], {}, []
-    given = req.get("tools") or []
+    given, field = given_tools(req)
     if not isinstance(given, list):
-        raise ResponsesError("tools must be an array", "tools")
+        raise ResponsesError("tools must be an array", field)
 
     def add(tool, param, namespace=None, ns_description=""):
         kind = tool.get("type")
@@ -334,7 +346,7 @@ def request_tools(req: dict):
         names[flat] = (namespace, name, kind)
 
     for i, tool in enumerate(given):
-        param = f"tools[{i}]"
+        param = f"{field}[{i}]"
         if not isinstance(tool, dict):
             raise ResponsesError("expected a tool object", param)
         kind = tool.get("type")

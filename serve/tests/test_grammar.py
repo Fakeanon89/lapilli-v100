@@ -132,6 +132,13 @@ class GrammarOff(Fixture, unittest.TestCase):
         self.assertEqual(g["kind"], "tools")
         self.assertEqual(g["tools"][0]["function"]["name"], "get_weather")
 
+    def test_responses_strict_tool_declared_in_the_input(self):      # (Lapilli) where Codex declares them (responses.given_tools)
+        g = self.sent("/v1/responses", {"model": "basalt", "input": [
+            {"type": "additional_tools", "role": "developer", "tools": [
+                {"type": "function", "name": "get_weather", "strict": True, "parameters": FN["parameters"]}]},
+            {"type": "message", "role": "user", "content": "hi"}]})
+        self.assertEqual(g["tools"][0]["function"]["name"], "get_weather")
+
     def test_strict_json_format_with_plain_tools(self):
         g = self.chat(tools=[TOOL], response_format=self.json_schema(strict=True))
         self.assertEqual(g, {"kind": "json_schema", "schema": SCHEMA, "tools": [TOOL_ADDITIONAL]})

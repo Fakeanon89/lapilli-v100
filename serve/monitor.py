@@ -12,6 +12,8 @@ import time
 import uuid
 from collections import deque
 
+from serve.api.responses import given_tools
+
 RECORDS = 100                  # requests kept in memory, per model
 CHARS = 131072                 # per field (input, output, reasoning, response, each tool call's arguments)
 TOOLS = 128                    # offered tools kept per request
@@ -104,7 +106,7 @@ class Monitor:
                   "output": "", "output_truncated": False,
                   "reasoning": "", "reasoning_truncated": False,
                   "response": "", "response_truncated": False,
-                  "tools": _offered(req.get("tools")),
+                  "tools": _offered(given_tools(req)[0]),
                   "tool_calls": [], "tool_calls_truncated": False, "_slots": {},
                   "error": None, "http_status": None, "usage": {}, "timings": {},
                   "wallclock_s": None, "first_token_s": None,

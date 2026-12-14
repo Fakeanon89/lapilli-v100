@@ -132,6 +132,29 @@ class Parsing(unittest.TestCase):
             {"type": "message", "role": "assistant", "content": "a"}]})
         self.assertEqual(msgs, [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}])
 
+    def test_a_request_without_tools_takes_those_its_input_declares(self):
+        # (Lapilli) Codex declares its tools there for the models it knows, and sends no `tools`
+        def declared(*names):
+            return {"type": "additional_tools", "role": "developer", "tools": [
+                {"type": "namespace", "name": "functions", "description": "",
+                 "tools": [{"type": "custom", "name": n, "description": n} for n in names]},
+                {"type": "web_search"}]}
+        user = {"type": "message", "role": "user", "content": "q"}
+        for empty in ({}, {"tools": None}, {"tools": []}):
+            tools, names, skipped = request_tools({"input": [declared("old"), user, declared("exec", "wait"), user], **empty})
+            self.assertEqual([t["name"] for t in tools], ["functions.exec", "functions.wait"])     # the last one is live
+            self.assertEqual(names["functions.exec"], ("functions", "exec", "custom"))
+            self.assertEqual(skipped, ["web_search"])
+        tools, _, _ = request_tools({"input": [declared("exec"), user], "tools": TOOLS})
+        self.assertEqual([t["name"] for t in tools], ["exec_command"])                             # its own come first
+        self.assertIsNone(request_tools({"input": [declared("exec"), user], "tool_choice": "none"})[0])
+        self.assertIsNone(request_tools({"input": [user, {"type": "additional_tools"}]})[0])
+        self.assertIsNone(request_tools({"input": "q"})[0])
+        for bad, param in ((3, "input[1].tools"), ([{"type": "function"}], "input[1].tools[0].name")):
+            with self.assertRaises(ResponsesError) as e:
+                request_tools({"input": [user, {"type": "additional_tools", "tools": bad}]})
+            self.assertEqual(e.exception.param, param)
+
     def test_foreign_compaction_preserves_surrounding_messages(self):
         for kind in ("compaction", "context_compaction"):
             with self.subTest(kind=kind):
@@ -659,6 +682,24 @@ class ToolRoundTrip(Server):
                                           "output": "2"}]})
         self.assertEqual([c["function"]["name"] for c in msgs[1]["tool_calls"]],
                          ["multi_agent_v1.spawn_agent", "apply_patch"])
+
+    def test_tools_declared_in_the_input_reach_the_model_and_its_call_the_client(self):
+        # (Lapilli) as Codex asks with its own default model: the tools are an input item, the request has no `tools`
+        self.engine.scripts = [self.tok.encode("</think>\n\n<tool_call>\n<function=functions.exec>\n<parameter=input>\n"
+                                               "text(1);\n</parameter>\n</function>\n</tool_call><|im_end|>", parse_special=True)]
+        self.engine.script = self.engine.scripts[0]
+        declared = {"type": "additional_tools", "id": "at_1", "role": "developer", "tools": [
+            {"type": "namespace", "name": "functions", "description": "",
+             "tools": [{"type": "custom", "name": "exec", "description": "Runs JavaScript."}]}]}
+        for stream in (False, True):
+            code, r = self.post({"model": "gpt-6", "tool_choice": "auto", "stream": stream,
+                                 "input": [declared, {"type": "message", "role": "user", "content": "go"}]})
+            self.assertEqual(code, 200, r)
+            self.assertIn('"name": "functions.exec"', self.tok.decode(self.engine.last_prompt))
+            call = (r[-1]["response"] if stream else r)["output"][-1]
+            self.assertEqual((call["type"], call["namespace"], call["name"], call["input"]),
+                             ("custom_tool_call", "functions", "exec", "text(1);"))
+        self.assertEqual([t["name"] for t in self.svc.monitor.records[-1]["tools"]], ["functions"])     # the page shows them too
 
 
 class InterruptedToolCall(Server):
