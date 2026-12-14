@@ -1611,8 +1611,9 @@ class ProcessEngine:
                 epoch = snap
                 # (Lapilli) PMATCH compares the held prompt alone, not what this request wrote after it: without this, as soon as a neighbour
                 # ended, the slot that holds both looked like a longer conversation, and all of it was read again in another
-                if mine is not None and extra and snap[mine[0]] == mine[1] and 0 < self.slot_held[mine[0]] < size():
-                    meet[mine[0]] = self.slot_held[mine[0]]
+                # (its count can pass ours by a token or more: the engine kept the model's own spelling of an earlier reply)
+                if mine is not None and extra and snap[mine[0]] == mine[1] and self.slot_held[mine[0]] > 0:
+                    meet[mine[0]] = self.slot_held[mine[0]] = min(self.slot_held[mine[0]], size() - 1)
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
             return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")

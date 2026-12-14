@@ -49,6 +49,7 @@ pms = "--pms" in args                 # a run that extends an earlier prompt re-
 seen = []                             # prompts (as id lists) of earlier runs
 keep = "--reuse" in args              # a conversation cache: a prompt reuses the longest start some earlier stream had
 share_head = "--share-head" in args   # PMATCH reports the head a conversation shares with a prompt it does not continue
+longer = 2 if "--respelled" in args else 0   # (Lapilli) it kept the model's own spelling of an earlier reply: what a slot holds counts two tokens more than the server's count
 held = []                             # streams (prompt + tokens read so far) of earlier requests
 def lcp(a, b):
     k = 0
@@ -181,7 +182,7 @@ while True:
         continue
     if line.startswith("PMATCH "):
         pids = prompts[int(line.split()[1])]
-        pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, []))}" for b in range(fit))
+        pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, [])) + (longer if held_slot.get(b) else 0)}" for b in range(fit))
         print(f"PMATCH {line.split()[1]} {pairs}".rstrip(), flush=True)
         continue
     if line.startswith(("GEN ", "BGEN ", "SGEN ")):
@@ -382,7 +383,7 @@ class ParallelService(unittest.TestCase):
 
     def start(self, slots, fit=None, slot_cache=False, fail=False, ready=None, multi=None, drafts=False, counts=False,
               nopp=False, reuse=False, slot0_solo=False, solo_any=False, pms=False, windows=False, bwait=0,
-              continuous=False, share_head=False):
+              continuous=False, share_head=False, respelled=False):
         self.tmp = tempfile.TemporaryDirectory()
         script = Path(self.tmp.name) / "fake_engine.py"
         script.write_text(FAKE_BATCH, encoding="utf-8")
@@ -404,6 +405,7 @@ class ParallelService(unittest.TestCase):
         extra += ["--bwait", str(bwait)] if bwait else []
         extra += ["--continuous"] if continuous else []
         extra += ["--share-head"] if share_head else []
+        extra += ["--respelled"] if respelled else []
         with mock.patch.object(subprocess, "Popen",
                                lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
             self.engine = ProcessEngine("basalt", extra)
@@ -782,10 +784,10 @@ class ParallelService(unittest.TestCase):
         with self.svc.status_lock:
             self.assertEqual(len(self.svc.history), 2)
 
-    def test_left_alone_it_goes_on_in_the_slot_that_holds_it(self):
+    def test_left_alone_it_goes_on_in_the_slot_that_holds_it(self, respelled=False):
         """(Lapilli, v0.14) A request left alone as its neighbours end goes on from its own slot's state: the prompt and the answer so far are not
         read again elsewhere (other roundings than the windows that wrote them, hence another answer, and the time of a whole read)."""
-        self.start(4, slot_cache=True, slot0_solo=True, solo_any=True)
+        self.start(4, slot_cache=True, slot0_solo=True, solo_any=True, respelled=respelled)
         sent, send = [], self.engine._send
 
         def spy(line, *a, **k):
@@ -811,6 +813,10 @@ class ParallelService(unittest.TestCase):
                             self.assertEqual(line[1], where[prompt], sent[start:])
                         where[prompt] = line[1]
         self.assertGreater(again, 0)                                        # it did go back to the solo path
+
+    def test_left_alone_after_a_respelled_prompt_it_goes_on_there_too(self):
+        """(Lapilli) The engine may hold the run in a token or two more than the server counts: it kept the model's own spelling of an earlier reply."""
+        self.test_left_alone_it_goes_on_in_the_slot_that_holds_it(respelled=True)
 
     def test_left_alone_on_a_continuous_engine_it_stays_in_its_slot(self):
         """A continuous engine runs a lone slot's solo window where it is: a request left alone is not stopped and
