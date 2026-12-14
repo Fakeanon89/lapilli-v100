@@ -515,7 +515,7 @@ class Vision:
             self.stopped = True
             return ""
         try:
-            self.proc.stdin.write(f"ENCV {video} {out} {words}\n".rstrip() + "\n")
+            self.proc.stdin.write(f"ENCV {_enc_path(video)} {_enc_path(out)} {words}\n".rstrip() + "\n")
             self.proc.stdin.flush()
         except (OSError, ValueError):                   # pipe broken: the sidecar stopped
             self.stopped = True

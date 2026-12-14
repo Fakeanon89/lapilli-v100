@@ -10,8 +10,10 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <iomanip>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 #include "basalt/vision/ffmpeg_api.hpp"
@@ -144,12 +146,8 @@ int64_t video_nvdec_bytes(const std::string& path) {
 
 bool parse_encv(const std::string& line, std::string& video, std::string& output, VideoOptions& o, std::string& err) {
     std::vector<std::string> words;
-    size_t at = 0;
-    while ((at = line.find_first_not_of(' ', at)) != std::string::npos) {
-        const size_t end = std::min(line.find(' ', at), line.size());
-        words.push_back(line.substr(at, end - at));
-        at = end;
-    }
+    std::istringstream in(line);
+    for (std::string word; in >> std::quoted(word);) words.push_back(word);   // (Lapilli) a path with a space comes quoted, as ENC's
     if (words.size() < 3 || words[0] != "ENCV") { err = "expected: ENCV <video> <output> [fps=F] [max_frames=N] [max_tokens=N]"; return false; }
     video = words[1];
     output = words[2];

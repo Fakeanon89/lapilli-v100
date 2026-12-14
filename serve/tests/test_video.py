@@ -177,13 +177,14 @@ class Refusals(unittest.TestCase):
 
 
 FAKE = r'''
+import shlex
 import sys
 print("INFO engine=fake context=4096", flush=True)
 print("VIDEO on FFmpeg 8 (libavformat 62.3.100) from /lib/libavformat.so.62", flush=True)
 print("READY 4096 stop", flush=True)
 for raw in sys.stdin:
     if raw.startswith("ENCV "):
-        w = raw.split()
+        w = shlex.split(raw) if '"' in raw else raw.split()
         if "bad" in w[1]:
             print("ENC ERR FFmpeg cannot open the video: Invalid data found when processing input", flush=True)
         else:
@@ -211,6 +212,22 @@ class EngineVideo(unittest.TestCase):
                     engine.encode_video(Path(d) / "bad.mp4", Path(d) / "b.sve")
                 engine.close()
             self.assertNotIn("VIDEO on", log.read_text(encoding="utf-8"))           # a protocol line, not a log line
+
+    def test_a_folder_whose_name_has_a_space(self):
+        # (Lapilli) a Windows account "First Last", a TEMP elsewhere: the engine cuts its line at spaces
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "First Last"
+            d.mkdir()
+            script = d / "fake_engine.py"
+            script.write_text(FAKE, encoding="utf-8")
+            real = subprocess.Popen
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+                    subprocess, "Popen", lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
+                engine = ProcessEngine("basalt", [], log=str(d / "engine.log"))
+                self.addCleanup(engine.close)
+                engine.encode_video(d / "a.mp4", d / "a.sve", "fps=2")
+                engine.close()
+            self.assertEqual((d / "a.sve").read_bytes(), b"rows")
 
 
 if __name__ == "__main__":

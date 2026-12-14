@@ -88,6 +88,15 @@ void rules() {
     check(p[0] == px(0, 0, 0, 0) && p[256] == px(1, 0, 0, 0) && p[512] == px(0, 0, 0, 1) && p[1536 + 17] == px(0, 1, 17, 0),
           "row order: channel, then frame, then pixel; then the next patch in merge order");
     check(p[(size_t) 4 * 1536] == px(2, 0, 0, 0) && p[(size_t) 4 * 1536 + 256] == px(2, 0, 0, 0), "the odd last frame is repeated");
+    // (Lapilli) the request line: the server quotes a path that holds a space, as it does for an image's
+    std::string video, out, err;
+    VideoOptions vo;
+    check(parse_encv("ENCV /t/a.vid /t/a.part fps=4 max_frames=16", video, out, vo, err) && video == "/t/a.vid" && out == "/t/a.part" &&
+              vo.fps == 4 && vo.max_frames == 16, "a request line without spaces in its paths");
+    check(parse_encv("ENCV \"C:\\\\First Last\\\\a.vid\" \"C:\\\\First Last\\\\a.part\" fps=2", video, out, vo, err) &&
+              video == "C:\\First Last\\a.vid" && out == "C:\\First Last\\a.part" && vo.fps == 2, "quoted paths keep their spaces");
+    check(!parse_encv("ENCV \"/t/a b.vid /t/a.part", video, out, vo, err) && !parse_encv("ENCV /t/a.vid", video, out, vo, err),
+          "an open quote or a missing path is refused");
 }
 
 void fixture(const std::string& clip) {
