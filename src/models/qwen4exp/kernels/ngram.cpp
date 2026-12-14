@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <cstring>
 #include <algorithm>
 #include <atomic>
@@ -514,9 +515,15 @@ bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, st
     if (impl_->mode == PleIo::Direct) {
         // own ticket and own buffer: nothing here touches the decode path's ring or single-token slot
         std::vector<uint8_t> raw(n * impl_->rb);
-        const auto ticket = impl_->reader.issue(rows, n, raw.data());
-        if (!impl_->reader.collect(ticket, err)) return false;
-        for (size_t i = 0; i < n; ++i) impl_->decode(rows[i], raw.data() + i * impl_->rb, out + i * impl_->hd);
+        if (!impl_->reader.fetch(rows, n, raw.data(), err)) return false;
+        const auto decode = [&](size_t a, size_t b) {
+            for (size_t i = a; i < b; ++i) impl_->decode(rows[i], raw.data() + i * impl_->rb, out + i * impl_->hd);
+        };
+        constexpr size_t kPart = 8192;   // (Lapilli) rows a thread decodes: a chunk of thousands of tokens in parallel
+        std::vector<std::future<void>> parts;
+        for (size_t a = kPart; a < n; a += kPart) parts.push_back(std::async(std::launch::async, decode, a, std::min(a + kPart, n)));
+        decode(0, std::min(kPart, n));
+        for (std::future<void>& p : parts) p.get();
         impl_->bytes_read += (uint64_t) n * impl_->rb;
         return true;
     }

@@ -3,6 +3,8 @@
 
 #include "basalt/platform/file.hpp"
 
+#include <cstring>
+
 #if defined(_WIN32)
 #include "basalt/platform/win.hpp"
 #else
@@ -71,6 +73,20 @@ void MappedFile::reset() {
 void MappedFile::prefetch(uint64_t, uint64_t) const {}   // no per-range read-ahead here; see platform::advise_willneed
 
 uint64_t MappedFile::release(uint64_t, uint64_t) const { return 0; }   // nothing is dropped, so nothing is reported
+
+bool copy_mapped(void* dst, const void* src, size_t n) {
+#ifdef _MSC_VER
+    __try {
+        std::memcpy(dst, src, n);
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+#else
+    std::memcpy(dst, src, n);
+    return true;
+#endif
+}
 
 LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress) {
     // Locked pages count against the process working-set minimum, which lock_resident raises first. A view of a file
@@ -167,6 +183,11 @@ uint64_t MappedFile::release(uint64_t off, uint64_t len) const {
     if (end <= start) return 0;
     if (madvise((uint8_t*) region_ + start, (size_t) (end - start), MADV_DONTNEED) != 0) return 0;
     return end - start;
+}
+
+bool copy_mapped(void* dst, const void* src, size_t n) {
+    std::memcpy(dst, src, n);   // a page that fails to arrive ends the process (SIGBUS), as for every other view here
+    return true;
 }
 
 LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress) {

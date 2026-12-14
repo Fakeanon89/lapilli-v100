@@ -188,6 +188,38 @@ int run(const std::filesystem::path& dir, uint32_t rb) {
         }
     }
 
+    // (Lapilli) A prompt chunk's rows in one call, alone, again from the row cache, and beside windows issued and collected.
+    for (uint64_t cache : {0ull, 1ull << 12, 1ull << 20}) {
+        ng::PleReader rd;
+        std::string err;
+        CHECK(rd.open(path.string(), kHeader, kRows, 64, cache, err, rb), "open: %s", err.c_str());
+        for (const size_t T : {size_t{1}, size_t{63}, size_t{64}, size_t{700}, size_t{4096}}) {
+            const std::vector<uint32_t> rows = window_rows(rng, T);
+            for (int pass = 0; pass < 2; ++pass) {
+                std::vector<uint8_t> out(rows.size() * rb, 0x55);
+                CHECK(rd.fetch(rows.data(), rows.size(), out.data(), err), "fetch: %s", err.c_str());
+                rows_match(rows, out.data(), rb, "fetch");
+            }
+        }
+        CHECK(rd.fetch(nullptr, 0, nullptr, err), "no row: %s", err.c_str());
+        std::atomic<bool> stop{false};
+        std::thread beside([&] {
+            std::mt19937_64 r2(99);
+            while (!stop.load()) {
+                const std::vector<uint32_t> rows = window_rows(r2, 2000);
+                std::vector<uint8_t> out(rows.size() * rb, 0x66);
+                std::string e;
+                CHECK(rd.fetch(rows.data(), rows.size(), out.data(), e), "fetch beside windows: %s", e.c_str());
+                rows_match(rows, out.data(), rb, "fetch beside windows");
+            }
+        });
+        ids.clear();
+        total += hammer(rd, rb, 3, 0.4, ids, "beside fetch");
+        stop = true;
+        beside.join();
+        CHECK(rd.cache_size() <= rd.cache_capacity(), "row cache exceeded its bound");
+    }
+
     // Closing with tickets in flight (reads held back, nobody collecting) returns, and the reader opens again.
     {
         ng::PleReader rd;

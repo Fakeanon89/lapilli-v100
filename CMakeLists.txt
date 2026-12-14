@@ -2309,6 +2309,9 @@ target_include_directories(ple_reader_concurrency_test PRIVATE ${CMAKE_CURRENT_S
 basalt_embed_manifest(ple_reader_concurrency_test)
 basalt_cpu_test(NAME ple_reader_concurrency_test COMMAND ple_reader_concurrency_test)
 set_tests_properties(ple_reader_concurrency_test PROPERTIES TIMEOUT 120)
+# (Lapilli) and with the other way to fetch a prompt chunk's rows: through a view on Linux, through the reads in flight on Windows
+basalt_cpu_test(NAME ple_reader_fetch_other_way COMMAND ple_reader_concurrency_test)
+set_tests_properties(ple_reader_fetch_other_way PROPERTIES TIMEOUT 120 ENVIRONMENT "BASALT_PLE_VIEW=$<IF:$<BOOL:${WIN32}>,0,1>")
 
 # A stdlib mirror of the serving core's parked-prompt drain ordering: the deferral's stream is a GPU
 # stream and the checkpoint bytes are page-locked pool memory, so the test re-creates the ownership graph

@@ -67,6 +67,10 @@ private:
     uint64_t region_bytes_ = 0;
 };
 
+/// Copies `n` bytes of a view. False when the file cannot be read there: on Windows a page that fails to arrive raises an
+/// exception, which ends here.
+bool copy_mapped(void* dst, const void* src, size_t n);
+
 /// Locks [p, p + bytes) of a mapped view into RAM after asking the OS to read it in, and reports how far it got
 /// (see lock_resident). Used for a table that decode touches at random.
 LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress = nullptr);

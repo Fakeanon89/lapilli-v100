@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -103,6 +104,21 @@ struct TicketState {
     std::vector<std::pair<uint32_t, uint8_t*>> split;  // rows read in two parts: cached from `dst` on collect
 };
 
+// Whether `fetch` brings many rows through a view: on Windows, whose direct reads of a mapped file go through the file cache
+// (O_DIRECT reads run side by side whoever maps it). BASALT_PLE_VIEW=0 or 1 says so on either, to compare.
+bool view_reads() {
+    static const bool on = [] {
+        const char* e = std::getenv("BASALT_PLE_VIEW");
+        if (e != nullptr && e[0] != 0) return e[0] != '0';
+#ifdef _WIN32
+        return true;
+#else
+        return false;
+#endif
+    }();
+    return on;
+}
+
 }  // namespace
 
 // THREADING. One worker thread owns every DirectFile call: it submits queued jobs
@@ -115,6 +131,7 @@ struct PleReader::Impl {
     DirectFile file;
     std::optional<platform::MappedFile> mapped;
     const uint8_t* mapped_data = nullptr;
+    std::string path;                     // direct mode: the file, for `fetch`'s view
     std::string ram_path;
     void* ram_region = nullptr;
     void* ram_mapping_base = nullptr;
@@ -628,6 +645,7 @@ bool PleReader::open(const std::string& path, uint64_t table_offset, uint64_t n_
     if (row_bytes == 0 || row_bytes > PAGE) { err = "PleReader: row_bytes must be 1..4096"; return false; }
     // the table is a section of the model file, which the expert source maps and the loaders read
     if (!impl_->file.open(path, err, 0, /*mapped_elsewhere=*/true)) return false;
+    impl_->path = path;
     impl_->row_bytes = row_bytes;
     const uint64_t fsize = impl_->file.size();
     if (table_offset > fsize || n_rows > (fsize - table_offset) / (uint64_t) row_bytes) {
@@ -955,6 +973,94 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
     }
     flush(true);
     return Ticket{id};
+}
+
+bool PleReader::fetch(const uint32_t* rows, size_t n, uint8_t* out_raw, std::string& err) {
+    Impl& m = *impl_;
+    constexpr size_t kMany = 1024;     // fewer missed rows than this: the reads in flight bring them as fast
+    if (m.ram_mode || m.delay_us > 0 || n < kMany || !view_reads()) return collect(issue(rows, n, out_raw), err);
+    struct Miss { uint64_t at; size_t i; };   // the row's first byte in the table, and where it goes
+    std::vector<Miss> miss;
+    const uint64_t rb = m.row_bytes;
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        if (!m.error.empty()) { err = m.error; return false; }
+        for (size_t i = 0; i < n; ++i) {
+            if (rows[i] >= m.n_rows) std::memset(out_raw + i * rb, 0, rb);
+            else if (const uint8_t* hit = m.cache.find(rows[i])) {
+                std::memcpy(out_raw + i * rb, hit, rb);
+                ++m.stats.requests;
+                ++m.stats.cache_hits;
+            } else miss.push_back(Miss{rows[i] * rb, i});
+        }
+    }
+    const auto one_by_one = [&] {   // the missed rows as `issue` and `collect` bring them
+        std::vector<uint32_t> r(miss.size());
+        std::vector<uint8_t> raw(miss.size() * rb);
+        for (size_t k = 0; k < miss.size(); ++k) r[k] = rows[miss[k].i];
+        if (!collect(issue(r.data(), r.size(), raw.data()), err)) return false;
+        for (size_t k = 0; k < miss.size(); ++k) std::memcpy(out_raw + miss[k].i * rb, raw.data() + k * rb, rb);
+        return true;
+    };
+    if (miss.size() < kMany) return miss.empty() || one_by_one();
+    std::string why;
+    const std::optional<platform::MappedFile> view =
+        platform::MappedFile::open_ro(m.path, &why, platform::MapOptions{m.table_offset, m.n_rows * rb, true});
+    if (!view) return one_by_one();
+    // In the table's order: a thread's batches hold rows of one page together, and no page goes to two threads.
+    std::sort(miss.begin(), miss.end(), [](const Miss& a, const Miss& b) { return a.at < b.at; });
+    const uint8_t* const base = view->data();
+    const auto page_of = [&](size_t k) { return (uintptr_t) (base + miss[k].at) / PAGE; };
+    constexpr size_t kThreads = 8, kBatch = 64;
+    std::vector<size_t> cut{0};
+    for (size_t t = 1; t < kThreads; ++t) {
+        size_t k = std::max(cut.back(), miss.size() * t / kThreads);
+        while (k > 0 && k < miss.size() && page_of(k) == page_of(k - 1)) ++k;
+        cut.push_back(k);
+    }
+    cut.push_back(miss.size());
+    std::atomic<uint64_t> pages{0};
+    std::atomic<bool> failed{false};
+    const auto bring = [&](size_t a, size_t b) {
+        const void* at[kBatch];
+        uint64_t len[kBatch];
+        uint64_t mine = 0;
+        while (a < b) {
+            size_t k = a, r = 0;
+            for (; k < b && r < kBatch; ++k) {   // the missed rows of up to kBatch runs of pages
+                const uint8_t* const p = base + miss[k].at;
+                if (r > 0 && (uintptr_t) p / PAGE == ((uintptr_t) at[r - 1] + len[r - 1] - 1) / PAGE) {
+                    len[r - 1] = (uint64_t) (p + rb - (const uint8_t*) at[r - 1]);
+                    continue;
+                }
+                at[r] = p;
+                len[r++] = rb;
+            }
+            platform::advise_willneed(at, len, r);
+            for (; a < k; ++a)
+                if (!platform::copy_mapped(out_raw + miss[a].i * rb, base + miss[a].at, rb)) failed = true;
+            mine += r;
+        }
+        pages += mine;
+    };
+    const double t0 = now_us();
+    std::vector<std::thread> th;
+    for (size_t t = 1; t < kThreads; ++t)
+        if (cut[t + 1] > cut[t]) {
+            try { th.emplace_back(bring, cut[t], cut[t + 1]); }
+            catch (const std::exception&) { bring(cut[t], cut[t + 1]); }
+        }
+    bring(cut[0], cut[1]);
+    for (std::thread& t : th) t.join();
+    if (failed) { err = "PleReader: a table read failed"; return false; }
+    std::lock_guard<std::mutex> lk(m.mu);
+    for (const Miss& x : miss) m.cache.insert(rows[x.i], out_raw + x.i * rb);
+    m.stats.requests += miss.size();
+    m.stats.reads += pages.load();
+    m.stats.bytes += pages.load() * PAGE;
+    m.record_latency((now_us() - t0) * (double) (kThreads * kBatch) / (double) std::max<uint64_t>(1, pages.load()));
+    m.last_issue_us = m.last_read_us = now_us();
+    return true;
 }
 
 bool PleReader::ready(Ticket t) const {
