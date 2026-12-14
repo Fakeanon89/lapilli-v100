@@ -14,7 +14,7 @@ void usage() {
                  "    arguments go to the server.  It runs in the source tree; --model and --config paths are made absolute.\n"
                  "basalt --version\n"
                  "    prints the engine version\n"
-                 "basalt generate --model FILE.basalt --tokens \"1,2,3\" [options]\n"
+                 "basalt --model FILE.basalt --tokens \"1,2,3\" [options]\n"
                  "\n"
                  "  --model FILE         the .basalt model file (required): the dense weights, experts, source tensors\n"
                  "                       (embedding, PLE table, native projections, head), draft layer and 8-bit\n"
