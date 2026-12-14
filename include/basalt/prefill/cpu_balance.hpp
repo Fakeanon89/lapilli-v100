@@ -25,6 +25,7 @@ struct CpuCosts {
     double expert = 0, row = 0;   ///< and one of many: expert + row * rows
     double back = 0;              ///< a row's result over the link
     double start = 0;             ///< a layer's activations on their way to the CPU
+    double link_start = 0;        ///< the link's first expert leaves behind the second card's activations, its last one is still to be computed
     bool known() const { return blob > 0; }
     double cpu(int32_t rows) const { return std::max(pass, expert + row * rows); }
 };
@@ -41,14 +42,15 @@ inline CpuCosts cpu_costs(double blob_bytes, double row_bytes, double link_gbps,
     c.pass = step(us1);
     c.row = step(us8 / 8);
     c.start = 600;
+    c.link_start = 800;   // (Lapilli) on two V100s 400 to 1,600 read alike, prompts of 230 to 1,100 tokens
     return c;
 }
 
 /// How many experts the CPU takes of those in RAM with `rows` rows each (fewest first), the link having `link_us` to carry
 /// besides: as long as it ends with the link, its rows back on the card. `beside`: the link works behind other work of the card, so
-/// the card waits for neither; the CPU then takes them as long as the link would have been at all of them.
+/// the card waits for neither; the CPU then takes them as long as the link would have been at all of them, its start not counted.
 inline size_t cpu_takes(const CpuCosts& c, const std::vector<int32_t>& rows, double link_us, bool beside = false) {
-    double cpu = c.start, link = link_us + c.blob * (double) rows.size();
+    double cpu = c.start, link = link_us + c.blob * (double) rows.size() + (beside ? 0 : c.link_start);
     size_t n = 0;
     for (; n < rows.size(); ++n) {
         cpu += c.cpu(rows[n]) + c.back * rows[n];

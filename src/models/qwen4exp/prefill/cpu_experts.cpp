@@ -129,26 +129,28 @@ void Prefill::Run::Chunk::Experts::Group::cpu_select() {
         // the residency of this read: the slots a read lends, and which lent experts keep a RAM copy, follow its
         // loan (its chunk, the K/V mode's staging), and the CPU rounds an expert differently from the GPU.
         // (Lapilli) By cost, when it is known (cpu_balance.hpp), and then of any number of rows: the layer waits for the link and
-        // for the CPU.  Not those copied ahead.  Of a chunk in two lanes, those of few rows only: the link works while the main
-        // card computes the other lane, and every row the CPU gives back takes that card a moment.
+        // for the CPU.  Of a chunk in two lanes, those of few rows only: the link works while the main card computes the other
+        // lane, and every row the CPU gives back takes that card a moment.
+        // What the link has to carry is then told by where each expert lies at this read, not by the table: the adaptive tier has
+        // moved some since the cache was filled.  One that came in is no work for the link, nor is one copied ahead; one that
+        // left, or whose slot this read borrowed, has its copy in RAM like the others.  By the table, a layer's link looked
+        // busy with 4 to 12 experts more than it had, and the CPU took what the link would have carried sooner.
         const CpuCosts& costs = m.cpu_costs;
         const int32_t most = costs.known() && !chunk.laned ? INT32_MAX : basalt::kernels::cpu::MAXT;
         const bool ahead = costs.known() && ahead_n > 0 && m.ahead_layer[l & 1] == l;
+        const int32_t* const here = costs.known() && m.host_res ? m.host_res + (size_t) l * m.g->n_expert : nullptr;
         double link_us = 0;
         std::vector<std::pair<int32_t, int32_t>> cand;   // (rows, expert)
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             const int32_t c = m.cnt[(size_t) e];
-            // (Lapilli) one whose slot this read borrowed comes over the link too, before the CPU's are done
-            if (c > 0 && m.cache && m.cache->slot_of(l, e) >= 0 && m.host_res && m.host_res[(size_t) l * m.g->n_expert + e] < 0 &&
-                (on_peer.empty() || !on_peer[(size_t) e]))
-                link_us += costs.blob;
-            if (c == 0 || (m.cache && m.cache->slot_of(l, e) >= 0) || (!on_peer.empty() && on_peer[(size_t) e]) ||
+            if (c == 0 || (here ? here[e] >= 0 : m.cache && m.cache->slot_of(l, e) >= 0) || (!on_peer.empty() && on_peer[(size_t) e]) ||
                 (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)))
                 continue;
             ++n_stream;
+            if (ahead && m.ahead_slot[l & 1][(size_t) e] >= 0) continue;
             int fd = -1;
             uint64_t fo = 0;
-            if (c <= most && !(ahead && m.ahead_slot[l & 1][(size_t) e] >= 0) && (m.src->pinned(l, e) || !m.src->file_extent(l, e, fd, fo)))
+            if (c <= most && (m.src->pinned(l, e) || !m.src->file_extent(l, e, fd, fo)))
                 cand.emplace_back(c, e);
             else link_us += costs.blob;
         }

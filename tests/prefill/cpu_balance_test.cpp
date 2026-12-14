@@ -12,7 +12,7 @@ int main() {
     const auto check = [&](bool ok, const char* what) {
         if (!ok) { ++fails; std::printf("FAIL %s\n", what); }
     };
-    const CpuCosts c{300, 48, 10, 9, 1, 800};
+    const CpuCosts c{300, 48, 10, 9, 1, 800, 100};
     check(!CpuCosts{}.known(), "no costs are no costs");
     check(cpu_takes(c, {}, 0) == 0, "no expert, none taken");
     check(cpu_takes(c, {1}, 0) == 0, "a lone expert crosses sooner than the CPU starts");
@@ -24,6 +24,7 @@ int main() {
         check(a.known() && a.blob > 306 && a.blob < 308 && a.back > 1.0 && a.back < 1.1, "the link's costs");
         check(a.pass > 47 && a.pass < 53 && a.row > 9.4 && a.row < 11.2, "the CPU's costs");
         check(a.pass == b.pass && a.row == b.row, "two measures, the same costs");
+        check(a.start > 0 && a.link_start > a.start, "the link starts behind the CPU");
         check(!basalt::prefill::cpu_costs(3e6, 10240, 0, 48, 82).known() && !basalt::prefill::cpu_costs(3e6, 10240, 10, 0, 82).known(), "nothing measured");
     }
     std::mt19937 rng(3);
@@ -34,7 +35,7 @@ int main() {
         const double other = (double) (rng() % 9000);
         const size_t n = cpu_takes(c, rows, other);
         const auto sides = [&](size_t k) {
-            double cpu = c.start, link = other;
+            double cpu = c.start, link = other + c.link_start;
             for (size_t i = 0; i < rows.size(); ++i)
                 if (i < k) cpu += c.cpu(rows[i]) + c.back * rows[i];
                 else link += c.blob;
