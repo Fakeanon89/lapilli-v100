@@ -127,6 +127,8 @@ the replies are of the same quality with any of them.
 - `--exp prefill_q8_direct=0`: every Q8_0 matrix is turned into fp16 before its product, also for a few hundred tokens.
 - `--exp prefill_narrow=0`: the products by matrices of few rows run on cuBLAS at every width; `=2`: on the V100's own kernel at every width
   instead of up to 1,024 rows, so that a token's bits never follow its chunk's width.
+- `BASALT_DRAFT_V70=0`: with an INT8 K/V cache, the MTP drafter's attention goes back to the kernel without tensor cores. With FP16 K/V
+  it changes nothing: that kernel serves INT8 rows only.
 
 On the models of one card (Qwen3.8-27B, DaisyRose-27B, Qwen3.6-35B-A3B), `BASALT_DENSE_DIRECT=0` does the same as the first of these two: each
 matrix turned into fp16 first, and short chunks on MMQ.
