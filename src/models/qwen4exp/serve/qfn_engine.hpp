@@ -8,6 +8,7 @@
 #include "../../../program/cli/tokens.hpp"
 #include "loans.hpp"
 #include "loan_moves.hpp"
+#include "loan_return.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
@@ -219,26 +220,34 @@ private:
         bool own_now = false;            // the prompt path's layout sits in `own` now
     };
     std::vector<PfPart> pf_parts{};
-    // The worker feeds copies; the serving thread alone publishes residency.
-    struct LoanReturn {
-        serve_loans::LoanReturnState state;
-        std::vector<cudaEvent_t> events;
-        std::atomic<size_t> recorded{0};
-        std::atomic<bool> done{false};
-        size_t windows = 0;
-        std::string copy_error;
-        cudaStream_t stream = nullptr;
-        cudaEvent_t tail = nullptr;   // drain fence for an incompletely submitted batch
-        bool residency_pending = false;   // reload from the host table before the next consumer
-        std::thread worker;
-
-        bool reserves(size_t expert) const { return state.reserves(expert); }
-    } loan_return_;
-    struct LoanEvents;
+    // ---- a read's loan coming back beside the first windows (loan_return.hpp): the main card's side of it, then what the
+    // engine follows of it.  Every window, and whatever needs the whole cache, takes it through finish_loan_return.
+    std::unique_ptr<serve_loans::LoanCopies> loan_card_;   // qfn_read.cpp's LoanCard, made by the first return
+    serve_loans::LoanReturn loan_return_;
     bool loan_return_ready_ = false;
     bool loan_part_complete_ = false;   // the batched read and its side consumers drained
-    bool begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist);
-    void copy_loan_batches(const std::vector<const uint8_t*>& blobs);
+    bool loan_table_due_ = false;       // d_res is older than host_res: it goes up once the return is over
+    size_t loan_windows_ = 0;           // the windows run beside the return
+    double loan_first_ms_ = 0.0;        // from the return's start to the end of the first of them
+    /// A window has ended while the return goes on.
+    void note_loan_window() {
+        if (++loan_windows_ == 1) loan_first_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - loan_t0_).count();
+    }
+    int64_t loan_misses0_ = 0;          // the experts the CPU had computed when it began
+    Clock::time_point loan_t0_{};
+    /// (Lapilli) --adapt-fixed: each window after the first takes this many batches of the return more (64 experts, 18 ms of a
+    /// V100's link against windows of 20 to 35 ms), waiting for them if they have not landed: what a window finds in the cache
+    /// depends on its place in the reply alone
+    static constexpr size_t kLoanFixedBatches = 4;
+    void begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist);
+    static int loan_return_mode();      // BASALT_LOAN_RETURN (qfn_read.cpp)
+    bool loan_fixed() const;            // the fixed windows above
+    /// (Lapilli) The routes of the prompt read so far, which order its loan's return when its last tokens go through the
+    /// windows: taken from the prompt path's counters and kept for the usage seed at the prompt's end (read_finish).
+    const std::vector<uint32_t>& loan_order();
+    std::vector<uint32_t> read_hist_;
+    int64_t read_hist_tokens_ = 0;
+    /// Before a window: the lent experts that have landed are resident again.  `wait`: all of them, whatever it takes.
     bool finish_loan_return(bool wait, std::string& e);
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.

@@ -207,6 +207,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/kv.cpp
   src/models/qwen4exp/serve/loans.cpp
   src/models/qwen4exp/serve/loan_moves.cpp
+  src/models/qwen4exp/serve/loan_return.cpp
   src/models/qwen4exp/serve/memory.cpp
   src/models/qwen4exp/serve/prompt.cpp
   src/models/qwen4exp/serve/prompt_split.cpp
@@ -233,6 +234,11 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_verify_table_puts_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_verify_table_puts_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_verify_table_puts_test COMMAND qwen4exp_verify_table_puts_test)
+  # (Lapilli) the exact head split's hand-offs by kernels, beside a prompt's returning experts
+  add_executable(qwen4exp_head_link_test tests/models/qwen4exp/head_link_test.cpp)
+  target_include_directories(qwen4exp_head_link_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(qwen4exp_head_link_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_head_link_test COMMAND qwen4exp_head_link_test)
   add_executable(qwen4exp_slot_read_test tests/models/qwen4exp/serve/slot_read_test.cpp)
   target_include_directories(qwen4exp_slot_read_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(qwen4exp_slot_read_test PRIVATE warnings)
@@ -2189,6 +2195,14 @@ target_link_libraries(loan_moves_test PRIVATE warnings)
 basalt_embed_manifest(loan_moves_test)
 basalt_cpu_test(NAME loan_moves_test COMMAND loan_moves_test)
 set_tests_properties(loan_moves_test PROPERTIES TIMEOUT 60)
+# the same loan coming back beside the windows: its thread over a card of host memory, the rounds of both cards (CPU only)
+add_executable(loan_return_test tests/program/loan_return_test.cpp src/models/qwen4exp/serve/loan_return.cpp
+               src/models/qwen4exp/serve/loan_moves.cpp)
+target_include_directories(loan_return_test PRIVATE include src/models/qwen4exp/serve)
+target_link_libraries(loan_return_test PRIVATE warnings Threads::Threads)
+basalt_embed_manifest(loan_return_test)
+basalt_cpu_test(NAME loan_return_test COMMAND loan_return_test)
+set_tests_properties(loan_return_test PROPERTIES TIMEOUT 60)
 endif()
 # the rows a verify window keeps when it ends the reply or not (CPU only)
 add_executable(reply_rows_test tests/program/reply_rows_test.cpp)

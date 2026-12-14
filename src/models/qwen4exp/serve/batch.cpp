@@ -24,7 +24,6 @@ uint64_t QfnEngine::row_hash(int t) {
 // reproducible"), and the peer tiers' swaps likewise, issued at one window and landed at the next: the same reply each
 // time, the windows a little slower.
 bool QfnEngine::round_begin(int running, std::string& e) {
-    if (loan_return_.residency_pending && !finish_loan_return(true, e)) return false;
     const Clock::time_point rb0 = Clock::now();
     if (last_window_end_ != Clock::time_point{}) bt_gap += std::chrono::duration<double, std::milli>(rb0 - last_window_end_).count();
     if (bt_windows >= 256) {   // the engine's share of a round and the window's, over the last 256 windows
@@ -165,7 +164,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return false;
     }
-    if (loan_return_.state.active()) ++loan_return_.windows;
+    if (loan_return_.active()) note_loan_window();
     win_rows = R;
     win_segs = n;
     measure_link();

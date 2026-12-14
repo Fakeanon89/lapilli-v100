@@ -345,14 +345,17 @@ void QfnSession::end_prompt() {
     if (!e_.mrope_host.empty()) (void) e_.vis_set(b_, e_.vis_slot[(size_t) b_].imgs, false, err);
     // a request decoded alone starts its adaptation from the experts its own prompt routed to
     if (!hist.empty() && e_.slots_running_ <= 1)
-        seed_usage_from_prompt(e_.drive.d.usage, hist, hist_tokens, e_.host_res, e_.loan_return_.state.protected_experts,
+        seed_usage_from_prompt(e_.drive.d.usage, hist, hist_tokens, e_.host_res, e_.loan_return_.reserved(),
                                e_.g.n_expert, e_.peer);
 }
 
 // The request's reply is out: the adaptive round in flight lands now, not at the start of the next prompt's read (slot_read
 // drains it there, inside the read's time), and the next request's rounds start at the base cap (Lapilli: as Lapilli
-// v0.11's QfnRequest::tiers_settle, which PR #1216 left behind).  Without adaptive swaps nothing is in flight.
+// v0.11's QfnRequest::tiers_settle, which PR #1216 left behind).  Without adaptive swaps nothing is in flight.  A short reply
+// may end before its prompt's loan is back: the rest of it lands here too.
 Result QfnSession::tiers_settle() {
+    std::string err;
+    if (!e_.finish_loan_return(true, err)) return {Status::Error, err};
     if (!e_.xq_drain()) return {Status::Error, "an adaptive refill failed"};
     e_.xq_saturated = false;
     return {};

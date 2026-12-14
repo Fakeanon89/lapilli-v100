@@ -1,9 +1,11 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
+#include "head_link.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
@@ -99,6 +101,30 @@ bool Verifier::WindowRecorder::head() {
                     q80p_vhead_merge(v_.head_logits_, (int) v_.n_vocab_, r0, T, r1, v_.head_keep_d_, v_.hs_list_,
                                      v_.hs_link_, cs);
                     if (!ok) { err = "verify: the split head's fork failed"; return false; }
+                } else if (v_.head_link_ && !v_.batch_rec_) {   // (Lapilli) the same split, its hand-offs by kernels: no copy in this graph
+                    const int r0 = v_.hs_rows_, r1 = (int) v_.n_vocab_ - r0;
+                    const int64_t xf = (int64_t) (native_q8_1_bytes((int) N, T) / sizeof(float));
+                    const auto place = [&](const float* y, int64_t first, int64_t count) {
+                        head_link_place(v_.head_logits_, y, first, count, v_.n_vocab_, T,
+                                        [&](float* d, const float* s, int64_t n) { copy_from_mapped(d, s, n, cs); });
+                    };
+                    copy_from_mapped((float*) v_.hs_hxq_, (const float*) v_.xq_, xf, cs);
+                    bool ok = cudaEventRecord(v_.hs_in_, cs) == cudaSuccess;
+                    {
+                        const OnDevice on(v_.hs_dev_);
+                        ok = ok && cudaStreamWaitEvent(v_.hs_s_, v_.hs_in_, 0) == cudaSuccess;
+                        if (ok) {
+                            copy_from_mapped((float*) v_.hs_xq_, (const float*) v_.hs_hxq_, xf, v_.hs_s_);
+                            head_rows(v_.hs_w_, v_.hs_y_, r1, v_.hs_s_);
+                            copy_from_mapped(v_.hs_hy_, v_.hs_y_, (int64_t) T * r1, v_.hs_s_);
+                        }
+                        ok = ok && cudaEventRecord(v_.hs_out_, v_.hs_s_) == cudaSuccess;
+                    }
+                    head_rows(v_.head_->weights(), v_.hs_y0_, r0, cs);
+                    place(v_.hs_y0_, 0, r0);
+                    ok = ok && cudaStreamWaitEvent(cs, v_.hs_out_, 0) == cudaSuccess;
+                    if (ok) place(v_.hs_hy_, r0, r1);
+                    if (!ok) { err = "verify: the split head's hand-off by kernels failed"; return false; }
                 } else if (v_.hs_rows_ > 0 && !v_.hs_two_) {   // the exact head split: the peer's rows while CUDA0 does its own
                     const int r0 = v_.hs_rows_, r1 = (int) v_.n_vocab_ - r0;
                     const size_t xb = native_q8_1_bytes((int) N, T);

@@ -117,7 +117,7 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
 
 // the cache maps its tail again where the cells left room
 void QfnEngine::room_take() {
-    if (loan_return_.state.active()) return;   // keep the return's slot addresses fixed until it lands
+    if (loan_return_.active()) return;   // keep the return's slot addresses fixed until it lands
     std::string e;
     if (regrow_due_ && !cache_regrow(e)) basalt::log::warn("basalt serve", "%s", e.c_str());
     regrow_due_ = false;
@@ -464,9 +464,8 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     const auto read_window = [&] {
         // The last batched part is done: hand its loan back before these forced verifier windows. The
         // CPU-backed path can use the cache a batch at a time as the returned slots become resident.
-        // The prompt's routes stay with the read for its usage seed, so this return goes in profile order.
         QfnRead back(*this, nullptr, nullptr, 0);
-        return back.finish({}, e) && read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r, e);
+        return back.finish(loan_order(), e) && read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r, e);
     };
     const auto read_prompt = [&] {
         const int64_t head = r.n_tokens - tail;
@@ -487,7 +486,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         basalt::model::PrefillRequest rest = r;
         if (r.progress) rest.progress = [&r, head](int done) { r.progress((int) (head + done)); };
         QfnRead back(*this, nullptr, nullptr, 0);
-        return back.finish({}, e) && read_windows(*self, ids, r.pos + head, r.pos + r.n_tokens, rest, e);
+        return back.finish(loan_order(), e) && read_windows(*self, ids, r.pos + head, r.pos + r.n_tokens, rest, e);
     };
     const bool ok = slot_read_with_mrope(window, own_table, [&](bool select) {
         if (select) vis_select(b); else vis_unselect();
@@ -551,7 +550,11 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
 bool QfnEngine::read_finish(int b, std::vector<uint32_t>& hist, int64_t& hist_tokens, std::string& e) {
     reading_.erase(b);
     sp.set_ple_warm(nullptr, 0, 0, 0);
-    if (!drive.d.usage.empty() && stages.empty() && !sp.route_hist_take(hist, hist_tokens)) hist.clear();
+    hist = std::move(read_hist_);   // (Lapilli) the routes loan_order took, then those counted since
+    read_hist_.clear();
+    hist_tokens = std::exchange(read_hist_tokens_, 0);
+    int64_t tokens = 0;
+    if (!drive.d.usage.empty() && stages.empty() && sp.route_hist_take(hist, tokens)) hist_tokens += tokens;
     QfnRead rd(*this, nullptr, nullptr, 0);
     const bool ok = rd.finish(hist, e);
     sp.set_session(ss);

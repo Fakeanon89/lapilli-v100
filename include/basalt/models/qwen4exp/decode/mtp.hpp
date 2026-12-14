@@ -82,6 +82,9 @@ public:
     /// The target's candidates at a window's committed rows (`n` ids, -1 skipped): the ones the subset lacks queue for
     /// context rows, while some stay free for the reply's own picks.
     void note_candidates(const int32_t* ids, int n);
+    /// (Lapilli) The tokens queued so far go to the card now, ahead of the copies the caller is about to queue there: the next
+    /// draft would send them behind those.
+    void words_ahead();
     /// At most this many drafts per round (below max_t - 1): a window longer than the MTP's comes from elsewhere.
     void set_max_drafts(int k) { max_drafts_ = k; }
     /// Captures every conditional draft graph (each draft-head tier, each window width) now rather than at its first

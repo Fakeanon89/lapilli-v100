@@ -193,14 +193,13 @@ bool QfnEngine::vram_reserve(int64_t mib, int64_t& slots_now, std::string& e) {
 }
 
 QfnEngine::~QfnEngine() {
-    if (loan_return_.worker.joinable()) loan_return_.worker.join();
+    loan_return_.join();
     ba_join();
     {
         const basalt::core::OnDevice on0(0);
         if (adapt_stream != nullptr) (void) cudaStreamSynchronize(adapt_stream);
         (void) cudaDeviceSynchronize();
-        for (cudaEvent_t event : loan_return_.events) cudaEventDestroy(event);
-        if (loan_return_.stream != nullptr) cudaStreamDestroy(loan_return_.stream);
+        loan_card_.reset();
         if (adapt_ev != nullptr) { cudaEventDestroy(adapt_ev); adapt_ev = nullptr; }
         if (p2p_ev != nullptr) { cudaEventDestroy(p2p_ev); p2p_ev = nullptr; }
         if (adapt_stream != nullptr) { cudaStreamDestroy(adapt_stream); adapt_stream = nullptr; }

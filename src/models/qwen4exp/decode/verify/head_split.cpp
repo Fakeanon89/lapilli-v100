@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "expert_plan.hpp"
+#include "head_link.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/on_device.hpp"
@@ -11,9 +12,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <string>
+#include <utility>
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -157,6 +160,7 @@ void Verifier::hs_init() {
     }
     hs_rows_ = rows;
     hs_dev_ = dm_->pdev;
+    head_link_ = head_link_fits(rows, V, basalt::kernels::native_q8_1_bytes(N, 1));   // (Lapilli) see head_link.hpp
     basalt::log::info("basalt verify", "the head is split by vocabulary: CUDA0 %d rows, the peer %d rows", rows, r1);
 }
 
@@ -178,6 +182,7 @@ void Verifier::hs_free() {
         for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) cudaFreeHost(p);
     }
     hs_rows_ = 0; hs_dev_ = -1;
+    head_link_ = false;
     hs_two_ = false;
     hs_w_ = hs_xq_ = hs_hxq_ = hs_scr_ = hs_link_ = hs_input_ = hs_list_ = nullptr;
     hs_y_ = hs_y0_ = hs_hy_ = nullptr;

@@ -103,6 +103,12 @@ bool resident_spare_swaps(basalt::core::FileExpertSource& src, const std::vector
 
 // a layer split's later stages keep a copy of the residency table on their devices, and swap on their own
 void QfnEngine::res_upload() {
+    // (Lapilli) beside a loan's return every window is a planned one, whose own tables follow host_res (Verifier::dm_sync).
+    // This table goes up once, when the return is over: a copy of its size would wait behind the experts'
+    if (loan_return_.active()) {
+        loan_table_due_ = true;
+        return;
+    }
     if (d_res != nullptr)
         res_put(d_res);
     for (auto& st : stages) {
@@ -457,6 +463,7 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
             r0[(size_t) x.layer * g.n_expert + x.in] = x.slot;
             r0[(size_t) x.lout * g.n_expert + x.out] = basalt::core::kNotResident;
         }
+        loan_return_.claim(r0);   // (Lapilli) the experts coming back are CUDA0's: the peer takes none of them
         std::string perr;
         if (!adapt_peers(r0, perr)) {
             basalt::log::error("basalt serve", "%s", perr.c_str());

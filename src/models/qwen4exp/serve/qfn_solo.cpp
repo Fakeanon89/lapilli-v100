@@ -123,7 +123,7 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return {Status::Error, e};
     }
-    if (loan_return_.state.active()) ++loan_return_.windows;
+    if (loan_return_.active()) note_loan_window();
     solo_T_ = r.n_tokens;
     solo_pos_ = r.pos;
     solo_own_ = r.drawn_drafts;

@@ -25,8 +25,10 @@ struct LoanSplit {
 };
 LoanSplit split_loan(const std::vector<LentEntry>& lent, int64_t first);
 
-/// Publish returns in batches rather than uploading residency after every expert.
-inline constexpr size_t kLoanReturnBatch = 64;
+/// Publish returns in batches rather than uploading residency after every expert.  (Lapilli) 16 and not 64: 4.4 ms of a
+/// V100's link (3.1 MB an expert at 11.3 GB/s), so an expert waits less for its batch's end, and another copy for the batches
+/// already queued.
+inline constexpr size_t kLoanReturnBatch = 16;
 size_t loan_return_batch_end(size_t first, size_t count);
 void order_loan_return(std::vector<LentEntry>& entries, const std::vector<uint32_t>& hist,
                        const std::vector<int32_t>& profile);

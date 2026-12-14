@@ -161,7 +161,7 @@ public:
     /// The rows of a batch window the device-planned MoE tail holds (0: the tail is off; a window of more rows plans its
     /// experts on the host).
     int dm_rows() const { return dm_ != nullptr ? dm_rows_ : 0; }
-    // Without a peer, this path sends nonresident experts to the CPU. Residency-dependent routing is excluded.
+    // This path sends the experts no card holds to the CPU, a peer card or not (Lapilli). Residency-dependent routing is excluded.
     // Solo uses the device MoE at every valid width; segmented windows also have a device row limit.
     bool loan_cpu_misses(int segmented_rows = 0) const {
         return dm_ != nullptr && !ar_on() && route_prior_ <= 0 && route_tail_skip_ <= 0 &&
@@ -794,6 +794,7 @@ private:
     float *ple_key_ = nullptr, *ple_val_ = nullptr;   // the PLE key / value projections: T * HC * N, T * N
     void* ple_q8_ = nullptr;     // a native PLE key's q8_1 rows: native_q8_1_bytes(N, T)
     int64_t cap_ = 0, max_blocks_ = 0, attn_scratch_floats_ = 0;
+    bool head_link_ = false;   // (Lapilli) the exact head split's hand-offs are kernels in a solo window (head_link.hpp)
 };
 
 /// The loaded hc8 table (model_file.hpp) has a copy of `name` of this shape.
