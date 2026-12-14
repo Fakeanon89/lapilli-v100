@@ -700,7 +700,7 @@ bool Runtime::batch_round() {
                 }
         } else {
             confident = total_act > 1;
-            if (confident) per_slot_cap = std::min(cap, kSpecMax + 1);
+            if (confident) per_slot_cap = std::min(cap, batch_spec_most(total_act, cap) + 1);
             std::vector<std::vector<double>> joint(slots_in.size());
             for (int i = 0; i < n_local; ++i) {
                 const BSlot& sl = bs[(size_t) slots_in[(size_t) i]];
@@ -1077,10 +1077,11 @@ bool Runtime::batch_round() {
             kept.push_back(wins[i].kept);
             if (!wins[i].reading) round_tokens += wins[i].kept;
             // bound drafted tokens to what a slot's share of the batch window can verify next round; a confident round's
-            // slots draft the most the rule may take, or, when every slot's least drafts pass the cap, the even share
-            // batch_confident_shares leaves each
+            // slots draft the most the rule may take (past kSpecMax one more than the last window used), or, when every slot's
+            // least drafts pass the cap, the even share batch_confident_shares leaves each
             if (confident && wins[i].want > 0)
-                wins[i].want = n_act * (kSpecMin + 1) > cap ? std::max(0, (cap + n_act - 1) / n_act - 1) : kSpecMax;
+                wins[i].want = n_act * (kSpecMin + 1) > cap ? std::max(0, (cap + n_act - 1) / n_act - 1)
+                                                            : std::clamp(wins[i].want, kSpecMax, batch_spec_most(n_act, cap));
             else wins[i].want = std::min(wins[i].want, std::min(per_slot_cap - 1, std::max(0, (spec_cap + n_act - 1) / n_act - 1)));
             if (wins[i].want > 0) {
                 const BSlot& sl = bs[(size_t) act[i]];

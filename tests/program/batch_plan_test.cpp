@@ -304,15 +304,38 @@ int run_batch_plan_test() {
 
     using basalt::program::serve::batch_confident_shares;
     check(batch_confident_shares({{0.9, 0.8, 0.7, 0.6, 0.5}, {0.4, 0.2, 0.1}}, 2, 16) == Rows{5, 3},
-          "drafts while all of them stay above half, at least two, at most four");
+          "drafts while all of them stay above half, at least two");
     check(batch_confident_shares({{0.9, 0.8, 0.3}, {0.9, 0.8, 0.3}}, 8, 16) == Rows{4, 4},
-          "a quarter of the slots busy: the bar falls to an eighth");
+          "two of eight slots busy: the bar falls to a fifth");
     check(batch_confident_shares({{0.9}, {}}, 2, 16) == Rows{2, 1}, "no more drafts than the slot has");
     check(batch_confident_shares({{0.9, 0.8, 0.7, 0.6}, {0.9, 0.8, 0.65, 0.55}}, 2, 8) == Rows{4, 4},
           "past the cap the least likely drafts beyond the first two come off first");
     check(batch_confident_shares({{0.9, 0.8, 0.7}, {0.9, 0.8, 0.7}, {0.9, 0.8, 0.7}}, 3, 7) == Rows{3, 2, 2},
           "then a row at a time from the slot with most, the later slot first");
     check(batch_confident_shares(Joint(20), 20, 16) == Rows(20, 16), "more slots than rows: each may take the cap");
+    {   // (Lapilli) two slots share the sixteen rows a V100's window takes
+        const std::vector<double> sure = {0.98, 0.96, 0.94, 0.91, 0.88, 0.85, 0.81, 0.76}, fair = {0.8, 0.55, 0.4, 0.3, 0.22, 0.1, 0.1};
+        check(batch_confident_shares({sure, sure}, 2, 16) == Rows{8, 8}, "two slots of likely drafts fill the rows, past the fourth draft");
+        check(batch_confident_shares({sure, fair}, 6, 16) == Rows{8, 5}, "a draft past the fourth is taken when likely, not by the low bar of few busy slots");
+        check(batch_confident_shares({sure, sure, sure}, 3, 16) == Rows{5, 5, 5}, "three slots: the even share holds no more than four drafts");
+        check(batch_confident_shares({fair, fair}, 64, 16) == batch_confident_shares({fair, fair}, 5, 16) &&
+                  batch_confident_shares({{0.9, 0.6, 0.25, 0.15}, {0.9, 0.6, 0.25, 0.15}}, 64, 16) == Rows{4, 4},
+              "sixty-four slots, two busy: the bar of five slots, as many as the rows hold with two drafts each");
+        bool within = true;
+        for (int n = 1; n <= 16; ++n)
+            for (const int slots : {n, 16, 64}) {
+                Joint j((size_t) n);
+                for (int i = 0; i < n; ++i) j[(size_t) i] = i % 3 == 0 ? sure : i % 3 == 1 ? fair : std::vector<double>{0.1};
+                const Rows r = batch_confident_shares(j, slots, 16);
+                int sum = 0;
+                for (const int x : r) {
+                    sum += x;
+                    within = within && x >= 1;
+                }
+                within = within && sum <= 16;
+            }
+        check(within, "up to sixteen slots, every round fits one window of sixteen rows, a row at least for each slot");
+    }
 
     check(batch_fair_shares({3}, 8) == Rows{3}, "one slot keeps its window");
     check(batch_fair_shares({3, 5}, 8) == Rows{3, 5}, "windows that fit together keep their rows");

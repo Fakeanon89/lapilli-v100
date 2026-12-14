@@ -53,22 +53,29 @@ inline std::vector<int> batch_shares(const std::vector<std::vector<double>>& joi
 constexpr double kConfident = 0.5;
 constexpr int kSpecMin = 2, kSpecMax = 4;
 
+/// (Lapilli) The most drafts a slot verifies with `busy` slots running: kSpecMax, or what its even share of `cap` rows holds
+/// when that is more, the drafts past kSpecMax only while kConfident likely to be kept with those before them. At most four,
+/// two slots left 6 of a V100's 16 rows empty, and on text a drafter knows (JSON, code) wrote less together than one alone.
+inline int batch_spec_most(int busy, int cap) { return std::max(kSpecMax, cap / std::max(busy, 1) - 1); }
+
 /// The rows of each slot's window by that rule (joint[i][k]: the chance slot i's drafts 0..k are all kept; `slots` the
 /// batch slots there are), within `cap`: past it the least likely drafts beyond each slot's first kSpecMin come off first,
 /// then a row at a time from the slot with most, the later slot on a tie, down to one each. With more slots than rows
-/// each may take the cap.
+/// each may take the cap. (Lapilli) The slots counted are at most those whose first kSpecMin drafts `cap` holds: an engine
+/// of 64 slots then weighs the drafts of its few busy ones as an engine of a few slots does.
 inline std::vector<int> batch_confident_shares(const std::vector<std::vector<double>>& joint, int slots, int cap,
                                                int active_slots = 0) {
     const size_t n = joint.size();
     if (n == 0) return {};
     if ((int) n > cap) return std::vector<int>(n, cap);
     const size_t busy = active_slots > 0 ? std::max<size_t>(n, (size_t) active_slots) : n;
-    const double theta = std::max(0.05, kConfident * (double) busy / (double) std::max<size_t>(busy, (size_t) slots));
+    const int held = std::min(slots, cap / (kSpecMin + 1)), most = batch_spec_most((int) busy, cap);
+    const double theta = std::max(0.05, kConfident * (double) busy / (double) std::max<int>((int) busy, held));
     std::vector<int> rows(n, 1);
     int total = 0;
     for (size_t i = 0; i < n; ++i) {
         int k = 0;
-        while (k < kSpecMax && k < (int) joint[i].size() && (joint[i][(size_t) k] > theta || k < kSpecMin)) ++k;
+        while (k < most && k < (int) joint[i].size() && (joint[i][(size_t) k] > (k < kSpecMax ? theta : kConfident) || k < kSpecMin)) ++k;
         rows[i] = 1 + k;
         total += rows[i];
     }
