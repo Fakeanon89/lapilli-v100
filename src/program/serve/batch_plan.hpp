@@ -55,9 +55,8 @@ constexpr int kSpecMin = 2, kSpecMax = 4;
 
 /// (Lapilli) The most drafts a slot verifies with `busy` slots running: kSpecMax, or, from a drafter that makes them all in one pass,
 /// what its even share of `cap` rows holds when that is more, the drafts past kSpecMax only while kConfident likely to be kept with
-/// those before them. Timed on a V100 over 12 pairs of texts, against four at most for all: two answers of Qwen3.8-27B or of Inkling 2
-/// (a block drafter) write 2.5 and 0.4% more, up to 17% on JSON; two of Qwen3.6-35B-A3B or of Gemma 4 26B (a chain, `in_turn`), 1.8
-/// and 3.2% less.
+/// those before them. Timed on a V100 over 12 pairs of texts, against four at most for all: two answers from a block drafter write 2.5
+/// and 0.4% more (two models), up to 17% on JSON; from a chain (`in_turn`), 1.8 and 3.3% less (two others).
 inline int batch_spec_most(int busy, int cap, bool in_turn) {
     return in_turn ? kSpecMax : std::max(kSpecMax, cap / std::max(busy, 1) - 1);
 }
