@@ -5,6 +5,7 @@
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/kernels/dense_mmvq.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/log.hpp"
@@ -622,8 +623,8 @@ public:
         const int n_act = (int) act_ss.size();
         const cudaStream_t s0 = act_sts[0]->stream;
         for (int i = 0; i < n_act;) {
-            int k = 0, rows = 0;
-            while (i + k < n_act && rows + act_width[(size_t) (i + k)] <= kBatch) rows += act_width[(size_t) (i + k++)];
+            int k = 1, rows = act_width[(size_t) i];
+            while (i + k < n_act && rows + act_width[(size_t) (i + k)] <= batch_rows()) rows += act_width[(size_t) (i + k++)];
             if (!block_draft_batch(m_, act_sts.data() + i, act_anchors.data() + i, act_pos.data() + i, act_width.data() + i, k, err, s0)) {
                 (void) cudaStreamSynchronize(s0);
                 (void) cudaGetLastError();
@@ -889,12 +890,16 @@ public:
         return {};
     }
 
-    int batch_rows() const override { return kBatch; }
+    // (Lapilli, V100) the rows dense_mmvq takes in one product: past them a window's products go to iq_mmvq, which reads its
+    // activations again for every row (the 27B's gate, 17,408 x 5,120: 142 us for 16 rows on dense_mmvq, 447 on iq_mmvq).
+    int batch_rows() const override { return fp4_hardware() ? kBatch : kernels::kDenseMaxRows; }
     // the dense stack's products are compute-bound past a few rows: from kOneRowSlots slots a round takes one row a slot
-    // (no drafts, and a one-row window writes its state in place, so no state commit either)
+    // (no drafts, and a one-row window writes its state in place, so no state commit either); (Lapilli) on a V100 from the
+    // slots whose shares of its rows would hold one draft each, behind a whole block of the drafter's
     int round_rows(int slots) const override {
-        if (g_.moe_experts == 0) return slots >= kOneRowSlots ? slots : kRoundRows;
-        return std::min(kBatch, std::max(kRoundRows, 2 * slots));   // past 32 slots two rows a slot (a draft each)
+        const int one_row = fp4_hardware() ? kOneRowSlots : batch_rows() / 2;
+        if (g_.moe_experts == 0) return slots >= one_row ? slots : std::min(batch_rows(), kRoundRows);
+        return std::min(batch_rows(), std::max(kRoundRows, 2 * slots));   // past 32 slots two rows a slot (a draft each)
     }
 
 protected:
