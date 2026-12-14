@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
+#include "basalt/kernels/f16_bits.hpp"   // f16_from_bf16
 
 #include <cooperative_groups.h>
 #include <cuda.h>
@@ -1327,6 +1328,24 @@ __global__ void hc8_dequant_bf16_kernel(const int8_t* q, const uint16_t* s, int 
     }
     *reinterpret_cast<uint4*>(out + i) = *reinterpret_cast<const uint4*>(o);
 }
+// (Lapilli, V100) The FP16 image of those BF16 values (f16_from_bf16), which a product multiplies by on such a card: one pass
+// over the copy, where the BF16 rows were written, read back and converted.
+__global__ void hc8_dequant_f16_kernel(const int8_t* __restrict__ q, const uint16_t* __restrict__ s, int cols, int srow, int64_t row0,
+                                       int64_t n, uint16_t* __restrict__ out) {
+    const int64_t i = ((int64_t) blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (i >= n * cols) return;
+    const int64_t r = row0 + i / cols;
+    const int k = (int) (i % cols);
+    const float sc = __half2float(__ushort_as_half(s[r * srow + k / G8]));
+    const uint2 w = *reinterpret_cast<const uint2*>(q + r * cols + k);
+    unsigned o[8];
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int v = (int) (int8_t) ((j < 4 ? w.x : w.y) >> (8 * (j & 3)));
+        o[j] = f16_from_bf16(__bfloat16_as_ushort(__float2bfloat16_rn((float) v * sc)));
+    }
+    *reinterpret_cast<uint4*>(out + i) = {o[0] | o[1] << 16, o[2] | o[3] << 16, o[4] | o[5] << 16, o[6] | o[7] << 16};
+}
 
 #endif
 }  // namespace
@@ -1415,6 +1434,12 @@ void hc8_dequant_bf16(const Hc8View& v, int64_t row0, int64_t n, uint16_t* out, 
     const int64_t units = n * v.cols / 8;
     hc8_dequant_bf16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (cudaStream_t) stream>>>(v.q, v.s, v.cols, v.srow,
                                                                                               row0, n, out);
+}
+
+void hc8_dequant_f16(const Hc8View& v, int64_t row0, int64_t n, uint16_t* out, void* stream) {
+    if (n <= 0) return;
+    const int64_t units = n * v.cols / 8;
+    hc8_dequant_f16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (cudaStream_t) stream>>>(v.q, v.s, v.cols, v.srow, row0, n, out);
 }
 
 size_t hc8_bytes() {

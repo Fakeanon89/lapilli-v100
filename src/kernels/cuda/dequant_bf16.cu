@@ -9,6 +9,8 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
@@ -188,6 +190,73 @@ __global__ void dequant_kernel(const uint8_t* __restrict__ blocks, int64_t row_b
     }
 }
 
+// (Lapilli, V100) Q8_0 to FP16, a block of 32 values a thread, with the bits dequant_kernel gives.  The block's 34 bytes come in
+// five aligned loads instead of 34 of a byte each.  Two codes at a time become exact halves (1024 + (code + 128) built in the
+// mantissa, minus 1152), and their product by the FP16 scale is rounded once, as the FP32 one, which is exact, is when stored.
+__global__ void dequant_q8_0_words_kernel(const uint8_t* __restrict__ blocks, int64_t block0, int64_t n, uint4* __restrict__ out) {
+    const int64_t g = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= n) return;
+    const int64_t at = (block0 + g) * 34;
+    const uint2* p = reinterpret_cast<const uint2*>(blocks + (at & ~(int64_t) 7));
+    uint32_t w[10];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const uint2 v = p[i];
+        w[2 * i] = v.x;
+        w[2 * i + 1] = v.y;
+    }
+    if (g + 1 < n) {
+        const uint2 v = p[4];
+        w[8] = v.x;
+        w[9] = v.y;
+    } else {   // the fifth one ends after the block: the last block's own bytes, nothing past the matrix
+        w[8] = w[9] = 0;
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(p + 4);
+        const int left = (int) (at & 7) + 2;
+        for (int i = 0; i < left; ++i) w[8 + (i >> 2)] |= (uint32_t) b[i] << (8 * (i & 3));
+    }
+    const bool word = (at & 4) != 0;   // the block starts 0, 2, 4 or 6 bytes into the first load
+#pragma unroll
+    for (int i = 0; i < 9; ++i) w[i] = word ? w[i + 1] : w[i];
+    const unsigned half = (unsigned) (at & 2) * 8;
+    const uint32_t s = (w[0] >> half) & 0xFFFFu, ss = s | s << 16;
+    const __half2 scale = *reinterpret_cast<const __half2*>(&ss), bias = __halves2half2(__float2half(1152.f), __float2half(1152.f));
+    const auto two = [&](uint32_t bytes) {   // two codes, biased by 128, under the exponent of 1024
+        const __half2 h = __hmul2(__hsub2(*reinterpret_cast<const __half2*>(&bytes), bias), scale);
+        return *reinterpret_cast<const uint32_t*>(&h);
+    };
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        // the codes follow the scale: 16 or 32 bits into the words
+        const uint32_t a = __funnelshift_rc(w[2 * i], w[2 * i + 1], 16 + half) ^ 0x80808080u;
+        const uint32_t b = __funnelshift_rc(w[2 * i + 1], w[2 * i + 2], 16 + half) ^ 0x80808080u;
+        out[4 * g + i] = {two(__byte_perm(a, 0x64646464u, 0x4140)), two(__byte_perm(a, 0x64646464u, 0x4342)),
+                          two(__byte_perm(b, 0x64646464u, 0x4140)), two(__byte_perm(b, 0x64646464u, 0x4342))};
+    }
+}
+
+// the current card is a Volta one (sm_70 to sm_74), read once per card
+bool volta_card() {
+    static std::atomic<int> cc[16];
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) {
+        cudaGetLastError();
+        return false;
+    }
+    int c = cc[dev].load(std::memory_order_acquire);
+    if (c == 0) {
+        int major = 0, minor = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        c = 10 * major + minor;
+        cc[dev].store(c, std::memory_order_release);
+    }
+    return c >= 70 && c < 75;
+}
+
 bool geometry(int type, int& block_elems, int& block_bytes) {
     switch (type) {
     case 2: block_elems = 32; block_bytes = 18; return true;
@@ -262,6 +331,15 @@ void dequant_f16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, 
     if (iq_only(ggml_type)) {
         iq_dequant_f16(ggml_type, (const uint8_t*) blocks + (size_t) row0 * iq_row_bytes(ggml_type, cols), rows * cols,
                        out, stream);
+        return;
+    }
+    if (ggml_type == 8 && volta_card() && cols % 32 == 0 && rows > 0 && ((uintptr_t) blocks & 7) == 0 &&
+        ((uintptr_t) out & 15) == 0) {
+        const int64_t n = rows * (cols / 32);
+        dequant_q8_0_words_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+            (const uint8_t*) blocks, row0 * (cols / 32), n, reinterpret_cast<uint4*>(out));
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) { basalt::log::error("basalt", "dequant launch: %s", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
     launch<H16>(ggml_type, blocks, row0, rows, cols, reinterpret_cast<H16*>(out), stream);

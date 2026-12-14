@@ -60,6 +60,16 @@ F16_HD inline uint16_t f16_from_f32(float f) {
     return h;
 }
 
+/// (Lapilli) The fp16 image of a bf16 value, both as bits: exact for |x| in [2^-14, 65504] (a smaller one becomes
+/// subnormal), a finite value past it saturated at +-65504, a NaN or an inf kept as is.
+F16_HD inline uint16_t f16_from_bf16(uint16_t b) {
+    const uint32_t x = (uint32_t) b << 16;
+    if ((x & 0x7F800000u) != 0x7F800000u && (x & 0x7FFFFFFFu) > 0x477FE000u) return (uint16_t) ((b & 0x8000u) | 0x7BFFu);
+    float v;
+    std::memcpy(&v, &x, 4);
+    return f16_from_f32(v);
+}
+
 /// Exact fp16 bits -> f32.  No rounding, no exceptions: every one of the 65,536 inputs maps to a value f32
 /// represents exactly, including the subnormals (which is why the `ex == 0` case cannot be skipped).
 F16_HD inline float f32_from_f16(uint16_t h) {
