@@ -10,6 +10,7 @@
 // every partial sum an integer): s0 and s1 are the dp4a's values, and the same three float operations follow in the same
 // order.  Only the threads change: the block's 32 quad pairs own 8x8 sub-tiles of the 128 x J tile (NRB row blocks x
 // NCB column blocks each), and write_back writes the same (i, j) values.  J a multiple of 16 (the others keep dp4a).
+// The GGUF formats (Q4_K, Q5_K, Q5_1, Q8_0): mmq_hmma_gguf_funcs.cuh.
 #pragma once
 
 #include "basalt/kernels/dense_decode.cuh"
@@ -196,18 +197,24 @@ static constexpr __host__ __device__ int mmq_hmma_nbytes_yh(const int J) { retur
 // mul_mat_q_process_tile's vec_dot on the tensor cores (mmq.cuh, variant 1): the y tile to fp16 integers after the x tile,
 // a barrier, the dot (process_tile's own barrier follows); the fp16 tile is found from the kernel's shared memory as
 // process_tile lays it out, not from x (x is a const restrict pointer).
-template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_nvfp4_q8_1_hmma_tile(
+// a format's dot over half a tile, its y tile as fp16: NVFP4's above, the GGUF formats' in mmq_hmma_gguf_funcs.cuh
+template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_gguf_q8_1_hmma_yh(
+        const int * __restrict__ x, const int * __restrict__ y, const __half * __restrict__ yh, float * __restrict__ sum,
+        const int k00);
+
+template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_1_hmma_tile(
         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     constexpr int nthreads  = ggml_cuda_mmq_get_nthreads(type, J, fallback);
     static_assert(nthreads == 256 && warp_size == 32, "mmq_hmma_y_to_half: 8 warps");
-    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_NVFP4, ggml_cuda_mmq_get_I(type, J, fallback));
+    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(type, ggml_cuda_mmq_get_I(type, J, fallback));
     extern __shared__ int data_mul_mat_q[];
     int * tile_x = data_mul_mat_q + J + GGML_PAD(J * MMQ_TILE_Y_K, nthreads);
     __half * yh = reinterpret_cast<__half *>(tile_x + txs.qs + txs.dm + txs.sc);
     mmq_hmma_y_to_half<J>(y, yh);
     __syncthreads();
-    ggml_cuda_mmq_vec_dot_nvfp4_q8_1_hmma_yh<type, J, fallback>(x, y, yh, sum, k00);
+    if constexpr (type == GGML_TYPE_NVFP4) ggml_cuda_mmq_vec_dot_nvfp4_q8_1_hmma_yh<type, J, fallback>(x, y, yh, sum, k00);
+    else ggml_cuda_mmq_vec_dot_gguf_q8_1_hmma_yh<type, J, fallback>(x, y, yh, sum, k00);
 }
 
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_write_back_hmma(
