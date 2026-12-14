@@ -867,7 +867,10 @@ def load_vision_helper():
 def export_tokenizer(first_gguf: Path, out_dir: Path) -> list[Path]:
     """The tokenizer files (tools/tokenizer.py) of the model's first shard, written under `out_dir`/tokenizer."""
     import tokenizer
-    tokenizer.extract(first_gguf, out_dir)
+    try:
+        tokenizer.extract(first_gguf, out_dir)
+    except ValueError as e:         # (Lapilli) the file holds no tokenizer, or not one the engine reads: the sentence, not a trace
+        die(f"{first_gguf}: {e}")
     return sorted(p for p in (out_dir / "tokenizer").iterdir() if p.is_file())
 
 

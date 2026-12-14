@@ -3,6 +3,7 @@
     python3 -m unittest discover -s tools/convert -p 'test_convert.py'"""
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -245,6 +246,16 @@ class ConvertTest(unittest.TestCase):
         self.assertFalse(first.exists() or second.exists())
 
     # ---------------------------------------------------------------- refusals and options
+    @unittest.skipUnless(importlib.util.find_spec("regex"), "needs the regex package (tools/tokenizer.py; requirements.txt)")
+    def test_a_gguf_without_a_tokenizer_is_told_in_a_sentence(self):      # (Lapilli)
+        convert.export_tokenizer = self._orig[1]
+        before = sorted(self.t.iterdir())
+        for dry in (False, True):
+            with self.assertRaises(SystemExit) as e:
+                convert.convert(self.args(dry_run=dry))
+            self.assertEqual(str(e.exception), f"convert: {self.gguf}: GGUF is missing tokenizer.ggml.merges; it does not carry a tokenizer")
+        self.assertEqual(sorted(self.t.iterdir()), before)                # nothing half made stays
+
     def test_no_vision_and_overwrite(self):
         convert.convert(self.args(no_vision=True))
         self.assertNotIn("vision/mmproj", self.model().names())
