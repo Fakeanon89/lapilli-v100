@@ -4,12 +4,16 @@
                                     [--out FILE.json] [-- ENGINE ARGS...]
 
 The serve-level batch check of any model (docs/architecture/batching.md). First each prompt (the bench fixtures conv, struct,
-prose) runs in an engine of one slot: the reference. Then for each slot count N the engine runs N slots (`--max-running N`): each of N prompts (the fixtures in turn) runs alone in slot 0, then
+prose) runs in an engine of one slot: the reference. Then for each slot count N the engine runs N slots (`--max-running N`): each of N prompts (the fixtures in turn) runs alone in its slot, then
 all N run together, one per slot, at temperature 0. Every slot's tokens, alone and together, must equal the reference.
 
 Prints per slot count the aggregate tokens per second of the together run (every slot's tokens over the wall time from the
 first request to the last one's end), the experts the engine put in RAM, and IDENTICAL or DIFFERS per slot; `--out` keeps
 every token, so two builds' runs can be compared. Exit 1 when any slot differs, 2 when the engine fails.
+
+(Lapilli) It also prints the share of the drafts kept, alone and together: drafts never change a token, so a drafter that is
+lost in the shared windows shows only here. From v0.11 to v0.14 an MTP slot that had run alone once, as every slot of a server
+has, kept 0 to 4 % of its drafts beside others and 50 to 88 % alone; hence each prompt alone in its own slot, not all in slot 0.
 
 The engines must place the same experts on the card: a row's bits depend on its experts being in RAM (batching.md), and a near
 tie in a greedy run can flip on that. A model that spills experts to RAM plans a different set per slot count (the slots' own
@@ -38,6 +42,7 @@ def fixture_ids(fixtures: Path, name: str) -> str:
 class Engine:
     def __init__(self, cmd: list[str], log: Path):
         self.rid = 0   # the identity of the latest BGEN
+        self.drafts: dict[int, tuple[int, int]] = {}   # (Lapilli) each slot's last request: its drafts kept and offered
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(log, "w"), text=True, bufsize=1)
         while True:
             line = self.p.stdout.readline()
@@ -62,6 +67,11 @@ class Engine:
             self.p.wait(timeout=60)
         except Exception:
             self.p.kill()
+
+
+def drafts_kept(drafts: list[tuple[int, int]]) -> str:
+    kept, offered = sum(d[0] for d in drafts), sum(d[1] for d in drafts)
+    return f"{100 * kept / offered:.0f} % of {offered}" if offered else "none offered"
 
 
 def ram_experts(log: Path) -> int:
@@ -94,6 +104,7 @@ def run_slots(eng: Engine, jobs: list[tuple[int, str]], max_new: int) -> tuple[d
             toks[int(f[1])].extend(int(x) for x in f[2:])
         elif f[0] == "BDONE":
             live.discard(int(f[1]))
+            eng.drafts[int(f[1])] = (int(f[5]), int(f[6]))
             return "done"
         elif f[0] == "BADM" and int(f[1]) == admitting:
             if f[2] != "0":
@@ -176,7 +187,10 @@ def main() -> int:
             print(e)
             return 2
         try:
-            alone = [run_slots(eng, [(0, ids[j])], a.tokens)[0][0] for j in range(n)]
+            alone, drafts = [], []
+            for j in range(n):
+                alone.append(run_slots(eng, [(j, ids[j])], a.tokens)[0][j])
+                drafts.append(eng.drafts[j])
             if n == 1:
                 together, wall = run_slots(eng, [(0, ids[0])], a.tokens)
             else:
@@ -195,6 +209,7 @@ def main() -> int:
             print(f"note: {ref_ram} experts in RAM in the one-slot engine, {ram} here: differing placement can flip a near tie")
         print(f"{n} slots: {total} tokens in {wall:.2f} s = {rate:.1f} tok/s together, {ram} experts in RAM; " +
               ", ".join(f"slot {b} {PROMPTS[b % len(PROMPTS)]} {'IDENTICAL' if s else 'DIFFERS'}" for b, s in enumerate(same)))
+        print(f"   drafts kept: {drafts_kept(drafts)} alone, {drafts_kept([eng.drafts[b] for b in together])} together")
         report["slots"][str(n)] = {"tok_s": rate, "tokens": total, "wall_s": wall, "ram_experts": ram,
                                    "alone": alone, "together": [together[b] for b in range(n)]}
     if a.out:

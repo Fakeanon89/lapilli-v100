@@ -291,8 +291,9 @@ rows.
 - **CLI identity:** greedy tokens of the branch against main, plain and drafted (`--spec 1` and default), short and 16K
   prompts: one slot is unchanged.
 - **Serve identity** (`tools/batch_identity.py`): each prompt first in a one-slot engine, then in an engine
-  of N slots (`--max-running N`) alone in slot 0 and all together, one per slot; every slot's tokens must equal the one-slot run's, greedy,
-  at 2, 4 and 8 slots; `--prompt-tokens N` cuts the prompts short, so they take the windowed read.
+  of N slots (`--max-running N`) alone in its slot and all together, one per slot; every slot's tokens must equal the one-slot run's, greedy,
+  at 2, 4 and 8 slots; `--prompt-tokens N` cuts the prompts short, so they take the windowed read. The share of the drafts kept
+  must be about the same alone and together: a drafter lost in the shared windows costs only speed, and shows nowhere else.
 - **Throughput:** the same tool's aggregate tokens per second (every slot's tokens over the wall time from the first slot's
   start to the last one's end) at 1, 2, 4 and 8 slots, drafting on and with `--spec 1`, main against the branch, the bench
   fixtures (conv, struct, prose). Label every result with its cards and power limits. Main's numbers are the in-turn
