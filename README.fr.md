@@ -444,7 +444,7 @@ bin\basalt.exe serve models\Tinfield-1-Q4_K_XL.basalt --gpu 0,1 --kv int8 --mmap
 
 `--compat-bf16` met en BF16, la forme que lit le moteur, les petites matrices que ce GGUF range en Q8_0. Le paquet fini fait
 115 250 943 691 octets ; `convert.py --verify` le relit contre le GGUF : chaque tenseur est le même, octet pour octet, sauf
-les 483 passés en BF16. `--dry-run` ne marche pas avec `--sections-from` : lancez la conversion elle-même.
+les 483 passés en BF16. `--dry-run` liste les sections qu'il écrirait, et n'écrit rien.
 
 ### Hy4-flash, sur deux V100
 
