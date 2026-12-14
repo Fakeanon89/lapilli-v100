@@ -2,9 +2,24 @@
 from __future__ import annotations
 
 import codecs
+import json
+import re
 
 
 IM_END = "<|im_end|>"
+_HALF = re.compile("[\ud800-\udfff]")
+
+
+def read_json(text: str | bytes, **options):
+    """(Lapilli) json.loads for what a client or a model wrote, half of an emoji alone (`\\ud83d`: what a JavaScript client
+    sends when it cuts a text in the middle of one, what a model writes when it stops there) read as U+FFFD. UTF-8 has no
+    bytes for it: the request was refused, and each later one of its conversation, or the whole reply was lost."""
+    value = json.loads(text, **options)
+    if any(half in text for half in (("\\ud", "\\uD") if isinstance(text, str) else (b"\\ud", b"\\uD"))):
+        plain = json.dumps(value, ensure_ascii=False)
+        if _HALF.search(plain):
+            value = json.loads(_HALF.sub("\ufffd", plain))
+    return value
 
 
 class ByteTokenizer:

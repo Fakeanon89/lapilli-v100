@@ -32,6 +32,7 @@ import uuid
 
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
 from serve.frontend import IMAGE_PARTS, VIDEO_PARTS, Event, _late_system_to_user, _parts_of, effort_kwargs, stable_tool_order
+from serve.util.text import read_json
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
 COMPACTION_ITEMS = ("compaction", "context_compaction")
@@ -156,7 +157,7 @@ def _arguments(raw, param) -> dict:
     if not isinstance(raw, str):
         raise ResponsesError("function_call arguments must be a JSON string", param)
     try:
-        value = json.loads(raw)
+        value = read_json(raw)
     except ValueError:
         return {"arguments": raw}
     return value if isinstance(value, dict) else {"arguments": value}

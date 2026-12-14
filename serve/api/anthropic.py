@@ -6,6 +6,7 @@ import uuid
 
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
 from serve.frontend import Event
+from serve.util.text import read_json
 from serve.prompt import tokens_known
 from serve.service import Service
 
@@ -148,7 +149,7 @@ def anthropic_collect(events) -> dict:
         elif name == "content_block_stop" and blocks and "_json" in blocks[-1]:
             b = blocks[-1]
             try:
-                b["input"] = json.loads(b.pop("_json") or "{}")
+                b["input"] = read_json(b.pop("_json") or "{}")
             except ValueError:                     # a call the output ended inside: it has no input to give
                 blocks.pop()
         elif name == "message_delta":

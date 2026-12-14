@@ -18,6 +18,7 @@ import re
 from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
+from serve.util.text import read_json
 
 BOS = "<bos>"                           # the template's bos_token: the prompt opens with it
 CHANNEL = "<|channel>"
@@ -68,7 +69,7 @@ def _value(s: str, i: int):
         return None if j < 0 else (s[i + len(QUOTE):j], j + len(QUOTE))
     if s[i] == '"':
         m = _TEXT.match(s, i)
-        return None if m is None else (json.loads(m.group(), strict=False), m.end())
+        return None if m is None else (read_json(m.group(), strict=False), m.end())
     if s[i] == "[":
         pos, items = i + 1, []
         while True:

@@ -45,7 +45,7 @@ from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service,
 from serve.api.structured import anthropic_format, check_format
 from serve.util import websocket
 from serve.util.linger import linger
-from serve.util.text import stop_strings
+from serve.util.text import read_json, stop_strings
 from serve.util.ui_state import UIState, stream_state
 
 
@@ -796,7 +796,7 @@ def make_handler(target: Service | Router):
                     return self._audio(path)                 # (Lapilli, v0.14) the voice, by OpenAI's routes (serve/voice_api.py)
                 if path == "/api/voice/talk" or path.startswith("/api/voice/talk/"):
                     return self._voice_talk(path[len("/api/voice/talk/"):])
-                req = json.loads(self._body(body_limit) or b"{}")
+                req = read_json(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path in ("/sleep", "/wake"):
@@ -1308,7 +1308,7 @@ def make_handler(target: Service | Router):
                         if kind == "text":
                             kind, out = "text/plain; charset=utf-8", out.encode()
                     else:
-                        req = json.loads(body or b"{}")
+                        req = read_json(body or b"{}")
                         if not isinstance(req, dict):
                             raise ValueError("send a JSON object")
                         kind, out = speech(v, req, ffmpeg_of(router), gone)

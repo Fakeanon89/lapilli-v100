@@ -227,6 +227,13 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(self.post("/api/conversations/share", {"on": False})[1]["shared"], False)
         self.assertEqual(self.post("/api/conversations/get", {"ids": ["a1"]})[0], 409)
 
+    def test_a_title_cut_in_the_middle_of_an_emoji_is_kept(self):
+        # the page cuts a title at 80 of JavaScript's characters, an emoji being two of them
+        self.post("/api/conversations/share", {"on": True})
+        code, body = self.post("/api/conversations/put", {"conversation": {**conv("a1", 1000), "titre": "x" * 79 + "\ud83d"}})
+        self.assertEqual((code, body.get("kept")), (200, "page"), body)
+        self.assertEqual(self.post("/api/conversations/get", {"ids": ["a1"]})[1]["conversations"][0]["titre"], "x" * 79 + "\ufffd")
+
     def test_a_server_without_the_store(self):
         """A router without it (a server built without the page's store): no `conversations` in /metrics, the routes say so."""
         del self.router.page_conversations

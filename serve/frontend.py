@@ -23,6 +23,7 @@ from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from serve.api.documents import expand_documents, has_document
+from serve.util.text import read_json
 
 
 # ------------------------------------------------------------------------------------------------ template
@@ -573,7 +574,7 @@ def _object_list(value, name: str) -> list[dict]:
         return []
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = read_json(value)
         except ValueError:
             raise ValueError(f"{name} must be a list of objects (a string was sent that is not JSON)") from None
     if not isinstance(value, list) or not all(isinstance(m, dict) for m in value):
@@ -710,7 +711,7 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
                     # a call the model left unparsable (cut off, unescaped) is history like any other: it goes to
                     # the template as written, beside the client's error result, so the model sees what it sent
                     try:
-                        args = json.loads(args) if args.strip() else {}
+                        args = read_json(args) if args.strip() else {}
                     except json.JSONDecodeError:
                         pass
                 calls.append(_checked_tool_call(
@@ -1153,7 +1154,7 @@ def _as_json(value: str, types) -> object:
     a number or a boolean that JSON writes with the same characters (`3.10`, `007`, a date stay text, and an integer past
     2**53, which a client that reads numbers as doubles would change). Else the text."""
     try:
-        v = json.loads(value)
+        v = read_json(value)
     except (ValueError, RecursionError):
         return value
     if isinstance(v, (dict, list)):
@@ -1200,7 +1201,7 @@ def _decode_param(value: str, schema) -> object:
         types = _json_types(schema)
         return _as_json(value, types) if types else value
     try:
-        return json.loads(value)
+        return read_json(value)
     except ValueError:
         return value
 

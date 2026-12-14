@@ -13,6 +13,7 @@ import re
 from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
+from serve.util.text import read_json
 
 HEADER = "<|message_model|>"
 THINK = "<|content_thinking|>"
@@ -198,7 +199,7 @@ class _Blocks:
 
     def _end_call(self, out: list) -> None:
         try:
-            obj = json.loads(self.raw)
+            obj = read_json(self.raw)
         except ValueError:
             obj = None
         name = obj.get("name") if isinstance(obj, dict) and isinstance(obj.get("name"), str) else ""
@@ -307,7 +308,8 @@ def _json_whole(s: str):
     """The JSON value at the start of `s`: (value, end) once it is whole, (None, MORE) while more text may complete
     it, (None, NO) when it is not JSON."""
     try:
-        return json.JSONDecoder().raw_decode(s)
+        end = json.JSONDecoder().raw_decode(s)[1]
+        return read_json(s[:end]), end
     except ValueError:
         if "}" not in s and "]" not in s:
             return None, MORE
@@ -477,7 +479,7 @@ class _XmlCalls(frontend.CodeTracker):
                     args[key] = text
                 elif flag == "false":
                     try:
-                        args[key] = json.loads(text)
+                        args[key] = read_json(text)
                     except ValueError:
                         args[key] = text
                 else:

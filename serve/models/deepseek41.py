@@ -14,6 +14,7 @@ from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
 from serve.models import deepseek41_encoding as enc
+from serve.util.text import read_json
 
 EOS = enc.eos_token
 THINK_END = enc.thinking_end_token
@@ -63,7 +64,7 @@ def _value(text: str, is_string: bool):
     if is_string:
         return text
     try:
-        return json.loads(text)
+        return read_json(text)
     except ValueError:
         return text
 
