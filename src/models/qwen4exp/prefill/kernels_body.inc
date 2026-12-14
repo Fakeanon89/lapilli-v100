@@ -29,6 +29,11 @@ __device__ __forceinline__ uint16_t hf(float f) { return __half_as_ushort(__floa
 // NaN in the down projection (decode's q8_1 has room to ~8e6; FP16 ends at 65504).  A NaN stays NaN (fminf/fmaxf
 // would make it -65504 and hide where it came from); finite values below 65504 round exactly as before.
 __device__ __forceinline__ uint16_t hf_sat(float f) { return hf(isnan(f) ? f : fminf(fmaxf(f, -65504.0f), 65504.0f)); }
+// (Lapilli, V100) The fp16 image of x's BF16 one, as f16_from_bf16 gives it, through the card's own conversion.
+__device__ __forceinline__ unsigned bf_as_hf(float x) {
+    const float y = __uint_as_float((uint32_t) bf(x) << 16), a = fabsf(y);
+    return __half_as_ushort(__float2half_rn(a > 65504.0f && a <= FLT_MAX ? copysignf(65504.0f, y) : y));
+}
 // block-wide sum for blockDim.x <= 1024, result broadcast
 __device__ float block_sum(float v, float* sh) {
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
@@ -257,13 +262,14 @@ __global__ void __launch_bounds__(256, 2) gr_up_mix_kernel(const uint16_t* __res
 // of K a step; its four warps run on the SM's four schedulers and two blocks share an SM.  A quad pair owns 4 x 4 sub-tiles of
 // 8 x 8, so each accumulator is one chain over k from zero, the chain cuBLAS runs for this product.  Then the gate rows go
 // through shared memory, 64 tokens at a time, and each thread mixes four columns of a token from 16-byte words.
+// The residual's rows of those 64 tokens all leave before the first gate: behind a sigmoid's division, whose range check is a branch, the
+// compiler sends none, and a lane's thirty-two reads waited for one another.
 constexpr int UV_T = 128, UV_KS = 32, UV_STAGE = 2 * UV_T * UV_KS * 2, UV_SMEM = 2 * UV_STAGE;
 constexpr int UV_NEAR = 8;   // neighbouring column tiles that follow each other: 1 KB of a residual row
 static_assert(LR % UV_KS == 0 && N % (32 * UV_NEAR) == 0 && UV_SMEM == 64 * 128 * 4, "gr_up_mix_v70 tiles");
 
 // Chunk c (eight values) of row r in a stage: eight lanes' reads lie in different banks (moe_v70.cu, at and row_of).
 __device__ __forceinline__ int uv_at(int r, int c) { return r * 64 + ((c ^ (((r >> 1) & 1) | ((r >> 2) & 2))) << 4); }
-__device__ __forceinline__ int uv_row(int lane) { return (lane & 19) | (lane & 4) << 1 | (lane & 8) >> 1; }
 
 template <int NC>
 __device__ __forceinline__ void uv_products(float (&acc)[4][4][8], const unsigned char* st, int w, int p, int ab) {
@@ -297,20 +303,18 @@ __global__ void __launch_bounds__(UV_T, 2) gr_up_mix_v70_kernel(const uint16_t* 
     const int64_t t0 = (int64_t) (in / UV_NEAR) * UV_T;
     const int n = (int) (T - t0 < UV_T ? T - t0 : UV_T), nc = min(4, max(0, ((n + 7) / 8 - w + 3) / 4));
 
-    const int wl = uv_row(lane);   // warp w loads stream w's rows
-    const uint4* wp = reinterpret_cast<const uint4*>(w_up + (int64_t) (w * N + d0 + wl) * LR);
-    const uint16_t* xp[4];         // lane >> 2: the token (of eight), lane & 3: its chunk of the step
+    // a load: eight rows, four pieces of 16 bytes of each; warp w loads stream w's rows of w_up and 32 tokens of lo
+    const uint4* const wp = reinterpret_cast<const uint4*>(w_up + (int64_t) (w * N + d0 + (lane >> 2)) * LR + 8 * (lane & 3));
+    const uint4* xp[4];
 #pragma unroll
-    for (int g = 0; g < 4; ++g) {
-        const int r = 32 * w + 8 * g + (lane >> 2);
-        xp[g] = r >= n ? nullptr : lo + (t0 + r) * LR + 8 * (lane & 3);
-    }
+    for (int g = 0; g < 4; ++g)   // (past the last token: that token again, its products are not kept)
+        xp[g] = reinterpret_cast<const uint4*>(lo + (t0 + min(32 * w + 8 * g + (lane >> 2), n - 1)) * LR + 8 * (lane & 3));
     uint4 wv[4], xv[4];
     const auto load = [&](int i) {
 #pragma unroll
-        for (int c = 0; c < 4; ++c) wv[c] = wp[4 * i + c];
+        for (int g = 0; g < 4; ++g) wv[g] = wp[8 * g * (LR / 8) + i * (UV_KS / 8)];
 #pragma unroll
-        for (int g = 0; g < 4; ++g) xv[g] = xp[g] ? *reinterpret_cast<const uint4*>(xp[g] + UV_KS * i) : uint4{0, 0, 0, 0};
+        for (int g = 0; g < 4; ++g) xv[g] = xp[g][i * (UV_KS / 8)];
     };
     float acc[4][4][8];
 #pragma unroll
@@ -326,10 +330,11 @@ __global__ void __launch_bounds__(UV_T, 2) gr_up_mix_v70_kernel(const uint16_t* 
     for (int i = 0; i < steps; ++i) {
         unsigned char* st = sm + (i & 1) * UV_STAGE;
 #pragma unroll
-        for (int g = 0; g < 4; ++g)
-            *reinterpret_cast<uint4*>(st + UV_STAGE / 2 + uv_at(32 * w + 8 * g + (lane >> 2), lane & 3)) = xv[g];
-#pragma unroll
-        for (int c = 0; c < 4; ++c) *reinterpret_cast<uint4*>(st + uv_at(32 * w + wl, c)) = wv[c];
+        for (int g = 0; g < 4; ++g) {
+            const int at = uv_at(32 * w + 8 * g + (lane >> 2), lane & 3);
+            *reinterpret_cast<uint4*>(st + at) = wv[g];
+            *reinterpret_cast<uint4*>(st + UV_STAGE / 2 + at) = xv[g];
+        }
         __syncthreads();
         if (i + 1 < steps) load(i + 1);
         switch (nc) {
@@ -340,14 +345,27 @@ __global__ void __launch_bounds__(UV_T, 2) gr_up_mix_v70_kernel(const uint16_t* 
             default: break;
         }
     }
-    __syncthreads();
 
     // accumulator e of sub-tile (i, j): stream i, column 8 p + cr + (e & 2), token 8 (w + 4 j) + cc + (e & 4) + (e & 1)
     const int cr = (lane & 1) + 4 * (lane >> 4), cc = lane & 2, q = lane & 7;
     float* const s = reinterpret_cast<float*>(sm);
+    float4 wn[HC];
+#pragma unroll
+    for (int c = 0; c < HC; ++c) wn[c] = *reinterpret_cast<const float4*>(w_norm + c * N + d0 + 4 * q);
+    __syncthreads();
 #pragma unroll
     for (int half = 0; half < 2; ++half) {
         if (n <= 64 * half) break;
+        const int nh = n - 64 * half;
+        // a warp takes 16 tokens, a lane four of a token's 32 columns
+        float4 x[4][HC], z[4];
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            const int64_t t = t0 + 64 * half + min(16 * w + 4 * g + (lane >> 3), nh - 1);
+            z[g] = *reinterpret_cast<const float4*>(rs + t * HC);
+#pragma unroll
+            for (int c = 0; c < HC; ++c) x[g][c] = *reinterpret_cast<const float4*>(R + t * D + c * N + d0 + 4 * q);
+        }
 #pragma unroll
         for (int i = 0; i < 4; ++i)
 #pragma unroll
@@ -356,32 +374,56 @@ __global__ void __launch_bounds__(UV_T, 2) gr_up_mix_v70_kernel(const uint16_t* 
                 for (int e = 0; e < 8; ++e)
                     s[(8 * (w + 4 * j) + cc + (e & 4) + (e & 1)) * 128 + 8 * (p + 4 * i) + cr + (e & 2)] = acc[i][j + 2 * half][e];
         __syncthreads();
+        const auto store = [&](int r, const float4& m) {
+            const int64_t o = (t0 + 64 * half + r) * N + d0 + 4 * q;
+            const auto image = [](float y) -> unsigned { return F16 ? bf_as_hf(y) : bf(y); };
+            if (mixed) *reinterpret_cast<float4*>(mixed + o) = m;
+            if (mixed16) *reinterpret_cast<uint2*>(mixed16 + o) = {image(m.x) | image(m.y) << 16, image(m.z) | image(m.w) << 16};
+            if (mixed_h) *reinterpret_cast<uint2*>(mixed_h + o) = {hf(m.x) | (unsigned) hf(m.y) << 16, hf(m.z) | (unsigned) hf(m.w) << 16};
+        };
+        // gr_norm_kernel's value times its gate, the four streams summed in gr_mix_r_kernel's order
+        const auto add = [&](float4& m, const float4& y, float zc, const float4& v, float a, float b, float c2, float d2) {
+            m.x = fmaf(y.x * zc * v.x, a, m.x);
+            m.y = fmaf(y.y * zc * v.y, b, m.y);
+            m.z = fmaf(y.z * zc * v.z, c2, m.z);
+            m.w = fmaf(y.w * zc * v.w, d2, m.w);
+        };
+        float low = 0.0f;
 #pragma unroll
-        for (int g = 0; g < 4; ++g) {   // a warp takes 16 tokens, a lane four of a token's 32 columns
+        for (int g = 0; g < 4; ++g) {
             const int r = 16 * w + 4 * g + (lane >> 3);
-            if (64 * half + r >= n) continue;
-            const int64_t t = t0 + 64 * half + r, o = t * N + d0 + 4 * q;
-            const float4 z = *reinterpret_cast<const float4*>(rs + t * HC);
-            const float zc[HC] = {z.x, z.y, z.z, z.w};
+            const float zc[HC] = {z[g].x, z[g].y, z[g].z, z[g].w};
             float4 m = {0.0f, 0.0f, 0.0f, 0.0f};
 #pragma unroll
             for (int c = 0; c < HC; ++c) {
-                const float4 x = *reinterpret_cast<const float4*>(R + t * D + c * N + d0 + 4 * q);
-                const float4 v = *reinterpret_cast<const float4*>(w_norm + c * N + d0 + 4 * q);
+                using basalt::kernels::sigmoid_from_min;
                 const float4 k = *reinterpret_cast<const float4*>(s + r * 128 + 32 * c + 4 * q);
-                m.x = fmaf(x.x * zc[c] * v.x, sigm(k.x), m.x);   // gr_norm_kernel's value, then gr_mix_r_kernel's sum
-                m.y = fmaf(x.y * zc[c] * v.y, sigm(k.y), m.y);
-                m.z = fmaf(x.z * zc[c] * v.z, sigm(k.z), m.z);
-                m.w = fmaf(x.w * zc[c] * v.w, sigm(k.w), m.w);
+                low = fminf(low, fminf(fminf(k.x, k.y), fminf(k.z, k.w)));
+                add(m, x[g][c], zc[c], wn[c], sigmoid_from_min(k.x), sigmoid_from_min(k.y), sigmoid_from_min(k.z), sigmoid_from_min(k.w));
             }
-            m.x /= (float) HC;
-            m.y /= (float) HC;
-            m.z /= (float) HC;
-            m.w /= (float) HC;
-            if (mixed) *reinterpret_cast<float4*>(mixed + o) = m;
-            const auto image = [](float y) -> unsigned { return F16 ? basalt::kernels::f16_from_bf16(bf(y)) : bf(y); };
-            if (mixed16) *reinterpret_cast<uint2*>(mixed16 + o) = {image(m.x) | image(m.y) << 16, image(m.z) | image(m.w) << 16};
-            if (mixed_h) *reinterpret_cast<uint2*>(mixed_h + o) = {hf(m.x) | (unsigned) hf(m.y) << 16, hf(m.z) | (unsigned) hf(m.w) << 16};
+            m.x *= 0.25f; m.y *= 0.25f; m.z *= 0.25f; m.w *= 0.25f;   // the mean of the streams
+            if (r < nh) store(r, m);
+        }
+        if (low < basalt::kernels::kSigmoidMin) {   // a gate sigmoid_from_min does not take: the lane's tokens again, with the division
+#pragma unroll 1
+            for (int g = 0; g < 4; ++g) {
+                const int r = 16 * w + 4 * g + (lane >> 3);
+                if (r >= nh) continue;
+                const int64_t t = t0 + 64 * half + r;
+                float4 y[HC];
+#pragma unroll
+                for (int c = 0; c < HC; ++c) y[c] = *reinterpret_cast<const float4*>(R + t * D + c * N + d0 + 4 * q);
+                const float4 zg = *reinterpret_cast<const float4*>(rs + t * HC);
+                const float zc[HC] = {zg.x, zg.y, zg.z, zg.w};
+                float4 m = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+                for (int c = 0; c < HC; ++c) {
+                    const float4 k = *reinterpret_cast<const float4*>(s + r * 128 + 32 * c + 4 * q);
+                    add(m, y[c], zc[c], wn[c], sigm(k.x), sigm(k.y), sigm(k.z), sigm(k.w));
+                }
+                m.x /= (float) HC; m.y /= (float) HC; m.z /= (float) HC; m.w /= (float) HC;
+                store(r, m);
+            }
         }
         __syncthreads();
     }
@@ -422,11 +464,6 @@ __global__ void __launch_bounds__(256) gr_write_norm_rs_kernel(float* __restrict
         xn16[row * N + d] = F16 ? basalt::kernels::f16_from_bf16(h) : h;
         if (xn16_lo) xn16_lo[row * N + d] = bf_lo(x, h);
     }
-}
-// (Lapilli, V100) The fp16 image of x's BF16 one, as f16_from_bf16 gives it, through the card's own conversion.
-__device__ __forceinline__ unsigned bf_as_hf(float x) {
-    const float y = __uint_as_float((uint32_t) bf(x) << 16), a = fabsf(y);
-    return __half_as_ushort(__float2half_rn(a > 65504.0f && a <= FLT_MAX ? copysignf(65504.0f, y) : y));
 }
 // (Lapilli, V100) gr_write_norm_rs_kernel<true> with the same bits in under half the time: a warp takes a row and a lane eight of its
 // 256 running sums (elements 8 l to 8 l + 7 of every 256), so every access is 16 bytes a lane, and the sums are added in

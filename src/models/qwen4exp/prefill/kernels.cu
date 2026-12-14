@@ -15,6 +15,7 @@
 #include "basalt/kernels/f16_bits.hpp"   // f16_from_bf16
 #include "basalt/kernels/volta_compat.cuh"
 #include "basalt/kernels/mma884.cuh"
+#include "basalt/kernels/silu.cuh"   // sigmoid_from_min
 
 #include "basalt/models/qwen4exp/shape.hpp"
 

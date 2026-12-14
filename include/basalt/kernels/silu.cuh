@@ -1,4 +1,4 @@
-// include/basalt/kernels/silu.cuh - SiLU's quotient g / (1 + exp(-g)) for a kernel epilogue that computes many of them.
+// include/basalt/kernels/silu.cuh - SiLU's quotient g / (1 + exp(-g)), and the sigmoid, for a kernel epilogue that computes many of them.
 // Device code only (no kernel): include from a .cu.
 #pragma once
 
@@ -31,6 +31,20 @@ __device__ __forceinline__ float silu_quotient(float g) {
     float q = __fmaf_rn(y, __fmaf_rn(-d, q0, g), q0);
     q = d == INFINITY ? __fmul_rn(g, 0.0f) : q;
     return (g == 0.0f || g == INFINITY) ? g : q;
+}
+
+/// 1 / (1 + exp(-g)), bitwise the plain expression `1.0f / (1.0f + __expf(-g))` for every g that is not under kSigmoidMin (a NaN stays
+/// one): the reciprocal refined once, as the IEEE division is, without its range check nor its called slow path.  That path is what the
+/// plain expression needs when 1 + exp(-g) passes 2^126: under kSigmoidMin the caller takes the plain expression.  The branch it saves
+/// matters beyond its own cost: the compiler moves no load across it, so in a row of gates each one's reads waited for the gate before.
+/// tests/kernels/silu_parity.cu compares the two on every float from kSigmoidMin up.
+constexpr float kSigmoidMin = -87.0f;
+__device__ __forceinline__ float sigmoid_from_min(float g) {
+    float e, r;
+    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(__fmul_rn(g, -1.4426950216293334961f)));
+    const float d = __fadd_rn(e, 1.0f);
+    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(d));
+    return __fmaf_rn(r, __fmaf_rn(-d, r, 1.0f), r);
 }
 
 }  // namespace basalt::kernels

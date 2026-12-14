@@ -8,7 +8,8 @@
 //   4. output hashes of both paths (FNV-1a over the three images);
 //   5. unless --no-bench: us per call, TFLOP/s of the product and GB/s of the bytes moved, against the two steps;
 //   6. (Lapilli) on a V100, gr_up_mix_v70 from FP16 images: the two steps' bits at every width, its BF16 rows or their image, with
-//      any output left out, wherever a token stands; and its time from a short prompt's lane to a long chunk.
+//      any output left out, wherever a token stands, with gates in the hundreds (where it leaves its own sigmoid for the division) and
+//      outputs past either end of FP16; and its time from a short prompt's lane to a long chunk.
 //
 //     build/prefill_hc_up_mix_test [--no-bench] [--v70]   (--v70: part 6 alone)
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -298,7 +299,7 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < e; ++i) bad += u[i] != v[i];
             return bad;
         };
-        const int64_t wide[] = {P::kUpMixMinT, 40, 63, 64, 65, 97, 127, 128, 129, 191, 256, 385, 640, 1000, 1280, 2560, 4099, 8192, 16384, TM};
+        const int64_t wide[] = {P::kUpMixMinT, 40, 63, 64, 65, 97, 127, 128, 129, 191, 256, 385, 640, 1000, 1280, 2560, 4099, 8192, 8193, 16384, TM};
         for (int wsel = 0; wsel < 2; ++wsel) {
             const uint16_t* W = wsel == 0 ? dwu : (const uint16_t*) wq;
             for (int64_t T : wide) {
@@ -312,6 +313,38 @@ int main(int argc, char** argv) {
                             (long long) T, image ? "images" : "bf16  ", bad, (long long) T * N * 3);
                 expect(bad == 0, "gr_up_mix_v70 bitwise vs the two steps at T=" + std::to_string(T));
             }
+        }
+        {   // hard rows over the first ones: a token in 13 with gates in the hundreds, past either end of the exponential and of the
+            // reciprocal; a few with outputs past either end of FP16.  Then the first rows back.
+            const int64_t TH = 1281;
+            std::vector<uint16_t> l2(lo.begin(), lo.begin() + TH * LR), h2((size_t) TH * LR);
+            std::vector<float> r2(R.begin(), R.begin() + TH * D);
+            for (int64_t t = 0; t < TH; ++t) {
+                if (t % 13 == 7) for (int64_t k = 0; k < LR; ++k) l2[(size_t) (t * LR + k)] = bf16((float) f32(l2[(size_t) (t * LR + k)]) * 400.0f);
+                const float a = t % 97 == 5 ? 3e6f : t % 89 == 3 ? 2e-7f : 1.0f;
+                for (int64_t d = 0; a != 1.0f && d < D; ++d) r2[(size_t) (t * D + d)] *= a;
+            }
+            for (size_t i = 0; i < h2.size(); ++i) h2[i] = K::f16_from_bf16(l2[i]);
+            cudaMemcpy(dlo, l2.data(), l2.size() * 2, cudaMemcpyHostToDevice);
+            cudaMemcpy(dlh, h2.data(), h2.size() * 2, cudaMemcpyHostToDevice);
+            cudaMemcpy(dR, r2.data(), r2.size() * 4, cudaMemcpyHostToDevice);
+            for (int64_t T : {(int64_t) P::kUpMixMinT, (int64_t) 100, (int64_t) 129, (int64_t) 1000, TH}) {
+                a.clear(T); b.clear(T);
+                two_steps((const uint16_t*) wq, 0, T, a);
+                own((const uint16_t*) wq, 0, T, b, 0, true);
+                cudaStreamSynchronize(st);
+                const size_t bad = off(b, 0, 0, T, true);
+                std::vector<float> g((size_t) T * D);
+                cudaMemcpy(g.data(), gated, g.size() * 4, cudaMemcpyDeviceToHost);   // the two steps' gates
+                size_t low = 0, high = 0;
+                for (float v : g) { low += v < -88.0f; high += v > 88.0f; }
+                std::printf("V100 kernel, hard rows T=%-5lld: values differing from the two steps: %zu of %lld (%zu gates under -88, %zu over 88)\n",
+                            (long long) T, bad, (long long) T * N * 3, low, high);
+                expect(bad == 0 && low > 0 && high > 0, "gr_up_mix_v70 bitwise on hard rows at T=" + std::to_string(T));
+            }
+            cudaMemcpy(dlo, lo.data(), (size_t) TH * LR * 2, cudaMemcpyHostToDevice);
+            cudaMemcpy(dlh, lh.data(), (size_t) TH * LR * 2, cudaMemcpyHostToDevice);
+            cudaMemcpy(dR, R.data(), (size_t) TH * D * 4, cudaMemcpyHostToDevice);
         }
         {   // parts of a chunk, a token at another place, outputs left out, nothing written past the rows
             const int64_t T = 1000;
