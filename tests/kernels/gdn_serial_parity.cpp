@@ -1,10 +1,14 @@
 // tests/kernels/gdn_serial_parity.cpp - (Lapilli, V100) the prompt's token-by-token recurrence with a batch's loads ahead of it
 // against the one that loads first: the state and the output rows bitwise, 48 and 32 value heads, FP32 rows, any T; and their
-// times.  Exit 77 without a GPU or on a card that runs the recurrence by chunks, 1 on a difference.
+// times.  And the recurrence by blocks of sixteen tokens on the V100's tensor cores (gdn_prompt_v70.cu) against it: the relative
+// error of the output and of the state (tests/.../gdn_chunk_parity.cu holds it to a double-precision one).  Exit 77 without a GPU
+// or on a card that runs the recurrence by chunks of its own, 1 on a difference.
 #include "basalt/kernels/gdn_prompt.hpp"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -67,10 +71,10 @@ int main() {
         ck(cudaMalloc((void**) &yn, (size_t) Tmax * HV * S * 4), "cudaMalloc");
         ck(cudaMalloc(&work, k::gdn_work_bytes(Tmax, HV)), "cudaMalloc");
         for (const int T : {1, 2, 5, 15, 16, 17, 33, 300, 4096}) {
-            std::vector<float> ys[2], ss[2];
-            double ms[2] = {0, 0};
-            for (const int mode : {1, 0}) {
-                k::gdn_serial_mode(mode);
+            std::vector<float> ys[3], ss[3];
+            double ms[3] = {0, 0, 0};
+            for (const int mode : {1, 0, 2}) {   // 2: by blocks
+                k::gdn_serial_mode(mode == 2 ? -1 : mode);
                 float* st = up(st0);
                 ck(cudaMemset(y, 0xFF, (size_t) Tmax * HV * S * 4), "memset");
                 k::gdn_recurrence(st, dh, dg, db, dz, dm, 1e-6f, work, y, nullptr, T, nullptr, k::GdnGate::Silu, yn, nullptr, nullptr, HV);
@@ -93,6 +97,22 @@ int main() {
             }
             k::gdn_serial_mode(0);
             const bool same = std::memcmp(ys[0].data(), ys[1].data(), ys[0].size() * 4) == 0 && std::memcmp(ss[0].data(), ss[1].data(), ss[0].size() * 4) == 0;
+            const auto far = [](const std::vector<float>& a, const std::vector<float>& r, double& worst) {   // relative RMS, and the worst over the largest
+                double d2 = 0, r2 = 0, dm = 0, rm = 0;
+                for (size_t i = 0; i < r.size(); ++i) {
+                    const double d = (double) a[i] - r[i];
+                    d2 += d * d; r2 += (double) r[i] * r[i];
+                    dm = std::max(dm, std::fabs(d)); rm = std::max(rm, std::fabs((double) r[i]));
+                }
+                worst = dm / rm;
+                return std::sqrt(d2 / r2);
+            };
+            double wy = 0, ws = 0;
+            const double ey = far(ys[2], ys[0], wy), es = far(ss[2], ss[0], ws);
+            const bool near = ey < 1e-3 && es < 1e-3 && wy < 3e-3 && ws < 3e-3;   // (a NaN is not)
+            fails += !near;
+            std::printf("%d value heads, %4d tokens: by blocks %8.1f us, output off by %.1e (worst %.1e), state %.1e (%.1e)%s\n", HV, T, 1e3 * ms[2], ey, wy, es,
+                        ws, near ? "" : "  TOO FAR");
             std::printf("%d value heads, %4d tokens: %s ; %8.1f us, with the loads ahead %8.1f\n", HV, T, same ? "bitwise" : "DIFFER", 1e3 * ms[1], 1e3 * ms[0]);
             fails += !same;
         }

@@ -16,8 +16,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
 #include "basalt/log.hpp"
 #include "basalt/kernels/volta_compat.cuh"
+#include "gdn_prompt_v70.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -859,15 +861,18 @@ __global__ void __launch_bounds__(SR_WC * 8) gdn_serial_ahead_kernel(float* __re
             for (int e = 0; e < 4; ++e)
                 state[(size_t) (4 * rg + 32 * m + e) * rs + (size_t) (qh + j * HK) * S + col] = s[j][4 * m + e];
 }
-std::atomic<int> g_gdn_serial_mode{0};   // gdn_serial_mode
+std::atomic<int> g_gdn_serial_mode{-1};   // gdn_serial_mode
 // BASALT_GDN_SERIAL=1 / =0 forces it on / off; unset, on below compute capability 8 (V100: no bf16 / tf32 tensor cores)
-bool gdn_serial_on() {
-    static int forced = -2;
-    if (forced == -2) {
+int gdn_serial_env() {
+    static const int forced = [] {
         const char* e = std::getenv("BASALT_GDN_SERIAL");
-        forced = (e && *e) ? (std::atoi(e) != 0 ? 1 : 0) : -1;
-    }
-    if (forced >= 0) return forced == 1;
+        return (e && *e) ? (std::atoi(e) != 0 ? 1 : 0) : -1;
+    }();
+    return forced;
+}
+bool gdn_serial_forced() { return gdn_serial_env() == 1; }
+bool gdn_serial_on() {
+    if (const int forced = gdn_serial_env(); forced >= 0) return forced == 1;
     int dev = 0, major = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
         (void) cudaGetLastError();
@@ -882,8 +887,12 @@ void recurrence_impl(float* state, const In* h, const float* gate, const float* 
                     float* rowmax = nullptr) {
     if (T > 0) {
         const cudaStream_t s = (cudaStream_t) stream;
-        if (gdn_serial_on()) {   // on V100, the token-by-token recurrence
-            if (g_gdn_serial_mode.load(std::memory_order_relaxed) == 1)
+        // (Lapilli) on V100, of FP32 rows: the blocks of sixteen tokens on its own tensor cores, else token by token
+        const int serial = g_gdn_serial_mode.load(std::memory_order_relaxed);
+        if (gdn_serial_on() && std::is_same_v<In, float> && serial < 0 && !gdn_serial_forced()) {
+            if constexpr (std::is_same_v<In, float>) gdn_recurrence_v70(state, h, gate, beta, eps, work, y, T, stream, HV);
+        } else if (gdn_serial_on()) {
+            if (serial == 1)
                 gdn_serial_kernel<In, HV><<<HK * SR_NCB, SR_WC * 8, 0, s>>>(state, h, gate, beta, eps, y, T);
             else
                 gdn_serial_ahead_kernel<In, HV><<<HK * SR_NCB, SR_WC * 8, 0, s>>>(state, h, gate, beta, eps, y, T);

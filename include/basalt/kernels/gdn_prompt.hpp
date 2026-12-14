@@ -29,8 +29,8 @@ uint64_t gdn_work_bytes(int64_t T, int v_heads = 48);
 void gdn_recurrence(float* state, const float* h, const float* gate, const float* beta, const float* z,
                     const float* gamma, float eps, void* work, float* y, uint16_t* y16, int64_t T, void* stream,
                     GdnGate act = GdnGate::Sigmoid, float* yn = nullptr, uint8_t* y8 = nullptr, float* y8_scale = nullptr, int v_heads = 48);
-/// (Lapilli, for the parity test) the token-by-token recurrence of a V100: 1 = a batch's loads before its tokens, 0 = while the
-/// batch before runs (the same bits).
+/// (Lapilli, for the parity tests) a V100's recurrence: -1 = blocks of sixteen tokens on its tensor cores (gdn_prompt_v70.cu, the
+/// default, of FP32 rows), else token by token: 1 = a batch's loads before its tokens, 0 = while the batch before runs (the same bits).
 void gdn_serial_mode(int mode);
 /// As gdn_recurrence, of BF16 h and z (the prompt chunk's activations), the closing norm straight to E4M3 (y8, y8_scale),
 /// or else rounded to BF16 (yn16) with each token's largest |value| as stored (rowmax, for fp4_dense::quantize_amax).
