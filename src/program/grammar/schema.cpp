@@ -150,7 +150,8 @@ bool text_union(const JsonValue* ps, const JsonValue* root) {
 // A union whose every branch is only a type ({"anyOf":[{"type":"number"},{"type":"string"}]}) is the type list it
 // spells (["number","string"]), and takes raw text like that list (is_text_type) when one of its types is "string".
 // Clients that cannot send type arrays write every type list this way. Any other key in a branch (enum, items, a
-// bound) keeps the union a JSON value. The parser decodes the raw text as JSON when it parses.
+// bound) keeps the union a JSON value. (Lapilli) The server's reader keeps the raw text, or gives the value of another type
+// of the union when the text spells one exactly: 5, true, {"a": 1}, but not 3.10 nor a date (serve/frontend.py _as_json).
 bool bare_type_union(const JsonValue* ps, const JsonValue* root) {
     if (!ps || !ps->is(Type::Object) || ps->get("type") || ps->get("enum") || ps->get("const") ||
         ps->get("properties") || ps->get("items") || ps->get("allOf"))

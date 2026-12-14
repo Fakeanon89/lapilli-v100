@@ -187,8 +187,8 @@ class Hy4Parser:
                 return False
             self.buf, self.sub, self.raw = s[len(t.value):], "value", ""
             self.schema = self.props.get(self.call.name, {}).get(self.key)
-            text, null = frontend._text_kinds(self.schema)
-            self.text_value = text and not null         # streamed as the text it is; any other value is decoded whole
+            # True: streamed as the text it is; False: decoded whole; (Lapilli) None: held until its first characters tell
+            self.text_value, self.types = frontend._param_stream(self.schema)
             self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":")
             self.first = False
             if self.text_value:
@@ -207,6 +207,11 @@ class Hy4Parser:
         keep = frontend.hold_back(self.buf, (t.value_end,))
         text, self.buf = self.buf[:len(self.buf) - keep], self.buf[len(self.buf) - keep:]
         self.raw += text
+        if self.text_value is None:
+            self.text_value = frontend._text_so_far(self.raw, self.types)
+            if self.text_value:
+                self._args(out, '"')
+                text = self.raw
         if self.text_value:
             self._args(out, json.dumps(text, ensure_ascii=False)[1:-1])
         return False

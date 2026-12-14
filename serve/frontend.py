@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import re
 import threading
 import uuid
@@ -1137,12 +1138,67 @@ def _text_kinds(schema) -> tuple[bool, bool]:
     return text, null
 
 
+def _json_types(schema: dict) -> frozenset:
+    """(Lapilli) The types a parameter written as raw text (_text_kinds) names beside string and null: those of its type list,
+    or of the branches of a union of bare types."""
+    if "enum" in schema:
+        return frozenset()
+    named = [schema] if schema.get("type") is not None else [b for k in ("anyOf", "oneOf") for b in schema.get(k) or []]
+    types = [b.get("type") for b in named]
+    return frozenset(x for t in types for x in (t if isinstance(t, list) else [t]) if isinstance(x, str)) - {"string", "null"}
+
+
+def _as_json(value: str, types) -> object:
+    """(Lapilli) The JSON `value` spells when it is of one of `types` and nothing of the text is lost: an object or a list, or
+    a number or a boolean that JSON writes with the same characters (`3.10`, `007`, a date stay text, and an integer past
+    2**53, which a client that reads numbers as doubles would change). Else the text."""
+    try:
+        v = json.loads(value)
+    except (ValueError, RecursionError):
+        return value
+    if isinstance(v, (dict, list)):
+        return v if ("object" if isinstance(v, dict) else "array") in types else value
+    if isinstance(v, bool):
+        named = "boolean" in types
+    elif isinstance(v, int):
+        named = ("integer" in types or "number" in types) and abs(v) <= 2 ** 53
+    else:
+        named = isinstance(v, float) and "number" in types and math.isfinite(v)
+    return v if named and json.dumps(v) == value else value
+
+
+_NUMBER_SO_FAR = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]*)?)?")
+
+
+def _text_so_far(value: str, types) -> bool | None:
+    """(Lapilli) How a value that begins with `value` ends in _as_json: True, as text, whatever follows; False, at best as the
+    object or list it opens, known at its end; None, it may still be a number, a boolean or null."""
+    v = value.strip()
+    if v[:1] in ("{", "["):
+        return ("object" if v[0] == "{" else "array") not in types
+    words = [w for w, t in (("true", "boolean"), ("false", "boolean"), ("null", "null")) if t in types]
+    number = "integer" in types or "number" in types
+    return None if number and _NUMBER_SO_FAR.fullmatch(v) or any(w.startswith(v) for w in words) or not v else True
+
+
+def _param_stream(schema) -> tuple[bool | None, frozenset]:
+    """(Lapilli) How a parameter goes out while it is written: (True, ()) as the text it is, (False, ()) whole, (None, types)
+    held until _text_so_far tells which."""
+    text, null = _text_kinds(schema)
+    types = _json_types(schema) if text else frozenset()
+    return (None, types | {"null"} if null else types) if types else (text and not null, types)
+
+
 def _decode_param(value: str, schema) -> object:
     """A parameter's raw text as its declared value: kept as text when the schema allows a string (`null` is None only
-    where null is a type), else JSON-decoded when it parses (text when it does not)."""
+    where null is a type), else JSON-decoded when it parses (text when it does not). (Lapilli) Where the schema names other
+    types beside string, `5` is the number and `true` the boolean (_as_json)."""
     text, null = _text_kinds(schema)
     if text:
-        return None if null and value.strip() == "null" else value
+        if null and value.strip() == "null":
+            return None
+        types = _json_types(schema)
+        return _as_json(value, types) if types else value
     try:
         return json.loads(value)
     except ValueError:
@@ -1582,6 +1638,7 @@ class OutputParser(CodeTracker):
         self.sval_started = False
         self.sdeclared = {}
         self.spname = ""
+        self.stypes = frozenset()    # (Lapilli) the types the value being read may still turn out to be of
         self.svstart = 0
         self._call_parts = []
         self._call_has_end = False
@@ -1659,8 +1716,8 @@ class OutputParser(CodeTracker):
                     self.sp += b + 1
                     self.spname = pname
                     after_hdr = stripped[b + 1:]
-                    text, null = _text_kinds(self.sdeclared.get(pname))
-                    if text and not null:
+                    as_text, self.stypes = _param_stream(self.sdeclared.get(pname))
+                    if as_text:
                         args('"')
                         self.ss, self.sval_started = "str", False
                         self._param_has_end = False
@@ -1742,6 +1799,16 @@ class OutputParser(CodeTracker):
                 self._scan_tail = None if self._param_has_end else rem
                 return out
             elif self.ss == "raw":
+                if self.stypes and not final and not self._param_has_end:       # (Lapilli) text, or a number, a list...: told early
+                    rest = self.buf[self.sp:]
+                    as_text = _text_so_far(rest[:len(rest) - self._hold(rest, (PARAM_END,))], self.stypes)
+                    if as_text is None:
+                        return out
+                    self.stypes = frozenset()
+                    if as_text:
+                        args('"')
+                        self.ss, self.sval_started, self._scan_tail = "str", False, rest
+                        continue
                 if not final and not self._param_has_end:
                     return out
                 buf = self.buf

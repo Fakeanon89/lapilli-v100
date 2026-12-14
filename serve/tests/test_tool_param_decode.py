@@ -98,7 +98,8 @@ BARE = {"name": "log_visit", "parameters": {"type": "object", "properties": {
 
 
 class BareTypeUnion(unittest.TestCase):
-    """A union of bare types decodes identically to the type list it spells: text stays text where string is allowed."""
+    """A union of bare types decodes identically to the type list it spells: text stays text where string is allowed, and
+    (Lapilli) a number is one where number is."""
     def check(self, name, value, want):
         body = f"<function=log_visit>\n<parameter={name}>\n{value}\n</parameter>\n</function>"
         self.assertEqual(parse_tool_call(body, BARE).arguments, {name: want}, (name, value))
@@ -113,15 +114,72 @@ class BareTypeUnion(unittest.TestCase):
             self.assertEqual(json.loads(streamed), {name: want}, (name, value, step))
 
     def test_bare_union_matches_type_list(self):
-        for v in ("2026-12-10", "2026", "1.5", "null"):
-            self.check("day", v, v)
-            self.check("listed", v, v)
-        self.check("nullable", "2026", "2026")
+        for v, want in (("2026-12-10", "2026-12-10"), ("2026", 2026), ("1.5", 1.5), ("null", "null")):
+            self.check("day", v, want)
+            self.check("listed", v, want)
+        self.check("nullable", "2026", 2026)
         self.check("nullable", "null", None)
 
     def test_constrained_branch_stays_json(self):
         self.check("constrained", "2026", 2026)
         self.check("constrained", '"2026-12-10"', "2026-12-10")
+
+
+class TextOrAnotherType(unittest.TestCase):
+    """(Lapilli) A parameter that takes text or another bare type keeps the JSON value the text spells exactly, else the text;
+    every parser that reads raw text says the same, in one piece and streamed."""
+    CASES = {
+        "integer": {"5": 5, "-3": -3, "0": 0, "9007199254740992": 2 ** 53, "9007199254740993": ..., "007": ..., "3.10": ...,
+                    "5.0": ..., "1e3": ..., "2026-12-14": ..., "5 apples": ..., "-": ..., "": ..., '"5"': ..., "true": ...,
+                    '{"a": 1}': ..., "null": ...},
+        "number": {"2.5": 2.5, "5": 5, "3.10": ..., "1e5": ..., "NaN": ..., "-Infinity": ..., "1.2.3": ...},
+        "boolean": {"true": True, "false": False, "True": ..., "truth": ..., "t": ..., "5": ..., "true\nstory": ...},
+        "object": {'{"a": 1,"b":[true]}': {"a": 1, "b": [True]}, "{}": {}, '{"a": 1': ..., "{a}": ..., "[1]": ..., "{ text }": ...},
+        "array": {'["a", "b"]': ["a", "b"], "[1 ,2]": [1, 2], "[1": ..., '{"a": 1}': ..., "[see] below": ...}}
+
+    def parsers(self, tool):
+        from serve.models.ernie55 import Ernie55Parser
+        from serve.models.hy4flash import Hy4Flash, OFFICIAL_SUFFIX, Tags
+        t = Tags(OFFICIAL_SUFFIX)
+        yield (lambda: OutputParser(thinking=False, tools=[tool], stream_tools=True),
+               "<tool_call>\n<function=f>\n<parameter=v>\n%s\n</parameter>\n</function>\n</tool_call>")
+        yield (lambda: Hy4Flash().parser(False, [tool], True),
+               f"{t.calls}{t.call}f{t.key}v{t.key_end}{t.value}%s{t.value_end}{t.call_end}{t.calls_end}")
+        yield (lambda: Ernie55Parser(False, [tool], True),
+               '<ernie:tool_call>\n<invoke name="f"><parameter name="v">%s</parameter></invoke>\n</ernie:tool_call>')
+
+    def read(self, parser, text, step):
+        p = parser()
+        events = [e for i in range(0, len(text), step) for e in p.feed(text[i:i + step])] + p.finish()
+        pieces = [e.text for e in events if e.kind == "tool_args"]
+        args = [e.call.arguments for e in events if e.kind == "tool_call"]
+        self.assertEqual([json.loads("".join(pieces))], args)
+        return args[0]["v"], pieces
+
+    def test_the_value_keeps_its_type_when_nothing_is_lost(self):
+        for kind, values in self.CASES.items():
+            for schema in ({"type": [kind, "string"]}, {"anyOf": [{"type": kind, "title": "K"}, {"type": "string"}]},
+                           {"oneOf": [{"type": "string"}, {"type": kind}, {"type": "null"}]}):
+                tool = {"name": "f", "parameters": {"type": "object", "properties": {"v": schema}}}
+                for parser, form in self.parsers(tool):
+                    for text, want in {**values, "null": None if "oneOf" in schema else ..., "plain words": ...}.items():
+                        want = text if want is ... else want
+                        for step in (1, 3, 1000):
+                            got = self.read(parser, form % text, step)[0]
+                            self.assertEqual((got, type(got)), (want, type(want)), (schema, form[:8], text, step))
+
+    def test_text_streams_as_soon_as_it_can_only_be_text(self):
+        tool = {"name": "f", "parameters": {"type": "object", "properties": {"v": {"type": ["object", "number", "string"]}}}}
+        for parser, form in self.parsers(tool):
+            for text in ("a long answer, word by word", "12 apples and 13 pears", "[not a list here]"):
+                _, pieces = self.read(parser, form % text, 1)
+                self.assertGreater(len(pieces), 12, (form[:8], text))
+
+    def test_an_enum_or_plain_text_is_text(self):
+        for schema in ({"type": ["string", "integer"], "enum": ["5", "10"]}, {"type": "string"}, {"type": ["string", "null"]}):
+            tool = {"name": "f", "parameters": {"type": "object", "properties": {"v": schema}}}
+            for parser, form in self.parsers(tool):
+                self.assertEqual(self.read(parser, form % "5", 1)[0], "5")
 
 
 UNION = {"name": "automation", "parameters": {"type": "object", "properties": {},

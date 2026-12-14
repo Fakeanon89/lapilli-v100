@@ -289,8 +289,8 @@ class Ernie55Parser:
             if m:
                 self.key = m.group(1)
                 self.schema = self.props.get(self.call.name, {}).get(self.key)
-                text, null = frontend._text_kinds(self.schema)
-                self.text_value = text and not null
+                # True: streamed as the text it is; False: decoded whole; (Lapilli) None: held until its first characters tell
+                self.text_value, self.types = frontend._param_stream(self.schema)
                 self.raw = ""
                 self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":")
                 self.first = False
@@ -315,6 +315,11 @@ class Ernie55Parser:
         keep = frontend.hold_back(self.buf, (PARAM_END,))
         text, self.buf = self.buf[:len(self.buf) - keep], self.buf[len(self.buf) - keep:]
         self.raw += text
+        if self.text_value is None:
+            self.text_value = frontend._text_so_far(self.raw, self.types)
+            if self.text_value:
+                self._args(out, '"')
+                text = self.raw
         if self.text_value:
             self._args(out, json.dumps(text, ensure_ascii=False)[1:-1])
         return False
