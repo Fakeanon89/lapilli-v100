@@ -1688,6 +1688,9 @@ public:
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override {
         const core::OnDevice on(m_.device());
         if (positions < 0 || positions > backed_) return {model::Status::Error, "hy4flash: positions that were never run"};
+        // (Lapilli) the cells come back with every position a text's (restore_cells): a conversation with a picture would go
+        // on at other rotary positions than the ones it was read at, so it is read again instead
+        if (rope_.has_image()) return {model::Status::NotImplemented, "hy4flash: the rotary positions of a picture are not kept"};
         cudaStreamSynchronize(stream_);
         if (split_) cudaStreamSynchronize(cs_[1].stream);
         kv.clear();
