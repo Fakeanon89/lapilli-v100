@@ -148,14 +148,14 @@ class Parser(unittest.TestCase):
 
     def test_the_forced_opening_of_a_tool_choice_is_read_back_as_a_call(self):
         dialect = Glm5Next()
-        _, _, calls, _ = parse(dialect.forced_opening("get_weather") + "city" + KEY_END + VALUE + "Paris"
-                               + VALUE_END + CALL_END, thinking=False)
-        self.assertEqual([(c.name, c.arguments) for c in calls], [("get_weather", {"city": "Paris"})])
+        for text, args in ((KEY + "city" + KEY_END + VALUE + "Paris" + VALUE_END, {"city": "Paris"}), ("", {})):
+            _, _, calls, _ = parse(dialect.forced_opening("get_weather") + text + CALL_END, thinking=False)
+            self.assertEqual([(c.name, c.arguments) for c in calls], [("get_weather", args)])
 
     def test_the_forced_opening_is_the_templates_own_tight_form(self):
         # The engine replays its tool grammar over the forced opening before the model is asked, and that grammar
-        # comes from the adapter's ToolForm: `call_open` NAME `fn_mid`, with nothing between the three.
-        self.assertEqual(Glm5Next().forced_opening("get_weather"), CALL + "get_weather" + KEY)
+        # comes from the adapter's ToolForm: `call_open` NAME, with nothing between the two.
+        self.assertEqual(Glm5Next().forced_opening("get_weather"), CALL + "get_weather")
         self.assertEqual(Glm5Next().forced_opening(None), CALL)
 
 

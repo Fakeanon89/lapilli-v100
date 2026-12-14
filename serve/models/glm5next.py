@@ -260,5 +260,5 @@ class Glm5Next(Dialect):
     def forced_opening(self, name):
         # The template's own form, tight: the engine replays its tool grammar over these tokens before the model is
         # asked, and that grammar is built from the adapter's ToolForm, which puts nothing between the opening, the
-        # name and the first <arg_key>.
-        return CALL + (f"{name}{KEY}" if name else "")
+        # name and the first <arg_key>. (Lapilli) That one is the model's to write: a tool may take no parameter.
+        return CALL + (name or "")
