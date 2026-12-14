@@ -2010,7 +2010,7 @@ void indexer_select_batch(const IndexerArgs& a, const float* qr, const float* x,
         idx_score_tc_kernel<<<g, kTcThreads, kTcSmem, s>>>(w.iq, w.iw, pos, n_tokens, a.comp_ik, a.n_comp, a.ratio, w_scale, w.scores);
     } else {
         dim3 grid(std::min((a.n_comp + 127) / 128, kScoreBlocks), n_tokens);
-        idx_score_kernel<false><<<grid, 128, 0, s>>>(w.iq, w.iw, pos, a.comp_ik, a.n_comp, a.ratio,
+        (a.format == CacheFormat::Fp8 ? idx_score_kernel<true> : idx_score_kernel<false>)<<<grid, 128, 0, s>>>(w.iq, w.iw, pos, a.comp_ik, a.n_comp, a.ratio,
                                               a.block_size, a.mode == IndexMode::Level2 ? w.blk_ok : nullptr, n_blk,
                                               w_scale, w.scores);
     }
