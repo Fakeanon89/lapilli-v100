@@ -26,7 +26,10 @@ a request does not start its read while one of a lower value runs, so that reque
 The Flash-Next, Tinfield-1, the Qwen4 and Hy4-flash read a prompt in one piece: there, the read in progress ends first.
 Requests of the same priority keep arrival order and the skip-ahead for much shorter prompts. A running request is not preempted
 for priority. A value that is not an integer is a 400. An engine of one slot (the default) runs one
-request at a time: the others wait by priority, then in arrival order, until it ends.
+request at a time: the others wait by priority, then in arrival order, until it ends. A stream that waits, for its turn,
+for the model to load or for the card to encode its pictures, gets its headers and a keep-alive every 10 s. Claude Code
+drops a stream without content after 10 minutes all the same, and asks again, last in line;
+`CLAUDE_STREAM_IDLE_TIMEOUT_MS`, in its environment, raises that limit (`1800000`: 30 minutes).
 
 A request's tokens are the same alone and batched (greedy) when every routed expert is computed on one side: all on the GPU
 (Qwen4-35B-A3B resident) or all on the CPU. With experts split between VRAM and RAM (an expert cache, the CPU pool, the PCIe

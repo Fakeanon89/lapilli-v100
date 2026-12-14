@@ -2,18 +2,22 @@
 import contextlib
 import io
 import json
+import shutil
 import threading
 import unittest
 import urllib.request
 from unittest.mock import Mock, patch
 from pathlib import Path
 
+from serve import handler as handler_module
+from serve import prompt as prompt_module
 from serve import service as service_module
 from serve.engine.errors import EngineError
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.service import Service
+from serve.tests.test_image_sources import DATA, RecordingVision
 from serve.util.text import ByteTokenizer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -144,27 +148,31 @@ class WaitingStream(unittest.TestCase):
             "/v1/responses": {"input": "hi"}, "/v1/completions": {"prompt": "hi"}}
 
     def setUp(self):
-        for where, beat in ((service_module, "QUEUE_BEAT_S"), (__import__("serve.prompt").prompt, "PRIMED_HOLD_S")):
+        for where, beat in ((service_module, "QUEUE_BEAT_S"), (handler_module, "QUEUE_BEAT_S"), (prompt_module, "PRIMED_HOLD_S")):
             p = patch.object(where, beat, 0.02)
             p.start()
             self.addCleanup(p.stop)
-        tok = ByteTokenizer()
-        self.engine = CountingEngine(tok, "</think>\n\nok", max_context=4096)
-        self.svc = Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        self.start(CountingEngine(ByteTokenizer(), "</think>\n\nok", max_context=4096))
+
+    def start(self, engine, **more):
+        self.engine = engine
+        self.svc = Service(engine, engine.tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), **more)
         self.httpd = serve(self.svc, port=0)
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
     def waited(self, path) -> str:
-        """What a stream receives once the turn is its own, after three signs of life while it was not."""
+        """What a stream receives once the turn is its own, after three signs of life while it was not (self.meanwhile)."""
         req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}", headers={"Content-Type": "application/json"},
                                      data=json.dumps({"model": "basalt", "stream": True, **self.APIS[path]}).encode())
         self.svc.fifo.acquire()
         try:
             with contextlib.redirect_stdout(io.StringIO()), urllib.request.urlopen(req, timeout=10) as r:
-                beats = 0
+                beats, self.meanwhile = 0, []
                 while beats < 3:
-                    beats += r.readline() == b": keep-alive\n"
+                    line = r.readline().decode()
+                    beats += line == ": keep-alive\n" or line == "event: response.in_progress\n"
+                    self.meanwhile.append(line)
                 self.assertEqual(self.engine.requests, [])
                 self.svc.fifo.release()
                 return r.read().decode()
@@ -178,6 +186,45 @@ class WaitingStream(unittest.TestCase):
                 self.engine.requests.clear()
                 self.assertIn("ok", self.waited(path))
                 self.assertEqual(len(self.engine.requests), 1)
+
+    def test_a_stream_whose_picture_waits_for_the_card(self):
+        # nothing is encoded while a reply is written: the request waits before the server knows its prompt
+        vision = RecordingVision()
+        self.addCleanup(shutil.rmtree, vision.dir, ignore_errors=True)
+        self.start(MockEngine(ByteTokenizer(), "</think>\n\nok", max_context=4096), vision=vision)
+        for path, part in (("/v1/chat/completions", {"type": "image_url", "image_url": {"url": DATA}}),
+                           ("/v1/messages", {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": DATA.split(",")[1]}}),
+                           ("/v1/responses", {"type": "input_image", "image_url": DATA})):
+            with self.subTest(path=path):
+                said = [{"role": "user", "content": [part]}]
+                self.APIS = {path: {"input": said} if path == "/v1/responses" else {"messages": said, "max_tokens": 200}}
+                self.assertIn("ok", self.waited(path))
+                self.engine.requests.clear()
+                with patch.object(vision, "encode", side_effect=ValueError("image 1 cannot be read")):
+                    refused = self.waited(path)       # told in the open stream, with its own code
+                self.assertIn("invalid_prompt" if path == "/v1/responses" else "invalid_request_error", refused)
+                self.assertIn("image 1 cannot be read", refused)
+                if path == "/v1/responses":
+                    self.one_stream(self.meanwhile + refused.splitlines(), "response.failed")
+        self.assertEqual(len(vision.got), 3)
+
+    def one_stream(self, lines, last):
+        """What /v1/responses sends while it waits counts for Codex, which hangs up after 5 minutes of comments: events, of
+        one response, numbered on into its answer."""
+        events = [e for e in (json.loads(x[6:]) for x in lines if x.startswith("data: ")) if e["type"] != "error"]
+        self.assertEqual([e["type"] for e in events[:4]], ["response.created"] + ["response.in_progress"] * 3)
+        self.assertEqual([e["sequence_number"] for e in events], list(range(len(events))))
+        self.assertEqual((len({e["response"]["id"] for e in events if "response" in e}), events[-1]["type"]), (1, last))
+
+    def test_a_stream_whose_model_loads(self):
+        with patch.object(self.svc, "loaded", return_value=False), patch.object(self.svc, "ensure_loaded"):
+            for path in self.APIS:
+                with self.subTest(path=path):
+                    self.engine.requests.clear()
+                    said = self.waited(path)
+                    self.assertIn("ok", said)
+                    if path == "/v1/responses":
+                        self.one_stream(self.meanwhile + said.splitlines(), "response.completed")
 
     def test_a_refusal_after_the_wait_keeps_its_own_code(self):
         self.APIS = {**self.APIS, "/v1/responses": {"input": "x" * 5000}, "/v1/completions": {"prompt": "x" * 5000},

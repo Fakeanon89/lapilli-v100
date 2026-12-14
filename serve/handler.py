@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -32,7 +32,7 @@ from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bia
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
-from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
+from serve.frontend import anthropic_to_messages, forced_call, media_of, openai_to_messages
 from serve.api.openai import checked_n, checked_return_progress, checked_stream_options, finish_reason, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
 from serve.prompt import CTX_SLACK, PromptText, primed
@@ -395,6 +395,30 @@ def make_handler(target: Service | Router):
 
         def _response_event(self, e: dict) -> None:
             self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n".encode())
+
+        @contextmanager
+        def _beating(self, stream, messages=()):
+            """(Lapilli) The block says nothing while it waits: for the model's load, or, with pictures, for the single turn
+            (nothing is encoded while a reply is written). A stream gets its headers and keep-alives meanwhile, as in
+            _take_turn, from a thread: there is none for a loaded model and a request without pictures."""
+            if not stream or (self.svc.loaded() and not self.svc.loading and not media_of(messages)):
+                yield
+                return
+            over = threading.Event()
+
+            def beat():
+                while not over.wait(QUEUE_BEAT_S):
+                    try:
+                        self._keep_alive()
+                    except OSError:
+                        return                           # the client left: seen at the request's first write
+            beats = threading.Thread(target=beat, daemon=True)
+            beats.start()
+            try:
+                yield
+            finally:                                     # the stream is this thread's again
+                over.set()
+                beats.join()
 
         def _watch_client(self, cancel: threading.Event) -> None:
             """Cancel the request when its client hangs up: a readable socket with nothing to read is EOF (the
@@ -1507,11 +1531,12 @@ def make_handler(target: Service | Router):
             self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
             req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
             self._take_turn(bool(req.get("stream")), messages=messages)
-            self.svc.load()
-            req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
-            ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                                 image_access=self._image_access(), fit=req.get("fit_max_tokens") is True,
-                                                 cont=cont)
+            with self._beating(req.get("stream"), messages):
+                self.svc.load()
+                req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
+                ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
+                                                     image_access=self._image_access(), fit=req.get("fit_max_tokens") is True,
+                                                     cont=cont)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
             chunks = primed(self.svc.monitor.capture(
@@ -1704,10 +1729,12 @@ def make_handler(target: Service | Router):
             asm = self.asm = responses_api.Assembler(req, self.svc.model, 0, names,
                                                      "reasoning.encrypted_content" in include, rid=self.live.id)
             self._take_turn(bool(req.get("stream")), messages=messages)
-            self.svc.load()
+            with self._beating(req.get("stream")):
+                self.svc.load()
             try:
-                ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
-                                                     image_access=self._image_access(), fit=req.get("fit_max_tokens") is True)
+                with self._beating(req.get("stream"), messages):
+                    ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
+                                                         image_access=self._image_access(), fit=req.get("fit_max_tokens") is True)
             except ResponsesError:
                 raise
             except ValueError as e:                          # too long for the context, or an image without vision
@@ -1822,7 +1849,8 @@ def make_handler(target: Service | Router):
             sampling[BIAS_KEY] = checked_bias(req, self.svc.engine)
             self._open_live("cmpl-" + uuid.uuid4().hex[:24], req)
             self._take_turn(bool(req.get("stream")), prompt=prompt)
-            self.svc.load()
+            with self._beating(req.get("stream")):
+                self.svc.load()
             ctx = self.svc.engine.max_context
             if ctx <= 0:
                 ctx = getattr(self.svc.engine, "known_ctx", 0)
@@ -1916,7 +1944,8 @@ def make_handler(target: Service | Router):
                 raise ValueError("trim_stop: true or false")
             self._open_live("kcpp-" + uuid.uuid4().hex[:24], req)
             self._take_turn(kobold_stream, prompt=prompt)
-            self.svc.load()
+            with self._beating(kobold_stream):
+                self.svc.load()
             ctx = self.svc.engine.max_context
             if ctx <= 0:
                 ctx = getattr(self.svc.engine, "known_ctx", 0)
@@ -2020,9 +2049,10 @@ def make_handler(target: Service | Router):
             stop_strings(req)                                 # likewise a bad stop
             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
             self._take_turn(bool(req.get("stream")), messages=messages)
-            self.svc.load()
-            ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                                 image_access=self._image_access(), fit=req.get("fit_max_tokens") is True)
+            with self._beating(req.get("stream"), messages):
+                self.svc.load()
+                ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
+                                                     image_access=self._image_access(), fit=req.get("fit_max_tokens") is True)
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
             events = primed(self.svc.monitor.capture(
