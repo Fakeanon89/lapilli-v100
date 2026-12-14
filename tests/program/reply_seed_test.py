@@ -8,9 +8,14 @@ back to the solo path when it is alone again, each run naming the held prompt an
 (`#<handle>+<ids>`). After a thinking budget the next pass holds the reply so far in its prompt and says where the reply
 began (`reply=N`). A seeded draw is Philox on (seed, draw index), so each run must count on from the reply's first token.
 
-The test samples a reply in one run, then continues it from its middle in a solo run, in a batch slot, and as a pass
-whose held prompt already holds part of the reply, and checks each continuation against the rest of the one-run reply.
-A greedy reply is the control: it makes no draws, so it must match in every case.
+The test samples a reply in one run, then writes its first half again and continues from where that run stopped, as the
+server does: in a solo run, in a batch slot, and as a pass whose held prompt already holds part of the reply. Each
+continuation is checked against the rest of the one-run reply. A greedy reply is the control: it makes no draws, so it
+must match in every case.
+
+(Lapilli) The first half is written again before each case because a run continues the state the last one left. Asked to
+continue from the middle of a longer reply, the engine goes back to a checkpoint and reads the tokens after it as a
+prompt: the same model, other last bits, and with a seed a draw close to the edge of two tokens may fall on the other one.
 """
 from __future__ import annotations
 
@@ -83,10 +88,15 @@ def main() -> int:
                     raise RuntimeError(f"{name}: the one-run reply stopped after {len(whole)} of {N} tokens")
                 cont = ",".join(map(str, whole[:CUT]))
                 h2 = hold(eng, prompt + whole[:CUT // 2])
-                cases = (("solo run", solo(eng, keys, f"#{h}+{cont}", N - CUT)),
-                         ("batch slot", slot(eng, keys, f"#{h}+{cont}", N - CUT)),
-                         ("pass after a held reply", solo(eng, f"{keys} reply={n}",
-                                                          f"#{h2}+" + ",".join(map(str, whole[CUT // 2:CUT])), N - CUT)))
+                runs = (("solo run", lambda: solo(eng, keys, f"#{h}+{cont}", N - CUT)),
+                        ("batch slot", lambda: slot(eng, keys, f"#{h}+{cont}", N - CUT)),
+                        ("pass after a held reply", lambda: solo(eng, f"{keys} reply={n}",
+                                                                 f"#{h2}+" + ",".join(map(str, whole[CUT // 2:CUT])), N - CUT)))
+                cases = []
+                for case, run in runs:
+                    if solo(eng, keys, f"#{h}", CUT) != whole[:CUT]:
+                        raise RuntimeError(f"{name}: the reply's first half is not the one-run reply's")
+                    cases.append((case, run()))
                 eng.send(f"PFREE {h2}")
                 for case, got in cases:
                     ok = got == whole[CUT:]
