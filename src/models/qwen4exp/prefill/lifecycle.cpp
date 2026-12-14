@@ -34,6 +34,7 @@ void Prefill::release() {
     impl_->warm.stop.store(true, std::memory_order_release);
     if (impl_->warm.fut.valid()) impl_->warm.fut.wait();
     impl_->warm.pending = false;
+    impl_->pp.reset();   // (Lapilli) first: the second card's thread may still send a last layer's activations from the buffers below
     const core::OnDevice od(impl_->device);
     if (impl_->cs) cudaStreamSynchronize(impl_->cs);
     if (impl_->copy) cudaStreamSynchronize(impl_->copy);
