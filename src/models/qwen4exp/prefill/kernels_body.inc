@@ -428,15 +428,22 @@ __device__ __forceinline__ unsigned bf_as_hf(float x) {
     const float y = __uint_as_float((uint32_t) bf(x) << 16), a = fabsf(y);
     return __half_as_ushort(__float2half_rn(a > 65504.0f && a <= FLT_MAX ? copysignf(65504.0f, y) : y));
 }
-// (Lapilli, V100) gr_write_norm_rs_kernel<true> with the same bits in half the time: a warp takes a row and a lane eight of its
+// (Lapilli, V100) gr_write_norm_rs_kernel<true> with the same bits in under half the time: a warp takes a row and a lane eight of its
 // 256 running sums (elements 8 l to 8 l + 7 of every 256), so every access is 16 bytes a lane, and the sums are added in
-// block_sum's order without leaving the warp.
-__global__ void __launch_bounds__(32 * HC) gr_write_norm_rs_wide_kernel(float* __restrict__ R, const float* __restrict__ bo,
-                                                                        const float* __restrict__ inj, int64_t inj_ld,
-                                                                        const float* __restrict__ w, float eps,
-                                                                        float* __restrict__ rs_out, uint16_t* __restrict__ xn16) {
+// block_sum's order without leaving the warp.  It reads the row GRW_PIECE x 1 KB at a time, a piece once the one before has come:
+// all at once, the blocks of a launch had 2.5 times what L2 holds on its way, and memory served them a fifth slower.
+// Four blocks an SM (hence 128 registers at most).
+constexpr int GRW_PIECE = 1;
+__device__ __forceinline__ uint4 xn_image(const float4& a, const float4& d, const float4& x, const float4& y, float rs) {   // bf_as_hf of a row's eight values
+    return {bf_as_hf(a.x * rs * x.x) | bf_as_hf(a.y * rs * x.y) << 16, bf_as_hf(a.z * rs * x.z) | bf_as_hf(a.w * rs * x.w) << 16,
+            bf_as_hf(d.x * rs * y.x) | bf_as_hf(d.y * rs * y.y) << 16, bf_as_hf(d.z * rs * y.z) | bf_as_hf(d.w * rs * y.w) << 16};
+}
+__global__ void __launch_bounds__(32 * HC, 4) gr_write_norm_rs_wide_kernel(float* __restrict__ R, const float* __restrict__ bo,
+                                                                           const float* __restrict__ inj, int64_t inj_ld,
+                                                                           const float* __restrict__ w, float eps,
+                                                                           float* __restrict__ rs_out, uint16_t* __restrict__ xn16) {
     constexpr int P = N / 256;
-    static_assert(N % 256 == 0, "a row is whole runs of 256 sums");
+    static_assert(N % 256 == 0 && P % GRW_PIECE == 0, "a row is whole runs of 256 sums, and whole pieces");
     const int lane = threadIdx.x & 31, c = threadIdx.x >> 5;
     const int64_t t = blockIdx.x, row = t * HC + c;
     float4* r = reinterpret_cast<float4*>(R + row * N);
@@ -445,20 +452,29 @@ __global__ void __launch_bounds__(32 * HC) gr_write_norm_rs_wide_kernel(float* _
     const float sc = 2.0f * sigm(inj[t * inj_ld + c] / (float) HC);
     float4 v[P][2];
     float s[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const auto piece = [&](int k0, int k1) {
 #pragma unroll
-    for (int k = 0; k < P; ++k)
+        for (int k = k0; k < k1; ++k)
 #pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            const int i = 64 * k + 2 * lane + h;
-            const float4 y = r[i], o = b[i];
-            const float4 x = {fmaf(o.x, sc, y.x), fmaf(o.y, sc, y.y), fmaf(o.z, sc, y.z), fmaf(o.w, sc, y.w)};
-            r[i] = x;
-            v[k][h] = x;
-            s[4 * h] += x.x * x.x;
-            s[4 * h + 1] += x.y * x.y;
-            s[4 * h + 2] += x.z * x.z;
-            s[4 * h + 3] += x.w * x.w;
-        }
+            for (int h = 0; h < 2; ++h) {
+                const int i = 64 * k + 2 * lane + h;
+                const float4 y = r[i], o = b[i];
+                const float4 x = {fmaf(o.x, sc, y.x), fmaf(o.y, sc, y.y), fmaf(o.z, sc, y.z), fmaf(o.w, sc, y.w)};
+                r[i] = x;
+                v[k][h] = x;
+                s[4 * h] += x.x * x.x;
+                s[4 * h + 1] += x.y * x.y;
+                s[4 * h + 2] += x.z * x.z;
+                s[4 * h + 3] += x.w * x.w;
+            }
+    };
+    piece(0, GRW_PIECE);
+#pragma unroll
+    for (int k = GRW_PIECE; k < P; k += GRW_PIECE) {
+        float sum;   // a sum of squares is not negative, which the compiler does not see here: the piece waits for the one before
+        asm("mov.f32 %0, %1;" : "=f"(sum) : "f"(s[0]));
+        if (!(sum < 0.0f)) piece(k, k + GRW_PIECE);
+    }
     // block_sum of 256 threads: 16, 8, 4, 2 and 1 apart in a warp (here two lanes, one lane, then in the lane), then its eight
     // warps 4, 2 and 1 apart (here 16, 8 and 4 lanes)
 #pragma unroll
@@ -473,9 +489,8 @@ __global__ void __launch_bounds__(32 * HC) gr_write_norm_rs_wide_kernel(float* _
     uint4* out = reinterpret_cast<uint4*>(xn16 + row * N);
 #pragma unroll
     for (int k = 0; k < P; ++k) {
-        const float4 a = v[k][0], d = v[k][1], x = wn[64 * k + 2 * lane], y = wn[64 * k + 2 * lane + 1];
-        out[32 * k + lane] = {bf_as_hf(a.x * rs * x.x) | bf_as_hf(a.y * rs * x.y) << 16, bf_as_hf(a.z * rs * x.z) | bf_as_hf(a.w * rs * x.w) << 16,
-                              bf_as_hf(d.x * rs * y.x) | bf_as_hf(d.y * rs * y.y) << 16, bf_as_hf(d.z * rs * y.z) | bf_as_hf(d.w * rs * y.w) << 16};
+        const float4 x = wn[64 * k + 2 * lane], y = wn[64 * k + 2 * lane + 1];   // (values, not references: else 4 bytes a load)
+        out[32 * k + lane] = xn_image(v[k][0], v[k][1], x, y, rs);
     }
 }
 template <bool F16>   // (Lapilli, V100) as gr_mix_r_kernel's
