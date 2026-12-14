@@ -142,6 +142,9 @@ bool mix_as_f16(Gemm& gm, int64_t T);
 const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
 bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                  std::string& err, int64_t ldy = 0);
+// native_proj by two matrices of one size that read the same rows
+bool native_pair(Gemm& gm, const core::WeightRef* w0, const core::WeightRef* w1, const uint16_t* X, float* Y0, float* Y1, int64_t T, const std::string& name0,
+                 const std::string& name1, std::string& err);
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0, bool x_f16 = false);
 extern double g_pinned_share;

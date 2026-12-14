@@ -75,6 +75,13 @@ bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y
     gm.native(X, w->native_type, w->native_data, Y, T, w->ne1, w->ne0, ldy);
     return true;
 }
+bool native_pair(Gemm& gm, const core::WeightRef* w0, const core::WeightRef* w1, const uint16_t* X, float* Y0, float* Y1, int64_t T, const std::string& name0,
+                 const std::string& name1, std::string& err) {
+    if (!w0->native_data || !w1->native_data || w0->native_type != w1->native_type || w0->ne0 != w1->ne0 || w0->ne1 != w1->ne1)
+        return native_proj(gm, w0, X, Y0, T, name0, err) && native_proj(gm, w1, X, Y1, T, name1, err);
+    gm.native_pair(X, w0->native_type, {w0->native_data, w1->native_data}, {Y0, Y1}, T, w0->ne1, w0->ne0);
+    return true;
+}
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ldy, bool x_f16) {
     if (w->kind != core::WeightKind::Bf16InF32 || !w->data) { err = "prefill: " + name + " is not a resident BF16 tensor"; return false; }

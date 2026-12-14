@@ -3,6 +3,8 @@
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/kernels/f16_bits.hpp"   // f16_from_f32
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "basalt/prefill/direct_product_v70.hpp"
+#include "basalt/prefill/narrow_product_v70.hpp"
 
 #include <cublasLt.h>
 #include <cublas_v2.h>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,23 +47,28 @@ void note(cublasStatus_t s, const char* what) {
 }
 
 
-// BF16 bits to FP16 (f16_bits.hpp, f16_from_bf16)
-__global__ void bf16_to_f16_kernel(const uint16_t* __restrict__ in, uint16_t* __restrict__ out, int64_t n) {
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
-        out[i] = basalt::kernels::f16_from_bf16(in[i]);
+// BF16 bits to FP16 (f16_bits.hpp, f16_from_bf16).  (Lapilli) Eight values a thread, in one read and one write where both arrays start on
+// 16 bytes (`whole`): one at a time, a router's matrix took as long as a third of the product it was converted for.
+__global__ void bf16_to_f16_kernel(const uint16_t* __restrict__ in, uint16_t* __restrict__ out, int64_t n, bool whole) {
+    for (int64_t i = ((int64_t) blockIdx.x * blockDim.x + threadIdx.x) * 8; i < n; i += (int64_t) gridDim.x * blockDim.x * 8) {
+        if (whole && i + 8 <= n) {
+            const uint4 b = *reinterpret_cast<const uint4*>(in + i);
+            *reinterpret_cast<uint4*>(out + i) = make_uint4(basalt::kernels::f16_from_bf16_two(b.x), basalt::kernels::f16_from_bf16_two(b.y),
+                                                            basalt::kernels::f16_from_bf16_two(b.z), basalt::kernels::f16_from_bf16_two(b.w));
+        } else {
+#pragma unroll 1
+            for (int64_t j = i; j < i + 8 && j < n; ++j) out[j] = (uint16_t) basalt::kernels::f16_from_bf16_two(in[j]);
+        }
+    }
 }
 void bf16_to_f16(const uint16_t* in, void* out, int64_t n, void* stream) {
     if (n <= 0) return;
-    const int64_t b = (n + 255) / 256;
-    bf16_to_f16_kernel<<<(unsigned) (b < 4096 ? b : 4096), 256, 0, (cudaStream_t) stream>>>(in, (uint16_t*) out, n);
+    const int64_t b = (n + 2047) / 2048;
+    const bool whole = ((reinterpret_cast<uintptr_t>(in) | reinterpret_cast<uintptr_t>(out)) & 15) == 0;
+    bf16_to_f16_kernel<<<(unsigned) (b < 4096 ? b : 4096), 256, 0, (cudaStream_t) stream>>>(in, (uint16_t*) out, n, whole);
 }
-// a Volta card (sm_70 to sm_74, no BF16 tensor cores) and BASALT_BF16_F16 is not 0; read once per device
-bool bf16_as_f16_here() {
-    static const bool off = [] {
-        const char* e = std::getenv("BASALT_BF16_F16");
-        return e != nullptr && e[0] == '0';
-    }();
-    if (off) return false;
+// a Volta card (sm_70 to sm_74, no BF16 tensor cores); read once per device
+bool volta_here() {
     static std::atomic<int> cc[16];
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) {
@@ -79,6 +87,14 @@ bool bf16_as_f16_here() {
         cc[dev].store(c, std::memory_order_release);
     }
     return c >= 70 && c < 75;
+}
+// a Volta card and BASALT_BF16_F16 is not 0
+bool bf16_as_f16_here() {
+    static const bool off = [] {
+        const char* e = std::getenv("BASALT_BF16_F16");
+        return e != nullptr && e[0] == '0';
+    }();
+    return !off && volta_here();
 }
 constexpr int64_t kF16RowElems = (int64_t) 1 << 23;   // X's FP16 image: 8 Mi elements (16 MiB) per block of rows
 
@@ -105,8 +121,20 @@ const int64_t PIN_PROBE[] = {1, 7, 37, 64, 128, 300, 511, PIN_T, 700, 1024, 2048
 // on the card, on the first launch's own rows: same_bits) and takes at most 97 % of the pinned one's time at both ends of the
 // class (timed there: class_pick), the fastest of them over the class.  On a Volta card every split-K 1 tensor-core kernel
 // sums K in the same order: the tile changes, the bits do not.  An algorithm whose bits differ, that is not faster, or that a
-// width rejects, leaves the pinned one there.  Gates, read once (--exp): prefill_width_algo=0 runs the pinned algorithm at
-// every width, as upstream; prefill_pin=0 runs cublasGemmEx at every width, as before #132 (a token's bits then depend on its
+// width rejects, leaves the pinned one there.
+//
+// (Lapilli, V100) A launch of up to kDirectRows rows by a matrix in Q8_0 blocks takes a product of ours on a Volta card, which reads the
+// blocks itself and spares their conversion to an fp16 image (direct_product_v70.hpp, Gemm::direct_tile): the same bits asked of it.
+//
+// (Lapilli, V100) Some shapes have no split-K 1 algorithm at all: matrices of few rows (a router, the keys and values, a shared expert's
+// gate and up, a hyper-connection's low-rank one), for which cuBLAS cuts K by the width, and a token's bits followed its chunk.  On a Volta
+// card they take a kernel of ours, whatever the matrix is stored as: it always cuts K and adds it up the same way
+// (narrow_product_v70.hpp).  By default in launches of up to kNarrowRows rows, where it takes half of cuBLAS's time; past them cuBLAS's
+// wider tiles are faster, and a token's bits follow its chunk's width there as before.
+//
+// Gates, read once (--exp): prefill_narrow=2 runs that kernel at every width, so that a token's bits never follow its chunk's (a long
+// prompt reads about 1.5 % slower); prefill_q8_direct=0 and prefill_narrow=0 leave the two kernels out; prefill_width_algo=0 runs the pinned
+// algorithm at every width, as upstream; prefill_pin=0 runs cublasGemmEx at every width, as before #132 (a token's bits then depend on its
 // chunk's width).
 bool pin_on() {
     static const bool on = basalt::core::exp_flag("prefill_pin", 1) != 0;
@@ -116,7 +144,23 @@ bool width_algo_on() {
     static const bool on = basalt::core::exp_flag("prefill_width_algo", 1) != 0;
     return on;
 }
+constexpr int64_t kNarrowRows = 1024;   // the reads of a half at 1,024 rows: 181 us by ours, 226 by cuBLAS; at 2,048: 378 and 340
+int64_t narrow_widest() {               // the rows of the widest launch ours takes; 0: none
+    static const int64_t rows = [] {
+        const double v = pin_on() ? basalt::core::exp_flag("prefill_narrow", 1) : 0;
+        return v == 0 ? (int64_t) 0 : v >= 2 ? INT64_MAX : kNarrowRows;
+    }();
+    return rows;
+}
+bool q8_direct_on() {
+    static const bool on = pin_on() && width_algo_on() && basalt::core::exp_flag("prefill_q8_direct", 1) != 0;
+    return on;
+}
 constexpr int64_t kCompareRows = 256;   // the rows both algorithms run to compare their bits
+constexpr int64_t kNarrowImageRows = 2048;   // from there on a matrix of few rows is converted first: the narrow product of fp16 rows costs less a
+                                             // row (the keys and values' two: 452 us and 443 at 4,096 rows), with the same bits
+constexpr int64_t kDirectRows = 512;     // a GDN layer's three matrices, conversions included, at 512 rows: 1,300 us by the image, 1,050 by the
+                                         // blocks; at 1,024: 1,880 and 1,910
 constexpr float kFasterBy = 0.97f;       // a class's algorithm runs only at 3 % or more under the pinned one's time
 
 struct Pinned {
@@ -127,6 +171,7 @@ struct Pinned {
     cublasLtMatrixLayout_t a = nullptr;   // W: K x N
     cublasLtMatmulAlgo_t algo{};
     bool warned = false;              // a width rejected the pinned algorithm and took cublasGemmEx: said once
+    bool told = false;                // what runs the shape when it has none: said once
     std::map<int64_t, std::pair<cublasLtMatrixLayout_t, cublasLtMatrixLayout_t>> bc;   // T -> (X, Y)
     // (Lapilli) the algorithms cuBLAS ranked first around a width class (note_first), compared once with the pinned one; and
     // for each class the one it runs (an index into `alts`, -1: the pinned algorithm)
@@ -137,6 +182,9 @@ struct Pinned {
     };
     std::vector<Alt> alts;
     std::map<int64_t, int> by_class;
+    // (Lapilli, V100) whether each tile of direct_product gives the pinned algorithm's bits for the shape, compared at its first launch
+    enum Bits : int8_t { Unknown, Same, Other };
+    std::vector<Bits> direct;
 };
 
 std::mutex g_pin_mu;
@@ -200,10 +248,6 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
         if (ct != nullptr) cublasLtMatrixLayoutDestroy(ct);
     }
     p.ok = ok;
-    if (!ok)
-        basalt::log::warn("basalt", "prefill gemm: no one algorithm for a %lld x %lld product at every window width: "
-                                    "cublasGemmEx runs every width (a chunk's bits may depend on its width)",
-                           (long long) N, (long long) K);
     cudaSetDevice(cur);
     (void) cudaGetLastError();
     return p;
@@ -222,6 +266,25 @@ std::pair<cublasLtMatrixLayout_t, cublasLtMatrixLayout_t> pinned_layouts(Pinned&
         return {nullptr, nullptr};
     }
     return p.bc.emplace(T, std::make_pair(b, c)).first->second;
+}
+
+// What runs a shape that has no one algorithm, said at its first product.
+void tell_unpinned(Pinned& p, int64_t N, int64_t K, bool ours) {
+    std::lock_guard<std::mutex> lk(g_pin_mu);
+    if (p.told) return;
+    p.told = true;
+    if (ours && narrow_widest() == INT64_MAX)
+        basalt::log::info("basalt", "prefill gemm: no one algorithm of cuBLAS's for a %lld x %lld product at every window width: the V100's own "
+                                    "kernel runs every width (a token's bits do not follow its chunk's)",
+                          (long long) N, (long long) K);
+    else if (ours)
+        basalt::log::info("basalt", "prefill gemm: no one algorithm of cuBLAS's for a %lld x %lld product at every window width: the V100's own "
+                                    "kernel up to %lld rows, cublasGemmEx past them (--exp prefill_narrow=2: the V100's at every width)",
+                          (long long) N, (long long) K, (long long) narrow_widest());
+    else
+        basalt::log::warn("basalt", "prefill gemm: no one algorithm for a %lld x %lld product at every window width: "
+                                    "cublasGemmEx runs every width (a chunk's bits may depend on its width)",
+                           (long long) N, (long long) K);
 }
 
 // The pinned algorithm was valid at every probed width but not at this one: cublasGemmEx runs the chunk, so its bits can
@@ -250,19 +313,21 @@ __global__ void words_differ_kernel(const uint32_t* __restrict__ a, const uint32
         }
 }
 
-// (Lapilli) Does `alt` give the pinned algorithm's bits?  Both run this launch's first rows (its W and X) into the workspace,
-// past what either algorithm asks of it, and the two outputs are compared word for word on the card; the answer comes back
-// in one wait on the stream.  Any doubt (a stream being captured, outputs the workspace cannot hold, a status, a CUDA error)
-// answers no.
-bool same_bits(cublasLtHandle_t lt, cudaStream_t st, uint8_t* ws, size_t ws_bytes, const Pinned& p, const Pinned::Alt& alt,
-               int type, const void* X, const void* W, int64_t T, int64_t N, int64_t K) {
+bool capturing(cudaStream_t st) {   // or no telling
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
-    if (cudaStreamIsCapturing(st, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone) {
-        (void) cudaGetLastError();
-        return false;
-    }
+    if (cudaStreamIsCapturing(st, &cap) == cudaSuccess && cap == cudaStreamCaptureStatusNone) return false;
+    (void) cudaGetLastError();
+    return true;
+}
+
+// (Lapilli) Does `other` write the pinned algorithm's bits?  Both compute this launch's first rows (its X; W: the image) into the workspace,
+// past the `need` bytes either may ask of it, and the two outputs are compared word for word on the card; the answer comes back in one
+// wait on the stream.  Any doubt (a stream being captured, outputs the workspace cannot hold, a status, a CUDA error) answers no.
+// other(y, rows): launches those rows into y [rows, N].
+bool same_rows(cublasLtHandle_t lt, cudaStream_t st, uint8_t* ws, size_t ws_bytes, size_t need, const Pinned& p, int type, const void* X,
+               const void* W, int64_t T, int64_t N, int64_t K, const std::function<bool(float*, int64_t)>& other) {
+    if (capturing(st)) return false;
     const int64_t R = std::min<int64_t>(T, kCompareRows);
-    const size_t need = std::max(p.need_ws, alt.need_ws);
     const size_t off = (need + 255) & ~(size_t) 255;
     const size_t y_bytes = (size_t) R * (size_t) N * sizeof(float);
     if (ws == nullptr || off + 2 * y_bytes + sizeof(int) > ws_bytes) return false;
@@ -275,12 +340,9 @@ bool same_bits(cublasLtHandle_t lt, cudaStream_t st, uint8_t* ws, size_t ws_byte
     bool ok = cublasLtMatrixLayoutCreate(&b, (cudaDataType_t) type, (uint64_t) K, (uint64_t) R, K) == CUBLAS_STATUS_SUCCESS &&
               cublasLtMatrixLayoutCreate(&c, CUDA_R_32F, (uint64_t) N, (uint64_t) R, N) == CUBLAS_STATUS_SUCCESS &&
               cublasLtMatmulAlgoCheck(lt, p.op, p.a, b, c, c, &p.algo, &chk) == CUBLAS_STATUS_SUCCESS &&
-              cublasLtMatmulAlgoCheck(lt, p.op, p.a, b, c, c, &alt.algo, &chk) == CUBLAS_STATUS_SUCCESS &&
               cublasLtMatmul(lt, p.op, &alpha, W, p.a, X, b, &beta, y0, c, y0, c, &p.algo, ws, need, st) ==
                   CUBLAS_STATUS_SUCCESS &&
-              cublasLtMatmul(lt, p.op, &alpha, W, p.a, X, b, &beta, y1, c, y1, c, &alt.algo, ws, need, st) ==
-                  CUBLAS_STATUS_SUCCESS &&
-              cudaMemsetAsync(flag, 0, sizeof(int), st) == cudaSuccess;
+              other(y1, R) && cudaMemsetAsync(flag, 0, sizeof(int), st) == cudaSuccess;
     int differ = 1;
     if (ok) {
         const int64_t n = R * N;
@@ -294,6 +356,24 @@ bool same_bits(cublasLtHandle_t lt, cudaStream_t st, uint8_t* ws, size_t ws_byte
     if (c != nullptr) cublasLtMatrixLayoutDestroy(c);
     if (!ok) (void) cudaGetLastError();
     return ok && differ == 0;
+}
+
+// (Lapilli) Does `alt` give the pinned algorithm's bits?
+bool same_bits(cublasLtHandle_t lt, cudaStream_t st, uint8_t* ws, size_t ws_bytes, const Pinned& p, const Pinned::Alt& alt,
+               int type, const void* X, const void* W, int64_t T, int64_t N, int64_t K) {
+    const size_t need = std::max(p.need_ws, alt.need_ws);
+    return same_rows(lt, st, ws, ws_bytes, need, p, type, X, W, T, N, K, [&](float* y, int64_t R) {
+        cublasLtMatrixLayout_t b = nullptr, c = nullptr;
+        const float alpha = 1.0f, beta = 0.0f;
+        cublasLtMatmulHeuristicResult_t chk{};
+        const bool ok = cublasLtMatrixLayoutCreate(&b, (cudaDataType_t) type, (uint64_t) K, (uint64_t) R, K) == CUBLAS_STATUS_SUCCESS &&
+                        cublasLtMatrixLayoutCreate(&c, CUDA_R_32F, (uint64_t) N, (uint64_t) R, N) == CUBLAS_STATUS_SUCCESS &&
+                        cublasLtMatmulAlgoCheck(lt, p.op, p.a, b, c, c, &alt.algo, &chk) == CUBLAS_STATUS_SUCCESS &&
+                        cublasLtMatmul(lt, p.op, &alpha, W, p.a, X, b, &beta, y, c, y, c, &alt.algo, ws, need, st) == CUBLAS_STATUS_SUCCESS;
+        if (b != nullptr) cublasLtMatrixLayoutDestroy(b);
+        if (c != nullptr) cublasLtMatrixLayoutDestroy(c);
+        return ok;
+    });
 }
 
 // (Lapilli) Keeps the stream busy for `cycles` while the host queues timed launches, so the first event marks the first
@@ -503,11 +583,7 @@ bool width_choice(Pinned& p, cublasLtHandle_t lt, cudaStream_t st, uint8_t* ws, 
     std::lock_guard<std::mutex> lk(g_pin_mu);
     auto it = p.by_class.find(cls);
     if (it == p.by_class.end()) {
-        cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
-        if (cudaStreamIsCapturing(st, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone) {
-            (void) cudaGetLastError();
-            return false;
-        }
+        if (capturing(st)) return false;
         std::vector<int> cand;   // indices into p.alts, the pinned bits each, once each
         for (const int64_t w : {cls / 2, cls / 2 + 1, cls, 2 * cls}) {
             const int j = w >= 1 ? note_first(p, lt, st, ws, ws_bytes, type, X, W, T, w, N, K, ldy) : -1;
@@ -573,6 +649,7 @@ Gemm::~Gemm() {
     if (lt_) cublasLtDestroy((cublasLtHandle_t) lt_);
     if (wh_) cudaFree(wh_);   // the FP16 images (Volta)
     if (xh_) cudaFree(xh_);
+    if (counts_) cudaFree(counts_);
     if (!external_) {
         if (scratch_) cudaFree(scratch_);
         if (workspace_) cudaFree(workspace_);
@@ -697,12 +774,23 @@ void Gemm::rows_at(const uint16_t* X, bool f16) {
     std::exit(1);
 }
 
+// (Lapilli, V100) Whether a launch of T rows of a shape takes the card's own kernel, on every such card (narrow_product_v70.hpp): the
+// shapes of its sizes (`takes`) that cuBLAS has no one algorithm for, up to narrow_widest() rows.
+bool Gemm::narrow(int64_t T, int64_t N, int64_t K, int64_t ldy, bool takes) const {
+    if (!takes || narrow_widest() == 0 || !volta_here()) return false;
+    Pinned& p = pinned(CUDA_R_16F, N, K, ldy, ws_bytes_);
+    if (p.ok) return false;
+    tell_unpinned(p, N, K, true);
+    return T <= narrow_widest();
+}
+
 // The product on the FP16 images, W's at `wh`: X's rows are images too, or become some block by block. Rows that came as images
 // (rows_at) take the same blocks: a shape with no pinned algorithm gets cuBLAS's choice for the launch's width, and its bits with
-// it. False when the blocks' images have no room: nothing was launched.
+// it, unless the card has its own kernel for it. False when the blocks' images have no room: nothing was launched.
 bool Gemm::image_product(const uint16_t* X, Rows rows, const uint16_t* wh, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                          float beta) {
-    const int64_t rb = rows == Rows::Whole ? T : std::max<int64_t>(1, std::min<int64_t>(T, kF16RowElems / K));
+    const bool one = rows == Rows::Whole || (rows == Rows::Image && beta == 0.0f && narrow(T, N, K, ldy, v70::narrow_takes(N, K, ldy)));
+    const int64_t rb = one ? T : std::max<int64_t>(1, std::min<int64_t>(T, kF16RowElems / K));
     if (rows == Rows::Bf16 && !f16_images(0, rb * K)) return false;
     for (int64_t r0 = 0; r0 < T; r0 += rb) {
         const int64_t tb = std::min<int64_t>(rb, T - r0);
@@ -768,6 +856,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
             }
             warn_width_fallback(p, T, N, K);
         }
+        if (!p.ok) tell_unpinned(p, N, K, false);
     }
     // Column-major view: Y^T[N, T] = W[N, K] (stored K x N col-major, transposed) . X^T[K, T].
     ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
@@ -776,7 +865,39 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
        what);
 }
 
+bool Gemm::hc_reads(const uint16_t* X, const uint16_t* down, float* lo, int64_t N, const uint16_t* inject, float* inj, int64_t T, int64_t K,
+                    bool x_f16) {
+    if (T <= 0 || rows_of(X, x_f16) == Rows::Bf16 || !bf16_as_f16_here() || workspace_ == nullptr) return false;
+    const auto on = [](const void* p, uintptr_t bytes) { return reinterpret_cast<uintptr_t>(p) % bytes == 0; };
+    if (!narrow(T, N, K, N, v70::narrow_streams_takes(N, K, ws_bytes_) && on(X, 16) && on(lo, 8) && on(workspace_, 16))) return false;
+    basalt::kernels::Hc8View v, w;
+    const bool copy = basalt::kernels::hc8_view(down, v) && v.owned;
+    if (copy && (v.rows != N || v.cols != K || !on(v.q, 16))) return false;
+    if (inject != nullptr && (!on(inject, 8) || !on(inj, 8) || (basalt::kernels::hc8_view(inject, w) && w.owned))) return false;
+    if (counts_ == nullptr) {   // zero now, and left so by every launch
+        void* c = nullptr;
+        if (cudaMalloc(&c, v70::kNarrowCounts * sizeof(unsigned)) != cudaSuccess || cudaMemset(c, 0, v70::kNarrowCounts * sizeof(unsigned)) != cudaSuccess) {
+            (void) cudaGetLastError();
+            if (c != nullptr) cudaFree(c);
+            return false;
+        }
+        counts_ = (unsigned*) c;
+    }
+    const uint16_t* rows = nullptr;
+    if (!copy) {   // the bf16 matrix itself: cards that share the layers keep it
+        bool ready = false;
+        uint16_t* const image = w_image(down, N * K, ready);
+        if (image == nullptr) return false;
+        if (!ready) bf16_to_f16(down, image, N * K, stream_);
+        rows = image;
+    }
+    const v70::NarrowCopy c{v.q, v.s, v.srow};
+    v70::narrow_streams(X, copy ? &c : nullptr, rows, lo, inject, inj, T, N, K, workspace_, ws_bytes_, counts_, stream_);
+    return true;
+}
+
 void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy, bool x_f16) {
+    if ((ldy <= 0 || ldy == N) && hc_reads(X, W, Y, N, nullptr, nullptr, T, K, x_f16)) return;
     basalt::kernels::Hc8View v;
     if (basalt::kernels::hc8_view(W, v) && v.owned) {
         if (v.rows != N || v.cols != K) {
@@ -832,16 +953,78 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
                float beta) {
     if (T <= 0 || N <= 0) return;
     if (ldy <= 0) ldy = N;
+    if (beta == 0.0f && narrow(T, N, K, ldy, v70::narrow_takes(N, K, ldy) && v70::narrow_takes(v70::NarrowForm::F16, X, W, Y))) {
+        const void* const w = W;
+        v70::narrow_product(v70::NarrowForm::F16, X, &w, &Y, 1, T, N, K, ldy, stream_);
+        return;
+    }
     product(CUDA_R_16F, X, W, Y, T, N, K, ldy, beta, "cublasGemmEx f16");
+}
+
+// (Lapilli, V100) The tile of direct_product that runs this launch, on the Q8_0 blocks themselves; -1: the image's product does.  Up to
+// kDirectRows rows the blocks' product takes less time than the conversion and the image's together; past them cuBLAS's wider tiles make up
+// for the conversion.  A matrix whose image is there already, a second lane's, is multiplied by that.  A tile runs a shape once it has given
+// the pinned algorithm's bits there, over the first rows of its first launch: on a second card too, they are the main card's.
+int Gemm::direct_tile(const uint16_t* X, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+    if (T <= 0 || T > kDirectRows || lt_ == nullptr || !q8_direct_on() || !volta_here() || kept_.holds(W_blocks, N * K)) return -1;
+    const v70::DirectMatrix m{W_blocks, Y, N, ldy};
+    const int tile = v70::direct_tile(v70::Blocks::Q8_0, &m, 1, T);
+    if (!v70::direct_takes(tile, X, &m, 1, K)) return -1;
+    Pinned& p = pinned(CUDA_R_16F, N, K, ldy, ws_bytes_);
+    if (!p.ok || p.need_ws > ws_bytes_) return -1;
+    {
+        std::lock_guard<std::mutex> lk(g_pin_mu);
+        p.direct.resize((size_t) v70::direct_tiles(), Pinned::Unknown);
+        if (p.direct[(size_t) tile] != Pinned::Unknown) return p.direct[(size_t) tile] == Pinned::Same ? tile : -1;
+    }
+    const cudaStream_t st = (cudaStream_t) stream_;
+    if (scratch_ == nullptr || N * K > scratch_elems_ || capturing(st)) return -1;   // no image to compare with: undecided
+    const KeptWeights::Place at = kept_.of(W_blocks, N * K, scratch_elems_);
+    uint16_t* const image = scratch_ + at.at;
+    if (!at.ready) basalt::kernels::dequant_f16(8, W_blocks, 0, N, K, image, stream_);
+    const bool same = same_rows((cublasLtHandle_t) lt_, st, (uint8_t*) workspace_, ws_bytes_, p.need_ws, p, CUDA_R_16F, X, image, T, N, K, [&](float* y, int64_t rows) {
+        const v70::DirectMatrix some{W_blocks, y, N, N};
+        v70::direct_product(tile, X, &some, 1, rows, K, stream_);
+        return true;
+    });
+    basalt::log::info("basalt", "prefill gemm: %lld x %lld product, launches of up to %lld rows: %s (%s a block, compared over %lld rows)", (long long) N,
+                      (long long) K, (long long) kDirectRows,
+                      same ? "the Q8_0 blocks themselves, with the pinned algorithm's bits"
+                           : "the fp16 image: the product on the Q8_0 blocks does not give its bits, or could not be compared",
+                      v70::direct_tile_name(tile), (long long) std::min<int64_t>(T, kCompareRows));
+    std::lock_guard<std::mutex> lk(g_pin_mu);
+    p.direct[(size_t) tile] = same ? Pinned::Same : Pinned::Other;
+    return same ? tile : -1;
+}
+
+void Gemm::native_pair(const uint16_t* X, int ggml_type, const void* const (&W)[2], float* const (&Y)[2], int64_t T, int64_t N, int64_t K) {
+    bool takes = ggml_type == 8 && v70::narrow_takes(N, K, N) && 2 * N <= v70::kNarrowRows;
+    for (int m = 0; m < 2; ++m) takes = takes && v70::narrow_takes(v70::NarrowForm::Q8_0, X, W[m], Y[m]);
+    if (T > 0 && T < kNarrowImageRows && narrow(T, N, K, N, takes)) {
+        v70::narrow_product(v70::NarrowForm::Q8_0, X, W, Y, 2, T, N, K, N, stream_);
+        return;
+    }
+    for (int m = 0; m < 2; ++m) native(X, ggml_type, W[m], Y[m], T, N, K);
 }
 
 void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                   int64_t ldy, float beta) {
+    if (ldy <= 0) ldy = N;
+    if (ggml_type == 8 && beta == 0.0f && T > 0 && (T < kNarrowImageRows || scratch_ == nullptr || N * K > scratch_elems_) &&
+        narrow(T, N, K, ldy, v70::narrow_takes(N, K, ldy) && v70::narrow_takes(v70::NarrowForm::Q8_0, X, W_blocks, Y))) {
+        v70::narrow_product(v70::NarrowForm::Q8_0, X, &W_blocks, &Y, 1, T, N, K, ldy, stream_);
+        return;
+    }
+    if (ggml_type == 8 && beta == 0.0f)
+        if (const int tile = direct_tile(X, W_blocks, Y, T, N, K, ldy); tile >= 0) {
+            const v70::DirectMatrix m{W_blocks, Y, N, ldy};
+            v70::direct_product(tile, X, &m, 1, T, K, stream_);
+            return;
+        }
     if (N * K > scratch_elems_) {
         // Too large for the scratch at once: in row slices.
         const int64_t rows = scratch_elems_ / K;
         if (rows <= 0) { basalt::log::error("basalt", "prefill gemm: scratch too small for K=%lld", (long long) K); std::exit(1); }
-        if (ldy <= 0) ldy = N;
         (void) kept_.passing(scratch_elems_, scratch_elems_);   // the slices take all of it
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = (N - r0 < rows) ? N - r0 : rows;

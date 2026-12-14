@@ -12,8 +12,7 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
     // (Lapilli) the first lane's step begins: these and the next layer's dense matrices are what the other lane multiplies by after it
     if (laned && m.lane == 0) m.gemm.keep_weights(true);
     // the shared expert and its scalar gate
-    if (!native_proj(m.gemm, wsg, m.mixed_h, m.sgate, T, v.name("ffn_gate_shexp.weight"), err)) return false;
-    if (!native_proj(m.gemm, wsu, m.mixed_h, m.sup, T, v.name("ffn_up_shexp.weight"), err)) return false;
+    if (!native_pair(m.gemm, wsg, wsu, m.mixed_h, m.sgate, m.sup, T, v.name("ffn_gate_shexp.weight"), v.name("ffn_up_shexp.weight"), err)) return false;
     swiglu_pair(m.sgate, m.sup, m.sh_h, T, m.cs);
     if (!native_proj(m.gemm, wsd, m.sh_h, m.shared, T, v.name("ffn_down_shexp.weight"), err)) return false;
     if (wgi->kind != core::WeightKind::Bf16InF32) { err = "prefill: shared gate is not BF16"; return false; }

@@ -29,8 +29,7 @@ public:
     /// The place of the `elems` values a product takes from the matrix `w`.  Not ready: the caller converts them there first.
     Place of(const void* w, int64_t elems, int64_t room) {
         if (!keep_) return {};
-        for (int i = 0; i < n_; ++i)
-            if (kept_[i].w == w && kept_[i].elems == elems) return {kept_[i].at, true};
+        if (const int i = find(w, elems); i >= 0) return {kept_[i].at, true};
         const int64_t at = passing(elems, room);
         if (n_ < kMost) {
             kept_[n_++] = {w, elems, at};
@@ -48,6 +47,8 @@ public:
         return end_;
     }
     int size() const { return n_; }
+    /// Whether `of` would find the matrix's values there.
+    bool holds(const void* w, int64_t elems) const { return keep_ && find(w, elems) >= 0; }
 
     static constexpr int kMost = 24;          ///< matrices of a set
     static constexpr int64_t kAlign = 256;    ///< values: 512 bytes, the alignment the scratch itself has
@@ -57,6 +58,11 @@ private:
         const void* w;
         int64_t elems, at;
     };
+    int find(const void* w, int64_t elems) const {
+        for (int i = 0; i < n_; ++i)
+            if (kept_[i].w == w && kept_[i].elems == elems) return i;
+        return -1;
+    }
     Entry kept_[kMost] = {};
     int n_ = 0;
     int64_t end_ = 0;

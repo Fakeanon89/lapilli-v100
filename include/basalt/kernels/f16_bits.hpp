@@ -70,6 +70,25 @@ F16_HD inline uint16_t f16_from_bf16(uint16_t b) {
     return f16_from_f32(v);
 }
 
+/// (Lapilli) f16_from_bf16 of the two bf16 values of a word, the low one first, in a fifth of the instructions: a normal half is the
+/// fp32's bits moved; a smaller one counts units of 2^-24, which adding a half to the fp32 rounds to nearest even in its last bit.
+F16_HD inline uint32_t f16_from_bf16_two(uint32_t two) {
+    uint32_t out = 0;
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t x = i == 0 ? two << 16 : two & 0xFFFF0000u, mag = x & 0x7FFFFFFFu, most = 0x477FE000u;   // 65504
+        float v;
+        const uint32_t kept = mag < most ? mag : most;
+        std::memcpy(&v, &kept, 4);
+        const float t = v + 0.5f;
+        uint32_t u;
+        std::memcpy(&u, &t, 4);
+        uint32_t h = kept < 0x38800000u ? u - 0x3F000000u : (kept >> 13) - (112u << 10);
+        if (mag >= 0x7F800000u) h = mag > 0x7F800000u ? 0x7E00u : 0x7C00u;   // a NaN or an inf kept as is
+        out |= (h | (x >> 16 & 0x8000u)) << (16 * i);
+    }
+    return out;
+}
+
 /// Exact fp16 bits -> f32.  No rounding, no exceptions: every one of the 65,536 inputs maps to a value f32
 /// represents exactly, including the subnormals (which is why the `ex == 0` case cannot be skipped).
 F16_HD inline float f32_from_f16(uint16_t h) {

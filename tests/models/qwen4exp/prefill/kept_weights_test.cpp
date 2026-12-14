@@ -39,7 +39,9 @@ struct Engine {
         return true;
     }
     void product(const void* w, int64_t elems) {
+        const bool there = kept.holds(w, elems);
         const KeptWeights::Place p = kept.of(w, elems, room);
+        check(there == p.ready, "holds says what of finds");
         check(p.at >= 0 && p.at % KeptWeights::kAlign == 0 && p.at + elems <= room, "a place inside the scratch");
         if (!p.ready) {
             write(p.at, elems, w);

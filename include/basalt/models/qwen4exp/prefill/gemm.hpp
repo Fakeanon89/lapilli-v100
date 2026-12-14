@@ -55,6 +55,12 @@ public:
     void bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
                 bool x_f16 = false);
 
+    /// (Lapilli, V100) A hyper-connection's two reads of the rows X [T, K] (FP16 images), in one launch: lo [T, N] by its low-rank matrix
+    /// (BF16, or the 8-bit copy that stands for it), as bf16_w gives it, and, with `inject` (BF16 [4, K]), inj [T, 4].  False: another
+    /// card, or other sizes; nothing was launched, and bf16_w computes the one, bf16 the other.
+    bool hc_reads(const uint16_t* X, const uint16_t* down, float* lo, int64_t N, const uint16_t* inject, float* inj, int64_t T, int64_t K,
+                  bool x_f16 = false);
+
     /// W [N, K] as BF16 rows for a kernel of the caller's own, the values `bf16_w` multiplies by: W itself, or its 8-bit
     /// copy dequantized into the scratch (valid until the next product that uses the scratch).  nullptr: the
     /// scratch cannot hold the N rows at once.
@@ -67,9 +73,13 @@ public:
     void f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
              float beta = 0.0f);
 
-    /// W given as native GGUF blocks of `ggml_type`, dequantized to FP16 in the scratch, X in FP16.
+    /// W given as native GGUF blocks of `ggml_type`, dequantized to FP16 in the scratch, X in FP16.  (Lapilli, V100) Q8_0 blocks are
+    /// read by the product itself, with the same bits, at the widths where that takes less time (direct_product_v70.hpp).
     void native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                 int64_t ldy = 0, float beta = 0.0f);
+
+    /// `native` by two matrices of one type and size, which read the same rows: in one launch where that can be.
+    void native_pair(const uint16_t* X, int ggml_type, const void* const (&W_blocks)[2], float* const (&Y)[2], int64_t T, int64_t N, int64_t K);
 
     /// Caller-owned buffers only: the scratch and workspace moved (the prompt path laid its buffers out again).
     void rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes);
@@ -97,6 +107,9 @@ private:
     void* xh_ = nullptr;
     int64_t wh_elems_ = 0, xh_elems_ = 0;
     bool f16_failed_ = false;
+    bool narrow(int64_t T, int64_t N, int64_t K, int64_t ldy, bool takes) const;
+    unsigned* counts_ = nullptr;   // hc_reads: the streams done of each tile of a launch
+    int direct_tile(const uint16_t* X, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy);
     bool f16_images(int64_t w_elems, int64_t x_elems);
     uint16_t* w_image(const uint16_t* W, int64_t elems, bool& ready);
     enum class Rows { Bf16, Image, Whole };   // X as BF16; as images, in the launches BF16 rows take; as images, in one launch

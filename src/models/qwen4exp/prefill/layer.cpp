@@ -52,7 +52,10 @@ bool Prefill::Run::Chunk::read_half(int64_t l, int half, const core::LayerView& 
         gr_norm_rs(m.R, (const float*) wn->data, EPS, m.grs, m.xn16, T, m.cs, nullptr, xn_f16);
     }
     normed = false;
-    if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err, 0, xn_f16)) return false;
+    // (Lapilli, V100) the injections' rows read the same X as the low-rank ones: both in one launch where that can be
+    const auto rows = [](const core::WeightRef* w, int64_t n) { return w->kind == core::WeightKind::Bf16InF32 && w->data && w->ne0 == D && w->ne1 == n; };
+    const bool both = rows(wd, LR) && rows(wi, HC) && m.gemm.hc_reads(m.xn16, (const uint16_t*) wd->data, m.lo, LR, (const uint16_t*) wi->data, m.inj, T, D, xn_f16);
+    if (!both && !bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err, 0, xn_f16)) return false;
     const bool img = mix_as_f16(m.gemm, T);
     gr_silu(m.lo, m.lo16, T, m.cs, nullptr, img);
     if (wu->kind != core::WeightKind::Bf16InF32 || !wu->data || wu->ne1 != D || wu->ne0 != LR) {
@@ -80,8 +83,7 @@ bool Prefill::Run::Chunk::read_half(int64_t l, int half, const core::LayerView& 
         ppc->share->send_activations(mmq_plan().v70[(size_t) l] ? v70::kActType : lay_n.native ? lay_n.fmt[(size_t) l].gu_type : 42,
                                      m.mixed, (int) T, m.cs);
     }
-    if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, xn_f16)) return false;
-    return true;
+    return both || bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, xn_f16);
 }
 
 // ---- the hyper-connection write of a half; fused with the next half's norm when nothing else touches R in between (not the
