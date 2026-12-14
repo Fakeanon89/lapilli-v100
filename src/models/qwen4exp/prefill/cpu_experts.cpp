@@ -228,7 +228,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride, packed]() -> bool {
             const core::OnDevice od(m.device);
             const auto t0 = Clock::now();
-            cudaEventSynchronize(m.cpu_ev_x);   // the activations are on the host
+            if (cudaEventSynchronize(m.cpu_ev_x) != cudaSuccess) return false;   // the activations are on the host (or the read fails: finish)
             constexpr size_t kPer = 4;   // (Lapilli) quantized on the pool's threads, a few tokens a task: one took 0.2 to 0.5 ms a layer
             owner.cpu_pool_->run_tasks([&](int i) {
                 for (size_t k = (size_t) i * kPer, end = std::min(m.cpu_toks.size(), k + kPer); k < end; ++k) {

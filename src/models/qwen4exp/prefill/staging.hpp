@@ -54,6 +54,13 @@ struct Stager {
     std::atomic<uint64_t> head{0};
     std::atomic<int> issued{0}, active{0};
     std::atomic<bool> abort{false};
+    // (Lapilli) the first call on a buffer's event that failed: the buffer may have been written again before its DMA was done, and
+    // no launch's check sees a call of these threads (Chunk::finish)
+    std::atomic<cudaError_t> failed{cudaSuccess};
+    void take(cudaError_t e) {
+        cudaError_t none = cudaSuccess;
+        if (e != cudaSuccess) failed.compare_exchange_strong(none, e);
+    }
     uint32_t gen = 0;
     bool quit = false;
     std::mutex mu;
@@ -115,7 +122,7 @@ struct Stager {
                 // and done - for a generation's first kRing jobs that is the previous generation's last DMA from
                 // the buffer, which nothing else waits for when a chunk ends without a sync (no MTP) or the DMA
                 // was a ring entry the routing skipped (an event never recorded returns at once)
-                cudaEventSynchronize(dma_done[b]);
+                take(cudaEventSynchronize(dma_done[b]));
                 const Job& jb = jobs[(size_t) j];
                 if (jb.fd >= 0) {
                     if (!read_file(jb, buf[b])) std::memcpy(buf[b], jb.src, jb.bytes);   // the mapping as the fallback
@@ -179,7 +186,7 @@ struct Stager {
     }
     /// The launching thread queued job j's DMA on `copy`: its buffer is free once that is done.
     void issued_one(int j, cudaStream_t copy) {
-        cudaEventRecord(dma_done[j % kRing], copy);
+        take(cudaEventRecord(dma_done[j % kRing], copy));
         issued.store(j + 1, std::memory_order_release);
     }
     /// No job is running after this (the end of a layer, or an early return in the middle of one).

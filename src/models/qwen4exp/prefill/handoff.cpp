@@ -19,6 +19,10 @@ int Prefill::Run::Chunk::finish() {
         owner.stats_.experts_streamed += iss_streamed;
         owner.stats_.experts_dma += iss_dma;
     }
+    if (const cudaError_t e = iss_err != cudaSuccess || !m.stager ? iss_err : m.stager->failed.load(); e != cudaSuccess) {
+        err = std::string("prefill: an expert's copy to the card: ") + cudaGetErrorString(e);
+        return -1;
+    }
     owner.stats_.tokens += T;
     core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
     if (owner.next_ != nullptr && owner.keep_last_ && c0 + T >= n) return 0;   // kept: its later layers run on this card next

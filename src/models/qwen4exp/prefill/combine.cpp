@@ -18,7 +18,7 @@ bool Prefill::Run::Chunk::Experts::finish() {
                 (void) ppc->share->join(m.cs, jerr);
                 peer_now = false;
             }
-            err = "prefill: a CPU expert has no blob";
+            err = "prefill: the activations of the CPU's experts did not reach the host";
             return false;
         }
         // (Lapilli) read by a kernel: a copy would queue behind the expert blobs the copy engine already holds

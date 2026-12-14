@@ -178,6 +178,7 @@ struct Prefill::Run::Chunk {
     std::atomic<bool> a_stop{false};
     double iss_ms = 0;
     int64_t iss_streamed = 0, iss_dma = 0;
+    cudaError_t iss_err = cudaSuccess;   // (Lapilli) the first of its calls that failed: it launches nothing, so no launch's check sees it (finish)
     struct RouteSnapshot {
         uint32_t* counts = nullptr;   // pinned host copy, one immutable row per layer
         cudaStream_t stream = nullptr;
