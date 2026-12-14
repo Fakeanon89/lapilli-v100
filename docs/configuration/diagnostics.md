@@ -124,3 +124,9 @@ the replies are of the same quality with any of them.
 - `BASALT_LOAN_RETURN=0`: the experts a prompt's read moved out of the cache are all back before the first window.
 - `BASALT_PLE_VIEW=0` or `1`: the n-gram table's rows of a prompt through reads in flight, or through a view of the file (the default
   on Windows).
+- `--exp prefill_q8_direct=0`: every Q8_0 matrix is turned into fp16 before its product, also for a few hundred tokens.
+- `--exp prefill_narrow=0`: the products by matrices of few rows run on cuBLAS at every width; `=2`: on the V100's own kernel at every width
+  instead of up to 1,024 rows, so that a token's bits never follow its chunk's width.
+
+On the models of one card (Qwen3.8-27B, DaisyRose-27B, Qwen3.6-35B-A3B), `BASALT_DENSE_DIRECT=0` does the same as the first of these two: each
+matrix turned into fp16 first, and short chunks on MMQ.
