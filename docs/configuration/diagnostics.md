@@ -146,8 +146,8 @@ the replies are of the same quality with any of them.
 - `BASALT_DRAFT_V70=0`: with an INT8 K/V cache, the MTP drafter's attention goes back to the kernel without tensor cores. With FP16 K/V
   it changes nothing: that kernel serves INT8 rows only.
 
-On the models of one card (Qwen3.8-27B, DaisyRose-27B, Qwen3.6-35B-A3B), `BASALT_DENSE_DIRECT=0` does the same as the first of these two: each
-matrix turned into fp16 first, and short chunks on MMQ.
+On the models of one card (Qwen3.8-27B, DaisyRose-27B, Qwen3.6-35B-A3B), `BASALT_DENSE_DIRECT=0` does the same as
+`--exp prefill_q8_direct=0`: each matrix turned into fp16 first, and short chunks on MMQ.
 
 ## `basalt-plan`
 
