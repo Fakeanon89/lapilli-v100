@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -356,11 +357,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // the zero-doorbell graph's plan written by the router's own launch
     const bool route_planned = !routed && router_multi && !dm && v_.ar_on() && n * (int) K <= kRoutePlanMax;
     // the shared expert's gate input as one more row of the router's launch (the same input, each output's own bits);
-    // not where the shared expert's fused one-token kernel dots it
+    // not where the shared expert's fused one-token kernel dots it, nor (Lapilli) on a V100: the router's own launch reads its rows with
+    // unrolled loops there, and the one launch took 25 to 29 us a layer against 10 to 18 for the two
     const WeightRef* w_sg = v.get("ffn_gate_shexp.weight");
     const WeightRef* w_su = v.get("ffn_up_shexp.weight");
     const WeightRef* w_sd = v.get("ffn_down_shexp.weight");
-    const bool sh_pair = !routed && router_multi && !sh_read && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 &&
+    const bool sh_pair = !basalt::volta::card() && !routed && router_multi && !sh_read && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 &&
                          ((uintptr_t) w_gi->data & 3u) == 0 && w_sg && w_su && w_sd &&
                          !(n == 1 && native_shexp_q6k_ok(w_sg->native_type, w_su->native_type, w_sd->native_type,
                                                          (int) N, (int) g.n_ff));
