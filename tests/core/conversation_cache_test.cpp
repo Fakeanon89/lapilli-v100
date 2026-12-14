@@ -424,6 +424,16 @@ int run_conversation_cache_test() {
               off.best(std::vector<int32_t>{9, 8, 7}, {}, true).tokens == 0, "a second park replaces the first");
         const size_t evictions = off.evictions();
         check(off.untiered_tokens() == 3, "the length of the one kept");
+        {   // (Lapilli) the conversations a prompt's text is met against: this steering's, without pictures, the last kept first
+            ConversationCache kept(1 << 20, 4);
+            SavedConversation seen = image({5, 6}), steered = image({7});
+            seen.live.imgs = {{1, 42}};
+            steered.cvec = false;
+            check(kept.put(image({1, 2})) && kept.put(std::move(seen)) && kept.put(std::move(steered)) && kept.put(image({3, 4, 5})), "four kept");
+            std::vector<size_t> lengths;
+            kept.each_text(true, [&](const std::vector<int32_t>& ids) { lengths.push_back(ids.size()); });
+            check(lengths == std::vector<size_t>({3, 2}), "two of them are met, the newest first");
+        }
         check(off.drop_untiered_park() && off.size() == 0 && off.slot_size() == 0 && off.bytes() == 0 &&
               off.slot_bytes() == 0 && off.evictions() == evictions + 1, "release the previous park before a new capture");
         check(!off.drop_untiered_park() && off.untiered_tokens() == 0 && off.evictions() == evictions + 1, "no previous park to drop twice");

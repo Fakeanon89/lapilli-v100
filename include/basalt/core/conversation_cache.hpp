@@ -536,6 +536,13 @@ public:
         return drop_superseded(ids, images, checkpoints, cvec, /*keep_newest=*/true);
     }
 
+    /// (Lapilli) fn(tokens) for every conversation kept with this steering and no picture, the last one kept first.
+    template <class Fn>
+    void each_text(bool cvec, Fn fn) const {
+        for (size_t i = entries_.size(); i-- > 0;)
+            if (entries_[i].cvec == cvec && entries_[i].live.imgs.empty()) fn(entries_[i].live.ids);
+    }
+
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the
     /// conversation's start (a system prompt) and leaves it before its last turn boundary, so it is another
     /// conversation by the rule drop_superseded keeps one by.  A request copies that checkpoint out and the entry

@@ -16,8 +16,8 @@ bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<Img
 
 // ---- a reply the model wrote in other pieces than the tokenizer cuts it into: the client sends it back unchanged,
 // the prompt is tokenized canonically, and the ids stop matching inside the reply. Where a conversation this request
-// can continue (the live one, or an idle slot's) holds ids that spell exactly the bytes of the prompt's next tokens,
-// ending on a prompt token boundary, the held ids stand for those tokens: the request continues them instead of
+// can continue (the live one, an idle slot's, or (Lapilli) one kept in RAM) holds ids that spell exactly the bytes of the
+// prompt's next tokens, ending on a prompt token boundary, the held ids stand for those tokens: the request continues them instead of
 // reading the reply again from a checkpoint (and leaving a copy of the conversation behind in another slot).
 // Pictures inside the respelled span cannot be matched; ones after its end stay in the prompt tail.
 void Request::respell_prompt() {
@@ -41,6 +41,8 @@ void Request::respell_prompt() {
             const BSlot& sl = runtime_.bs[(size_t) b];
             if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.imgs.empty()) offer(sl.ids, b);
         }
+    constexpr int kInRam = -2;
+    runtime_.conversations->each_text(want_cvec, [&](const std::vector<int32_t>& held) { offer(held, kInRam); });
     if (best == nullptr) return;
     const int64_t first_image = runtime_.req_imgs.empty() ? -1 : runtime_.req_imgs.front().start;
     if (!respell_before_media(meet, first_image)) return;
@@ -55,7 +57,8 @@ void Request::respell_prompt() {
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     runtime_.cur = ids;
     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
-                      "(%+lld tokens)", from_slot < 0 ? "the live conversation" : ("slot " + std::to_string(from_slot)).c_str(),
+                      "(%+lld tokens)", from_slot == kInRam ? "a conversation in RAM" : from_slot < 0 ? "the live conversation"
+                                                        : ("slot " + std::to_string(from_slot)).c_str(),
                       (long long) from, (long long) (grown - n));
     n = grown;
 }
