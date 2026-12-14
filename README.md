@@ -428,7 +428,7 @@ bin\basalt.exe serve models\Tinfield-1-Q4_K_XL.basalt --gpu 0,1 --kv int8 --mmap
 
 `--compat-bf16` turns the small matrices this GGUF stores in Q8_0 into the BF16 form the engine reads. The finished pack is
 115,250,943,691 bytes; `convert.py --verify` reads it back against the GGUF: every tensor is the same, byte for byte, except
-the 483 turned into BF16. `--dry-run` does not work with `--sections-from`: run the conversion itself.
+the 483 turned into BF16. `--dry-run` lists the sections it would write, and writes nothing.
 
 ### Hy4-flash, on two V100s
 
