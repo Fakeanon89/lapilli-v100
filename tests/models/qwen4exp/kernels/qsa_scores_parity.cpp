@@ -130,6 +130,41 @@ int main(int argc, char** argv) {
                     same ? "bitwise" : "DIFFERS", max_abs, max_rel, ok ? "ok" : "FAIL");
     }
 
+    {   // (Lapilli) a prompt's batch of 256 and of 37 rows (the tiles on a V100), against eight rows at a time of the reference kernel
+        for (const int n : {256, 37})
+            for (const int64_t p0 : {(int64_t) 3, (int64_t) 4090, (int64_t) 60001, (int64_t) 130000}) {
+                const int64_t end = std::min<int64_t>(p0 + n, (int64_t) (MAXB - 2) * R);
+                const int nq = (int) (end - p0);
+                std::vector<float> q((size_t) nq * IQ * ID);
+                for (auto& x : q) x = nd(rng);
+                std::vector<int32_t> steps((size_t) nq * k::kStepCount, 0);
+                for (int i = 0; i < nq; ++i) {
+                    steps[(size_t) (i * k::kStepCount + k::kStepNKv)] = (int32_t) (p0 + i + 1);
+                    steps[(size_t) (i * k::kStepCount + k::kStepNBid)] = (int32_t) ((p0 + i + 1) / R);
+                    steps[(size_t) (i * k::kStepCount + k::kStepWidth)] = 1;
+                }
+                float *dq = dalloc<float>(q.size()), *da = dalloc<float>((size_t) nq * MAXB), *db = dalloc<float>((size_t) nq * MAXB);
+                int32_t* ds = dalloc<int32_t>(steps.size());
+                up(dq, q);
+                up(ds, steps);
+                ck(cudaMemset(da, 0, (size_t) nq * MAXB * 4), "z");
+                ck(cudaMemset(db, 0, (size_t) nq * MAXB * 4), "z");
+                const int64_t active = (p0 + nq) / R + 1;
+                const double us = time_us(st, 20, nullptr, 0, [&] { k::qsa_block_scores(d_pooled, d_dead, dq, ds, nq, MAXB, S_, da, st, active, false); });
+                const auto by8 = [&] {
+                    for (int i = 0; i < nq; i += 8)
+                        k::qsa_block_scores(d_pooled, d_dead, dq + (size_t) i * IQ * ID, ds + i * k::kStepCount, std::min(8, nq - i), MAXB, S_,
+                                            db + (size_t) i * MAXB, st, active, false);
+                };
+                const double us8 = time_us(st, 20, nullptr, 0, by8);
+                ck(cudaStreamSynchronize(st), "sync");
+                const auto a = down(da, (size_t) nq * MAXB), b = down(db, (size_t) nq * MAXB);
+                const bool same = std::memcmp(a.data(), b.data(), a.size() * 4) == 0;
+                g_fail += !same;
+                std::printf("%3d rows from cell %-7lld  batch vs reference: %s; %.0f us against %.0f\n", nq, (long long) p0, same ? "bitwise" : "DIFFERS", us, us8);
+            }
+    }
+
     {   // the segment entry: rows on two slots with different keys and lengths, against the reference kernel per slot
         const int nq = 6;
         std::vector<float> pooled2((size_t) MAXB * ID), dead2(ID);

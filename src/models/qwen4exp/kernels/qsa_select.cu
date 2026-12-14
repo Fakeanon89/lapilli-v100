@@ -295,6 +295,83 @@ __global__ void __launch_bounds__(32) block_scores_tail_kernel(const float* __re
     }
 }
 
+// ---- (Lapilli, V100) a prompt batch's scores in tiles: eight queries against 48 keys, both staged once, a thread holding one
+// query's four heads and four keys. Per (block, query) it is block_scores_kernel's arithmetic in its order - a lane's four
+// products fused as the compiler fuses them there, the lanes added as its butterfly adds them (16 apart, then 8, 4, 2 and 1; an
+// add commutes), the heads in head order - so the bits are the same, without a warp's shuffles and a query read per block.
+constexpr int TILE_Q = 8, TILE_K = 48, TILE_T = TILE_Q * TILE_K / 4, TILE_ITER = 4;
+constexpr int TILE_QS = IDX_HEADS * IDX_DIM + 4, TILE_KS = IDX_DIM + 4;   // a warp's reads fall in different banks
+
+// the sums over lanes L, L + S, L + 2 S ... of keys k, k + 12, k + 24 and k + 36 against the four heads
+template <int L, int S>
+__device__ __forceinline__ void tile_sums(const float* q, const float* k, float (&d)[16]) {
+    if constexpr (S == 32) {
+        float4 a[4], b[4];
+#pragma unroll
+        for (int h = 0; h < 4; ++h) a[h] = *reinterpret_cast<const float4*>(q + h * IDX_DIM + 4 * L);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) b[j] = *reinterpret_cast<const float4*>(k + j * (TILE_K / 4) * TILE_KS + 4 * L);
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int h = 0; h < 4; ++h)
+                d[4 * j + h] = fmaf(b[j].w, a[h].w, fmaf(b[j].z, a[h].z, fmaf(b[j].x, a[h].x, b[j].y * a[h].y)));
+    } else {
+        float e[16];
+        tile_sums<L, 2 * S>(q, k, d);
+        tile_sums<L + S, 2 * S>(q, k, e);
+#pragma unroll
+        for (int i = 0; i < 16; ++i) d[i] += e[i];
+    }
+}
+
+__global__ void __launch_bounds__(TILE_T, 2) block_scores_tile_kernel(const float* __restrict__ pooled,
+                                                                      const float* __restrict__ q_idx,
+                                                                      const int32_t* __restrict__ steps, int nq,
+                                                                      int64_t max_blocks, float* __restrict__ out) {
+    __shared__ __align__(16) float qs[TILE_Q * TILE_QS];
+    __shared__ __align__(16) float ks[TILE_K * TILE_KS];
+    const int t = threadIdx.x, lane = t & 31, q0 = (int) blockIdx.y * TILE_Q, rows = min(TILE_Q, nq - q0);
+    const int qi = lane & 7, g = (lane >> 3) + 4 * (t >> 5);
+    const int64_t mine = qi < rows ? steps[(q0 + qi) * kStepCount + kStepNBid] : 0;   // this query's whole blocks
+    const int64_t first = (int64_t) blockIdx.x * TILE_ITER * TILE_K;
+    const int64_t top = min((int64_t) steps[(q0 + rows - 1) * kStepCount + kStepNBid], max_blocks);   // n_bid rises with the row
+    if (first >= top) return;
+    for (int i = t; i < rows * IDX_HEADS * IDX_DIM / 4; i += TILE_T) {
+        const int r = i / (IDX_HEADS * IDX_DIM / 4), c = i % (IDX_HEADS * IDX_DIM / 4);
+        *reinterpret_cast<float4*>(qs + r * TILE_QS + 4 * c) = *reinterpret_cast<const float4*>(q_idx + ((size_t) (q0 + r) * IDX_HEADS * IDX_DIM + 4 * c));
+    }
+    for (int it = 0; it < TILE_ITER; ++it) {
+        const int64_t b0 = first + it * TILE_K;
+        if (b0 >= top) break;
+        float4 x[TILE_K * IDX_DIM / 4 / TILE_T];
+#pragma unroll
+        for (int s = 0; s < TILE_K * IDX_DIM / 4 / TILE_T; ++s) {
+            const int i = t + s * TILE_T;
+            const int64_t b = b0 + i / (IDX_DIM / 4);
+            x[s] = b < top ? *reinterpret_cast<const float4*>(pooled + b * IDX_DIM + 4 * (i % (IDX_DIM / 4))) : float4{0, 0, 0, 0};
+        }
+        __syncthreads();   // the last tile's keys are read
+#pragma unroll
+        for (int s = 0; s < TILE_K * IDX_DIM / 4 / TILE_T; ++s) {
+            const int i = t + s * TILE_T;
+            *reinterpret_cast<float4*>(ks + (i / (IDX_DIM / 4)) * TILE_KS + 4 * (i % (IDX_DIM / 4))) = x[s];
+        }
+        __syncthreads();
+        if (b0 + g >= mine) continue;
+        float d[16];
+        tile_sums<0, 1>(qs + qi * TILE_QS, ks + g * TILE_KS, d);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int64_t b = b0 + g + j * (TILE_K / 4);
+            float score = 0.0f;
+#pragma unroll
+            for (int h = 0; h < 4; ++h) score += d[4 * j + h] > 0.0f ? d[4 * j + h] : 0.0f;
+            if (b < mine) out[(q0 + qi) * max_blocks + b] = score;
+        }
+    }
+}
+
 // ---- the same top-k with each query's keys read once: 1,024 threads hold up to TK_PER consecutive blocks' keys in
 // registers (contexts up to 4 * 1024 * TK_PER cells), per-warp histograms, block-wide scans. The selection rule is
 // block_topk_kernel's (radix threshold, ties to the lowest index, cells ascending): identical ids.
@@ -1013,6 +1090,22 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
 }
 }  // namespace
 
+// (Lapilli) The tiles score a prompt's batches on a card without TF32 tensor cores (there qsa_block_scores_tc does).
+static bool tiles_wanted() {
+    static std::atomic<int> cc_major[64];
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    int major = cc_major[dev].load(std::memory_order_acquire);
+    if (major == 0) {
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        cc_major[dev].store(major, std::memory_order_release);
+    }
+    return major == 7;
+}
+
 void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
                       int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks,
                       bool skip_identity) {
@@ -1055,6 +1148,15 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
         return;
     }
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+    if (nq > MQ && active_blocks > 0 && tiles_wanted()) {   // (Lapilli, V100) a prompt's batch: its rows' positions rise
+        const int64_t per = (int64_t) TILE_ITER * TILE_K;
+        block_scores_tile_kernel<<<dim3((unsigned) ((reach + per - 1) / per), (unsigned) ((nq + TILE_Q - 1) / TILE_Q)), TILE_T, 0,
+                                   (cudaStream_t) stream>>>(pooled, q_idx, steps, (int) nq, max_blocks, scores);
+        block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores tiles: %s", cudaGetErrorString(e)); std::exit(1); }
+        return;
+    }
     const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
     block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, dead, q_idx, steps, max_blocks,
                                                                               scores);
