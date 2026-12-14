@@ -71,6 +71,10 @@ private:
 /// exception, which ends here.
 bool copy_mapped(void* dst, const void* src, size_t n);
 
+/// (Lapilli) Whether unbuffered reads of a file lose their speed once the file is mapped: Windows then serves them through the file
+/// cache, one at a time (12,000 rows of an n-gram table a second instead of 670,000). O_DIRECT reads run side by side whoever maps it.
+bool map_slows_direct_reads();
+
 /// Locks [p, p + bytes) of a mapped view into RAM after asking the OS to read it in, and reports how far it got
 /// (see lock_resident). Used for a table that decode touches at random.
 LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress = nullptr);

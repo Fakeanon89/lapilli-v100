@@ -104,17 +104,13 @@ struct TicketState {
     std::vector<std::pair<uint32_t, uint8_t*>> split;  // rows read in two parts: cached from `dst` on collect
 };
 
-// Whether `fetch` brings many rows through a view: on Windows, whose direct reads of a mapped file go through the file cache
-// (O_DIRECT reads run side by side whoever maps it). BASALT_PLE_VIEW=0 or 1 says so on either, to compare.
+// Whether `fetch` brings many rows through a view of the file: where a view slows the direct reads (Windows). BASALT_PLE_VIEW=0 or 1
+// says so on any system, to compare.
 bool view_reads() {
     static const bool on = [] {
         const char* e = std::getenv("BASALT_PLE_VIEW");
         if (e != nullptr && e[0] != 0) return e[0] != '0';
-#ifdef _WIN32
-        return true;
-#else
-        return false;
-#endif
+        return platform::map_slows_direct_reads();
     }();
     return on;
 }

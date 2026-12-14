@@ -205,4 +205,12 @@ LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress) {
 
 #endif
 
+bool map_slows_direct_reads() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
+
 }  // namespace basalt::platform
