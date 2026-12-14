@@ -890,6 +890,22 @@ public:
         return {};
     }
 
+    // (Lapilli) The rows a window keeps go into its session's recurrent state here, as soon as they are known: they wait for it
+    // in the window scratch, where the next window of any session writes its own. Left to the session's next call, they were
+    // lost when its answer ended beside others, and in a round of two windows without drafts (17 slots on a V100): the
+    // conversation went on from its neighbours' rows.
+    Result decode_kept(model::ModelSession* const* sessions, const int* kept, int n) override {
+        for (int i = 0; i < n; ++i) {
+            Session* s = dynamic_cast<Session*>(sessions[i]);
+            if (!s || &s->m_ != &m_) return fail(m_.o.arch + ": the rows of a session of another model");
+            if (s->pend_T_ == 0 || s->committed_ >= 0) continue;   // no window since the last commit
+            if (kept[i] < 0 || kept[i] > s->pend_T_) return fail(m_.o.arch + ": a window does not hold the rows it keeps");
+            if (Result r = s->commit_rows(kept[i], s->pend_T_); !r.ok()) return r;
+            s->committed_ = kept[i];
+        }
+        return {};
+    }
+
     // (Lapilli, V100) the rows dense_mmvq takes in one product: past them a window's products go to iq_mmvq, which reads its
     // activations again for every row (the 27B's gate, 17,408 x 5,120: 142 us for 16 rows on dense_mmvq, 447 on iq_mmvq).
     int batch_rows() const override { return fp4_hardware() ? kBatch : kernels::kDenseMaxRows; }
@@ -1226,6 +1242,7 @@ public:
             const int64_t head[4] = {st_.rope_delta, pos, st_.tail_cell, valid};
             s.head.assign((const uint8_t*) head, (const uint8_t*) head + sizeof head);
         } else {
+            if (!join_commit()) return fail(m_.o.arch + ": a layer split runs on at most 8 cards");
             s.head.assign(kHeadBytes, 0);
         }
         s.regions.clear();
@@ -1261,6 +1278,7 @@ public:
 
     Result running_restored(int64_t pos, const uint8_t* head) override {
         pend_T_ = 0;
+        committed_ = -1;
         int64_t h[4];
         std::memcpy(h, head, sizeof h);
         const int64_t W = block_ ? std::min<int64_t>(m_.w.dflash.window, st_.dctx_cap) : 0;
@@ -1277,7 +1295,7 @@ public:
 
     // No cache to lend: all it holds is state the driver moves to host memory. Both cards' work is finished first.
     Result set_low_memory(bool, int64_t&) override {
-        if (!sync_chain(st_)) return fail(m_.o.arch + ": " + cudaGetErrorString(cudaGetLastError()));
+        if (!join_commit() || !sync_chain(st_)) return fail(m_.o.arch + ": " + cudaGetErrorString(cudaGetLastError()));
         return {};
     }
 
@@ -1325,7 +1343,7 @@ public:
     void kv_trim(int64_t positions) override {
         const core::OnDevice on(m_.dev);
         if (positions <= 0 && !st_.pooled.empty()) {
-            if (!sync_chain(st_)) return;
+            if (!join_commit() || !sync_chain(st_)) return;
             drop_graphs(st_);
         }
         st_.pooled.trim(positions, m_.kv_pool);
@@ -1442,6 +1460,7 @@ public:
             if (!ok) return fail(m_.o.arch + ": a parked conversation has other caches");
         }
         pend_T_ = 0;
+        committed_ = -1;
         return {};
     }
 
@@ -1547,7 +1566,9 @@ private:
     // `defer`: the commit's join is left to the caller (join_commit), which queues work beside it first
     Result settle(int64_t pos, bool defer = false) {
         if (pos == 0) {   // a new conversation: the running state starts empty
+            if (!join_commit()) return fail(m_.o.arch + ": a layer split runs on at most 8 cards");   // (Lapilli) after decode_kept's commit
             pend_T_ = 0;
+            committed_ = -1;
             st_.rope_delta = 0;
             st_.tail_cell = -1;
             st_.tail_pos3[0] = st_.tail_pos3[1] = st_.tail_pos3[2] = 0;
@@ -1572,16 +1593,49 @@ private:
         }
         if (pend_T_ == 0) {
             st_.alt_ready = false;
+            if (!defer && !join_commit()) return fail(m_.o.arch + ": a layer split runs on at most 8 cards");
             if (!each_later_card([&](Model&, SessionState& ss, int) { ss.alt_ready = false; }))
                 return fail(m_.o.arch + ": a layer split runs on at most 8 cards");
             return {};
         }
         const int64_t n = pos - pend_pos_;
-        pend_T_ = std::max(pend_T_, 0);
-        const int T = pend_T_;
+        const int T = pend_T_, committed = committed_;
         pend_T_ = 0;
-        if (n < 0 || n > T) return fail(m_.o.arch + ": position " + std::to_string((long long) pos) + " is not reachable from the last window");
+        committed_ = -1;
+        if (committed >= 0 ? n != committed : n < 0 || n > T)
+            return fail(m_.o.arch + ": position " + std::to_string((long long) pos) + " is not reachable from the last window");
+        if (committed < 0)
+            if (Result r = commit_rows((int) n, T); !r.ok()) return r;
         wide_ = n >= std::max(2, m_.w.dflash.block - 2);
+        if (commit_pending_ && !defer && !join_commit()) return fail(m_.o.arch + ": a layer split runs on at most 8 cards");
+        if (block_ && n > 0) {   // the kept rows become the block drafter's context
+            std::string err;
+            if (!block_ctx_window(m_, st_, (int) n, pend_pos_, err)) return fail(err);
+        }
+        if (drafter_ && n > 0 && hist_out_ != nullptr) {   // the batched settle runs the history for several sessions at once
+            *hist_out_ = {&st_, (int) n, pend_pos_, st_.tail_cell == pend_pos_ - 1,
+                          {st_.tail_pos3[0], st_.tail_pos3[1], st_.tail_pos3[2]}};
+            st_.tail_cell = pend_pos_ + n - 1;   // (the tail row moves once the batch has run)
+            st_.tail_pos3[0] = st_.tail_pos3[1] = st_.tail_pos3[2] = (int32_t) (st_.tail_cell + st_.rope_delta);
+            return {};
+        }
+        if (drafter_ && n > 0) {
+            // the drafter's history: the waiting row with the window's first token, then each kept row with the next
+            std::string err;
+            if (st_.tail_cell == pend_pos_ - 1 &&
+                !mtp_window(m_, st_, st_.tail, st_.win_tok, 1, pend_pos_ - 1, nullptr, nullptr, err, st_.tail_pos3))
+                return fail(err);
+            if (n > 1 && !mtp_window(m_, st_, st_.hid, st_.win_tok + 1, (int) n - 1, pend_pos_, nullptr, nullptr, err)) return fail(err);
+            cudaMemcpyAsync(st_.tail, st_.hid + (size_t) (n - 1) * g_.n_embd, (size_t) g_.n_embd * sizeof(float),
+                            cudaMemcpyDeviceToDevice, st_.stream);
+            st_.tail_cell = pend_pos_ + n - 1;
+            st_.tail_pos3[0] = st_.tail_pos3[1] = st_.tail_pos3[2] = (int32_t) (st_.tail_cell + st_.rope_delta);
+        }
+        return {};
+    }
+
+    // The first n of the last window's T rows into the recurrent state, on the side streams (join_commit joins them).
+    Result commit_rows(int n, int T) {
         // a one-row window wrote the state after the row into the other buffer; keeping the row swaps it in
         const bool keep_row = T == 1 && n == 1;
         const auto take_row = [&](SessionState& s) {
@@ -1617,30 +1671,6 @@ private:
                 commit_pending_ = true;
             }
         })) return fail(m_.o.arch + ": a layer split runs on at most 8 cards");
-        if (commit_pending_ && !defer && !join_commit()) return fail(m_.o.arch + ": a layer split runs on at most 8 cards");
-        if (block_ && n > 0) {   // the kept rows become the block drafter's context
-            std::string err;
-            if (!block_ctx_window(m_, st_, (int) n, pend_pos_, err)) return fail(err);
-        }
-        if (drafter_ && n > 0 && hist_out_ != nullptr) {   // the batched settle runs the history for several sessions at once
-            *hist_out_ = {&st_, (int) n, pend_pos_, st_.tail_cell == pend_pos_ - 1,
-                          {st_.tail_pos3[0], st_.tail_pos3[1], st_.tail_pos3[2]}};
-            st_.tail_cell = pend_pos_ + n - 1;   // (the tail row moves once the batch has run)
-            st_.tail_pos3[0] = st_.tail_pos3[1] = st_.tail_pos3[2] = (int32_t) (st_.tail_cell + st_.rope_delta);
-            return {};
-        }
-        if (drafter_ && n > 0) {
-            // the drafter's history: the waiting row with the window's first token, then each kept row with the next
-            std::string err;
-            if (st_.tail_cell == pend_pos_ - 1 &&
-                !mtp_window(m_, st_, st_.tail, st_.win_tok, 1, pend_pos_ - 1, nullptr, nullptr, err, st_.tail_pos3))
-                return fail(err);
-            if (n > 1 && !mtp_window(m_, st_, st_.hid, st_.win_tok + 1, (int) n - 1, pend_pos_, nullptr, nullptr, err)) return fail(err);
-            cudaMemcpyAsync(st_.tail, st_.hid + (size_t) (n - 1) * g_.n_embd, (size_t) g_.n_embd * sizeof(float),
-                            cudaMemcpyDeviceToDevice, st_.stream);
-            st_.tail_cell = pend_pos_ + n - 1;
-            st_.tail_pos3[0] = st_.tail_pos3[1] = st_.tail_pos3[2] = (int32_t) (st_.tail_cell + st_.rope_delta);
-        }
         return {};
     }
 
@@ -1759,6 +1789,7 @@ private:
     bool wide_ = false;            // the last settled window kept most of a block (block - 2 rows or more)
     int64_t pend_pos_ = 0;
     int pend_T_ = 0;
+    int committed_ = -1;           // (Lapilli) of those rows, the ones decode_kept put in the recurrent state (-1: not yet)
     kernels::SamplerParams sampling_{};
     bool bias_on_ = false;
     int history_len_ = 0;

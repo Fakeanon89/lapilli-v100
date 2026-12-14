@@ -100,7 +100,8 @@ struct WindowScratch {
     float* rq = nullptr;
     float* gab = nullptr;                        // its GDN gates (dec_gdn_gates): alpha [rows][h_v], then beta
     // a window's GDN rows per layer until each session's commit ([layer][kBatch][...]): a session's rows start at its
-    // SessionState::rec_row (a window commits before the next one runs, so no session holds rows of its own)
+    // SessionState::rec_row (a window commits before the next one runs, so no session holds rows of its own: (Lapilli) at
+    // ModelSession::decode_kept, since the next window may be another session's)
     float *rec_qkv = nullptr, *rec_h = nullptr, *rec_gate = nullptr, *rec_beta = nullptr;
     BatchTable* btab = nullptr;
     // the block drafter's: its rows' q, k, v, attention and convolution coefficients, the selector's projection

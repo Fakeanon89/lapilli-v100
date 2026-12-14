@@ -30,7 +30,8 @@ one batching path, no model-specific batching mode.
   session ends exactly as after its own `decode_window(reqs[i])`: its picks, its last logits, its drafter's context.
 - **`decode_kept(sessions, kept, n)`**, after the accept and before any drafts: the rows each window keeps. A model that
   settles a window's state at once (a verifier that rolls the rejected rows back) commits here; by default the next
-  window's position says it.
+  window's position says it. A model whose rows wait for their commit in scratch its sessions share (the dense stack's GDN
+  rows) must commit here: the next window of any session writes over them, and a session that ended its answer has no next one.
 - **`draft_batch(peers, anchors, pos, n, count)`** starts the drafts of several sessions in one pass where the drafter can
   (the default runs them in turn).
 
