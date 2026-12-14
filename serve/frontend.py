@@ -776,6 +776,17 @@ def pin_billing_stamp(system: str) -> str:
     return "".join(s)
 
 
+def _tools_found(content):
+    """(Lapilli) A tool result whose `tool_reference` blocks, what a client's tool search answers, are said in words. The
+    client adds the tools they name to the request's, and the template writes those at the prompt's head: without a word
+    here the model reads an empty result and takes the search for a failure."""
+    found = [p for p in content if isinstance(p, dict) and p.get("type") == "tool_reference"] if isinstance(content, list) else []
+    if not found:
+        return content
+    said = "\n".join(f"The tool {p.get('tool_name')} is loaded: it is in your list of tools now, and you can call it." for p in found)
+    return [p for p in content if p not in found] + [{"type": "text", "text": said}]
+
+
 def anthropic_to_messages(req: dict, think_unasked: bool = True) -> tuple[list[dict], list[dict] | None, dict]:
     """Anthropic Messages -> (template messages, tools, kwargs). `think_unasked`: a request that asks nothing about
     thinking gets the template default; False renders it without thinking."""
@@ -814,7 +825,7 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True) -> tuple[list[d
                 calls.append({"function": {"name": block.get("name"), "arguments": block.get("input") or {}},
                               "_call_id": block.get("id")})
             elif kind == "tool_result":
-                messages.append({"role": "tool", "content": _parts_of(block.get("content")),
+                messages.append({"role": "tool", "content": _parts_of(_tools_found(block.get("content"))),
                                  "_call_id": block.get("tool_use_id")})
         if parts or calls or reasoning:
             out = {"role": role, "content": _parts_of(parts)}

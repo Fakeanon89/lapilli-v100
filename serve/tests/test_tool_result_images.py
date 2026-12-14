@@ -468,6 +468,23 @@ class LiteralMarkers(Base):
         self.assertNotIn("<tool_response>", marked[0]["content"][0]["text"])
 
 
+class ToolSearchResult(unittest.TestCase):
+    """(Lapilli) What Claude Code answers its own tool search with: blocks that name tools, no text."""
+
+    def test_the_result_says_which_tools_are_loaded(self):
+        def messages(*blocks):
+            return anthropic_to_messages({"messages": [
+                {"role": "user", "content": "read the page"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "ToolSearch", "input": {"query": "fetch"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": list(blocks)}]}]})[0]
+        ref = [{"type": "tool_reference", "tool_name": n} for n in ("WebFetch", "mcp__files__read")]
+        one = "The tool WebFetch is loaded: it is in your list of tools now, and you can call it."
+        self.assertEqual(messages(ref[0])[-1], {"role": "tool", "content": one})
+        self.assertEqual(messages(*ref)[-1]["content"], one + "\n" + one.replace("WebFetch", "mcp__files__read"))
+        self.assertEqual(messages({"type": "text", "text": "2 found.\n"}, ref[0])[-1]["content"], "2 found.\n" + one)
+        self.assertEqual(messages({"type": "text", "text": "none"})[-1]["content"], "none")
+
+
 class AnthropicToolResultOrdering(unittest.TestCase):
     """anthropic_to_messages preserves call IDs and reorders parallel tool_result blocks."""
 
