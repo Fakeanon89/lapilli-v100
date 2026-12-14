@@ -54,22 +54,21 @@ Flow Request::read_prompt() {
     req_sp.counter = 0;
     if (const Flow flow = set_sampling(); flow != Flow::proceed) return flow;
     cancelled = false;
-    // The prompt is read in two parts when it has a turn boundary past `resume`: up to the last <|im_start|>
-    // (the conversation so far), a checkpoint there, then the new turn's header.  The next request of the same
-    // chat renders the same history - but not always the same header or the thinking of this reply - so that
-    // checkpoint is the one it reuses.
+    // The prompt is read in two parts when it has a turn boundary past `resume` (turn_boundary): up to the conversation
+    // so far, a checkpoint there, then the rest - the new turn's header (the last <|im_start|>), or a session model's last
+    // token where the template writes no header.  The next request of the same chat renders the same history - but not
+    // always the same header or the thinking of this reply - so that checkpoint is the one it reuses.
     // The ids past `reply=N` are the reply this request continues (a thinking budget closed, the reply goes on): no turn
     // begins in them, and a checkpoint there would push out the turn boundary the next turn of the chat needs.
     const int64_t turn_end = req_reply > 0 && req_reply < n ? req_reply : n;
-    turn_at = -1;
-    if (runtime_.o.prompt_cache > 0 && runtime_.o.turn_token >= 0)
-        for (int64_t i = turn_end - 1; i > resume; --i)
-            if (ids[(size_t) i] == runtime_.o.turn_token) { turn_at = i; break; }
-    // (Lapilli) a template that writes the reply's first tokens another way once the reply is over (head=K): the checkpoint
-    // goes before them
+    // (Lapilli) a template that writes the reply's first tokens another way once the reply is over: the server says how many of the
+    // prompt's last tokens those are (head=K), and the checkpoint goes before them.  Otherwise it goes before a session model's last
+    // token, in a reply's header too: the next turn then reads the fewest tokens again (so no reply role is named here).
     head_at = turn_checkpoint_at_last_token() && turn_end == n ? reply_head_at(n, req_head, kReplyHeadMin) : -1;
-    const int64_t turn_stop = head_at >= 0 ? head_at : turn_end - 1;
-    if (runtime_.o.prompt_cache > 0 && turn_checkpoint_at_last_token() && turn_stop > resume) turn_at = turn_stop;
+    turn_at = runtime_.o.prompt_cache > 0 ? turn_boundary(ids, turn_end, resume, runtime_.o.turn_token, -1,
+                                                          turn_checkpoint_at_last_token() && head_at < 0)
+                                          : -1;
+    if (runtime_.o.prompt_cache > 0 && head_at > resume) turn_at = head_at;
     // (opt-in) a short turn of --tail-role-token's role right before the new assistant turn (the server's
     // trailing reasoning-effort turn) stays out of the checkpoint, so the next request - another effort, or the
     // next turn of the chat - finds the conversation without it

@@ -1178,6 +1178,7 @@ static_assert(sizeof(MapBytes) == sizeof(CUtensorMap), "a map argument is the de
 struct Maps {
     MapBytes w[kMaxBatch];
 };
+static_assert(sizeof(CUtensorMap) == 16 * sizeof(unsigned long long), "a map slot is the descriptor's size");
 
 struct Args {
     const uint8_t* blob[kMaxBatch];

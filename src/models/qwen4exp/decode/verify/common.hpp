@@ -72,14 +72,6 @@ void note_fallback(const char* what, int a, int b);
 // and its commit is the conv history alone; Flash-Next's width keeps its own batch path
 inline bool batch_gdn_in_place(int64_t n_embd) { return n_embd == 2048; }
 void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int n_in, int n_out, int n, void* s);
-/// (Lapilli) A window of more than eight rows rounds its activations a second time, to one int8 scale a token (w8a8_quantize), for the
-/// products of int8 rows (a pack's dense_i8 section).  Not for a pack without one: its products read the q8_1 rows.
-inline bool wide_i8(int64_t n, std::initializer_list<const WeightRef*> reads) {
-    if (n > 8)
-        for (const WeightRef* w : reads)
-            if (w->native_type == kernels::kNativeI8Row) return true;
-    return false;
-}
 double card_bandwidth(int dev);
 
 }  // namespace basalt::core::verify_detail

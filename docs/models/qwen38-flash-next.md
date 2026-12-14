@@ -24,8 +24,9 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
   ([precision](../precision/qwen38-flash-next.md#measured-costs)).
 - **Experts:** the main card's cache holds the most routed ones, system RAM the rest, and an adaptive tier moves them as the
   conversation changes ([adaptive tier](../configuration/adaptive.md)).
-- **RAM:** before the RAM copy, the checkpoint blocks of every slot are allocated (page-locked, so a checkpoint saves and
-  restores at link speed and a save runs beside the first decode window) and the RAM of the page-locked prompt buffers
+- **RAM:** before the RAM copy, the checkpoint blocks of one conversation (`--prompt-cache` and one for a save) are allocated
+  (page-locked, so a checkpoint saves and restores at link speed and a save runs beside the first decode window); the other
+  slots' blocks come after the load, from the RAM the copy leaves above the reserve. The RAM of the page-locked prompt buffers
   is held: the PLE rows at the largest chunk, a split's hand-offs, and the peer's prompt layers' weights, hand-offs and staging.
   Each buffer takes its held RAM when it is made; what none takes goes back before the top-up. The copy then leaves
   `--ram-reserve-mib` free beside the driver's page tracking (`RAM floor X GiB of N GiB free` when experts stay on the SSD).
@@ -48,8 +49,12 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
 
 ## Long prompts
 
-- `--prefill auto` reads up to 16,384 tokens per chunk (32,768 for NVFP4). Of the experts in RAM the CPU computes as many as it can
-  while the link carries the others, by their cost on this machine (`--prefill-cpu-share` sets a fixed share).
+- `--prefill auto` reads a long prompt in the fewest equal chunks under a cap, 32,768 tokens by default (`--prefill auto:65536` raises
+  it). On one card that holds every expert in VRAM the cap is 16,384 tokens: a longer chunk's expert-cache loan costs more to refill
+  over PCIe than it saves; experts under 1.5 MiB have that cap too. When experts stream from RAM, or the cards run in `gpu-mode peer`
+  or a layer split, every chunk streams the experts again, so fewer, longer ones read faster. What the expert cache can lend a chunk can
+  lower it. Of the experts in RAM the CPU computes as many as it can while the link carries the others, by their cost on this machine
+  (`--prefill-cpu-share` sets a fixed share).
 - A fresh part of 64 tokens or fewer goes through decode windows (`--short-read`).
 - With `gpu-mode peer` the main card reads every layer, a chunk of more than 2,048 tokens in two halves one step apart (Lapilli): while it computes one, the other's
   experts cross the link, and the second card and the CPU compute theirs ([GPUs](../configuration/gpus.md#peer-mode)).

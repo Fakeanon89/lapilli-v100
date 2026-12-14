@@ -83,7 +83,10 @@ public:
             bs.resize((size_t) o.batch);
             slot_sampling.resize((size_t) o.batch);
         }
-        conversations.emplace((size_t) o.conversation_cache_mib << 20, (size_t) o.conversation_cache_slots);
+        conversations.emplace((size_t) o.conversation_cache_mib << 20, (size_t) o.conversation_cache_slots,
+                              o.conversation_cache_eviction == CommonOptions::ConversationEviction::Value);
+        if (o.conversation_cache_mib > 0 && o.conversation_cache_eviction == CommonOptions::ConversationEviction::Value)
+            basalt::log::info("basalt serve", "conversation cache: value eviction, the least expected prefill saved per MiB kept leaves first");
         if (o.conversation_cache_disk_mib > 0) {
             const auto t0 = Clock::now();
             std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
@@ -721,8 +724,10 @@ public:
                                (long long) o.checkpoint_pool_mib, (bytes + (1u << 20) - 1) >> 20);
             return false;
         }
-        // The pool is pinned before the models' tiers are sized: cap it by the host RAM that exists, less what a request
-        // and a deferred save still need after it.
+        // The blocks a model's load reserved before its RAM tiers read the free memory (the solo chain's, so a RAM copy
+        // plans beside them) are the pool's first; the rest take what the load left: the host RAM that exists, less what
+        // a request and a deferred save still need after it.
+        const size_t held = basalt::core::CheckpointBytes::allocator_type::reserved_bytes() / bytes;
         bool known = false;
         const uint64_t budget = basalt::platform::ram_budget(&known);
         const uint64_t reserve_ram = basalt::platform::ram_reserve();
@@ -731,7 +736,7 @@ public:
         size_t pool = asked;
         if (known) {
             const uint64_t allowed = budget > headroom ? budget - headroom : 0;
-            const uint64_t fit = allowed / bytes;   // one block stays for the save in flight
+            const uint64_t fit = held + allowed / bytes;   // one block stays for the save in flight
             pool = fit > 1 ? (size_t) std::min<uint64_t>(asked, fit - 1) : 0;
         }
         size_t pinned = 0;
@@ -743,7 +748,8 @@ public:
                                (unsigned long long) (reserve_ram >> 20), (long long) o.checkpoint_pool_mib);
             check_pool = 0;
             check_bytes = 0;
-        } else if (!basalt::core::CheckpointBytes::allocator_type::reserve(bytes, pool + 1, &basalt::core::kCheckpointPin)) {
+        } else if (pool + 1 > held &&
+                   !basalt::core::CheckpointBytes::allocator_type::reserve(bytes, pool + 1 - held, &basalt::core::kCheckpointPin)) {
             basalt::log::warn("basalt serve", "checkpoint blocks not reserved: out of host memory");
         } else {
             check_pool = pool;
@@ -953,14 +959,15 @@ public:
     }
     /// Before slot `b` reads `tokens` prompt tokens: while the read lacks room for buffers of its own (prompt_room_wanted),
     /// idle conversations other than b's leave VRAM, the longest idle first - a read without that room borrows the
-    /// experts' and gives them back after it, which costs more than parking cached KV.
+    /// experts' and gives them back after it, which costs more than parking cached KV. As in pool_yield, one neither RAM
+    /// nor the disk tier keeps stays (pool_park's yield): its next turn would read it all again.
     void pool_yield_read(int b, int64_t tokens) {
         basalt::model::ModelSession& s = *sessions_[(size_t) b];
         if (s.prompt_room_wanted(tokens) == 0) return;
         int parked = 0;
         for (const auto& it : pool_idle(b, b != 0)) {
-            if (park_refused(it.second)) continue;   // (Lapilli) one that no tier keeps stays
-            if (pool_park(it.second, true)) ++parked;
+            if (park_refused(it.second) || !pool_park(it.second, true)) continue;
+            ++parked;
             if (s.prompt_room_wanted(tokens) == 0) break;
         }
         if (parked > 0)
