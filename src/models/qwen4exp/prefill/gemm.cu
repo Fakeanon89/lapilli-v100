@@ -44,13 +44,10 @@ void note(cublasStatus_t s, const char* what) {
 }
 
 
-// BF16 bits to FP16 through Basalt's own f16_from_f32 (f16_bits.hpp): a finite value saturated at +-65504 (exact for |x|
-// in [2^-14, 65504]; smaller ones become subnormal), a NaN or an inf kept as is
+// BF16 bits to FP16 (f16_bits.hpp, f16_from_bf16)
 __global__ void bf16_to_f16_kernel(const uint16_t* __restrict__ in, uint16_t* __restrict__ out, int64_t n) {
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x) {
-        const float v = __uint_as_float((uint32_t) in[i] << 16);
-        out[i] = basalt::kernels::f16_from_f32(isfinite(v) ? fminf(fmaxf(v, -65504.0f), 65504.0f) : v);
-    }
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
+        out[i] = basalt::kernels::f16_from_bf16(in[i]);
 }
 void bf16_to_f16(const uint16_t* in, void* out, int64_t n, void* stream) {
     if (n <= 0) return;
@@ -616,6 +613,8 @@ void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, siz
     workspace_ = workspace;
     ws_bytes_ = ws_bytes;
     cublasSetWorkspace((cublasHandle_t) handle_, workspace_, ws_bytes);
+    f16_rows_.clear();   // other buffers may start where those rows lay
+    kept_.start(false);
 }
 
 bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
@@ -672,21 +671,67 @@ bool Gemm::f16_images(int64_t w_elems, int64_t x_elems) {
     return !f16_failed_;
 }
 
+// Where the image of a product's weights goes: the scratch, where it may still be (`ready`; if not, the caller converts W there next),
+// or, when that is too small for it or holds W itself, memory of its own.
+uint16_t* Gemm::w_image(const uint16_t* W, int64_t elems, bool& ready) {
+    ready = false;
+    const bool inside = W >= scratch_ && W < scratch_ + scratch_elems_;
+    if (scratch_ != nullptr && elems <= scratch_elems_ && !inside) {
+        const KeptWeights::Place p = kept_.of(W, elems, scratch_elems_);
+        ready = p.ready;
+        return scratch_ + p.at;
+    }
+    return f16_images(elems, 0) ? (uint16_t*) wh_ : nullptr;
+}
+
+bool Gemm::takes_f16_rows(int64_t w_elems) {
+    if (!bf16_as_f16_here()) return false;
+    return (scratch_ != nullptr && w_elems <= scratch_elems_) || f16_images(w_elems, 0);
+}
+
+void Gemm::keep_weights(bool keep) { kept_.start(keep); }
+
+void Gemm::rows_at(const uint16_t* X, bool f16) {
+    if (f16_rows_.set(X, f16)) return;
+    basalt::log::error("basalt", "prefill gemm: too many buffers of FP16 rows");
+    std::exit(1);
+}
+
+// The product on the FP16 images, W's at `wh`: X's rows are images too, or become some block by block. Rows that came as images
+// (rows_at) take the same blocks: a shape with no pinned algorithm gets cuBLAS's choice for the launch's width, and its bits with
+// it. False when the blocks' images have no room: nothing was launched.
+bool Gemm::image_product(const uint16_t* X, Rows rows, const uint16_t* wh, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
+                         float beta) {
+    const int64_t rb = rows == Rows::Whole ? T : std::max<int64_t>(1, std::min<int64_t>(T, kF16RowElems / K));
+    if (rows == Rows::Bf16 && !f16_images(0, rb * K)) return false;
+    for (int64_t r0 = 0; r0 < T; r0 += rb) {
+        const int64_t tb = std::min<int64_t>(rb, T - r0);
+        const uint16_t* x = X + (size_t) r0 * (size_t) K;
+        if (rows == Rows::Bf16) {
+            bf16_to_f16(x, xh_, tb * K, stream_);
+            x = (const uint16_t*) xh_;
+        }
+        f16(x, wh, Y + (size_t) r0 * (size_t) ldy, tb, N, K, ldy, beta);
+    }
+    return true;
+}
+
 void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
-                float beta) {
+                float beta, bool x_f16) {
     if (T <= 0 || N <= 0) return;
     if (ldy <= 0) ldy = N;
-    if (K > 0 && bf16_as_f16_here()) {   // Volta: the tensor cores, through FP16 images of W and of X's row blocks
-        const int64_t rb = std::max<int64_t>(1, std::min<int64_t>(T, kF16RowElems / K));
-        if (f16_images(N * K, rb * K)) {
-            bf16_to_f16(W, wh_, N * K, stream_);
-            for (int64_t r0 = 0; r0 < T; r0 += rb) {
-                const int64_t tb = std::min<int64_t>(rb, T - r0);
-                bf16_to_f16(X + (size_t) r0 * (size_t) K, xh_, tb * K, stream_);
-                f16((const uint16_t*) xh_, (const uint16_t*) wh_, Y + (size_t) r0 * (size_t) ldy, tb, N, K, ldy, beta);
-            }
-            return;
+    const Rows rows = rows_of(X, x_f16);
+    // Volta: the tensor cores, through FP16 images of W and of X's rows. X's room first: a place w_image gives is written at once.
+    if (K > 0 && bf16_as_f16_here() && (rows != Rows::Bf16 || f16_images(0, std::min<int64_t>(T * K, kF16RowElems)))) {
+        bool ready = false;
+        if (uint16_t* const wh = w_image(W, N * K, ready); wh != nullptr) {
+            if (!ready) bf16_to_f16(W, wh, N * K, stream_);
+            if (image_product(X, rows, wh, Y, T, N, K, ldy, beta)) return;
         }
+    }
+    if (rows != Rows::Bf16) {   // the caller asked takes_f16_rows for these weights first
+        basalt::log::error("basalt", "prefill gemm: FP16 rows for a product that has no FP16 image of its weights");
+        std::exit(1);
     }
     product(CUDA_R_16BF, X, W, Y, T, N, K, ldy, beta, "cublasGemmEx");
 }
@@ -731,7 +776,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
        what);
 }
 
-void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy, bool x_f16) {
     basalt::kernels::Hc8View v;
     if (basalt::kernels::hc8_view(W, v) && v.owned) {
         if (v.rows != N || v.cols != K) {
@@ -745,22 +790,42 @@ void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int
             basalt::log::error("basalt", "prefill gemm: no scratch for an 8-bit matrix (K=%lld)", (long long) K);
             std::exit(1);
         }
+        // (Lapilli, V100) the copy's FP16 image in one pass, rather than its BF16 rows and then theirs
+        const Rows as = rows_of(X, x_f16);
+        const bool image = bf16_as_f16_here() && (as != Rows::Bf16 || f16_images(0, std::min<int64_t>(T * K, kF16RowElems)));
+        uint16_t* const w = scratch_ + kept_.passing(rows * K, scratch_elems_);
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = std::min<int64_t>(rows, N - r0);
-            basalt::kernels::hc8_dequant_bf16(v, r0, n, scratch_, stream_);
-            bf16(X, scratch_, Y + r0, T, n, K, ldy);
+            if (image) {
+                basalt::kernels::hc8_dequant_f16(v, r0, n, w, stream_);
+                if (image_product(X, as, w, Y + r0, T, n, K, ldy, 0.0f)) continue;
+            }
+            basalt::kernels::hc8_dequant_bf16(v, r0, n, w, stream_);
+            bf16(X, w, Y + r0, T, n, K, ldy, 0.0f, x_f16);
         }
         return;
     }
-    bf16(X, W, Y, T, N, K, ldy);
+    bf16(X, W, Y, T, N, K, ldy, 0.0f, x_f16);
 }
 
 const uint16_t* Gemm::bf16_rows(const uint16_t* W, int64_t N, int64_t K) {
     basalt::kernels::Hc8View v;
     if (!basalt::kernels::hc8_view(W, v) || !v.owned) return W;
     if (v.rows != N || v.cols != K || scratch_ == nullptr || N * K > scratch_elems_) return nullptr;
-    basalt::kernels::hc8_dequant_bf16(v, 0, N, scratch_, stream_);
-    return scratch_;
+    uint16_t* const w = scratch_ + kept_.passing(N * K, scratch_elems_);
+    basalt::kernels::hc8_dequant_bf16(v, 0, N, w, stream_);
+    return w;
+}
+
+const uint16_t* Gemm::f16_rows(const uint16_t* W, int64_t N, int64_t K) {
+    if (!bf16_as_f16_here() || scratch_ == nullptr || N * K > scratch_elems_) return nullptr;
+    basalt::kernels::Hc8View v;
+    const bool copy = basalt::kernels::hc8_view(W, v) && v.owned;
+    if (copy && (v.rows != N || v.cols != K)) return nullptr;
+    uint16_t* const w = scratch_ + kept_.passing(N * K, scratch_elems_);
+    if (copy) basalt::kernels::hc8_dequant_f16(v, 0, N, w, stream_);
+    else bf16_to_f16(W, w, N * K, stream_);
+    return w;
 }
 
 void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
@@ -777,6 +842,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         const int64_t rows = scratch_elems_ / K;
         if (rows <= 0) { basalt::log::error("basalt", "prefill gemm: scratch too small for K=%lld", (long long) K); std::exit(1); }
         if (ldy <= 0) ldy = N;
+        (void) kept_.passing(scratch_elems_, scratch_elems_);   // the slices take all of it
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = (N - r0 < rows) ? N - r0 : rows;
             basalt::kernels::dequant_f16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
@@ -784,8 +850,10 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         }
         return;
     }
-    basalt::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, scratch_, stream_);
-    f16(X, scratch_, Y, T, N, K, ldy, beta);
+    const KeptWeights::Place p = kept_.of(W_blocks, N * K, scratch_elems_);
+    uint16_t* const w = scratch_ + p.at;
+    if (!p.ready) basalt::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, w, stream_);
+    f16(X, w, Y, T, N, K, ldy, beta);
 }
 
 }  // namespace basalt::prefill

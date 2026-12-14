@@ -8,11 +8,13 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 #include <vector>
 #include <future>
@@ -81,22 +83,40 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_mark() {
 }
 
 // once the CPU's experts are known and the peer's activations are on their way: the layer's activations, if the CPU takes any
+// (Lapilli) - those of its experts' tokens alone, when the tables are in mapped memory: a kernel writes them where the CPU reads
 bool Prefill::Run::Chunk::Experts::Group::cpu_download_late() {
     if (cpu_maybe && rows_cpu > 0) {
-        const size_t want = (size_t) T * N;
+        int64_t few = 0;
+        if (grp_mapped) {
+            int32_t* const list = m.grp_host + m.grp_need;
+            m.cpu_at.assign((size_t) T, -1);
+            for (int64_t r = T * K - rows_cpu; r < T * K; ++r) {   // the CPU's rows are the last ones (group)
+                const int32_t tk = src_h[(size_t) r];
+                if (m.cpu_at[(size_t) tk] >= 0) continue;
+                m.cpu_at[(size_t) tk] = (int32_t) few;
+                list[few++] = tk;
+            }
+        }
+        const size_t want = (size_t) (grp_mapped ? few : T) * N;
         if (m.cpu_x_n < want) {
+            if (m.cpu_s) cudaStreamSynchronize(m.cpu_s);
             if (m.cpu_x) cudaFreeHost(m.cpu_x);
             m.cpu_x = nullptr;
             m.cpu_x_n = 0;
-            if (cudaHostAlloc((void**) &m.cpu_x, want * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+            const size_t cap = std::min((size_t) T * N, grp_mapped ? want * 2 : want);   // headroom: few reallocations
+            if (cudaHostAlloc((void**) &m.cpu_x, cap * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
                 err = "prefill: cannot allocate the CPU experts' activations";
                 return false;
             }
-            m.cpu_x_n = want;
+            m.cpu_x_n = cap;
         }
-        cudaStreamWaitEvent(m.cpu_s, m.cpu_ev_in, 0);
-        if (peer_now && ppc != nullptr && ppc->share) ppc->share->wait_activations(m.cpu_s);
-        cudaMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cpu_s);
+        if (!chunk.laned) cudaStreamWaitEvent(m.cpu_s, m.cpu_ev_in, 0);   // a lane's are ready: its routing came behind them
+        if (grp_mapped) {
+            kernels::rows_to_mapped(m.cpu_x, m.mixed, m.grp_dev + m.grp_need, few, N, m.cpu_s);
+        } else {
+            if (peer_now && ppc != nullptr && ppc->share) ppc->share->wait_activations(m.cpu_s);
+            cudaMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cpu_s);
+        }
         cudaEventRecord(m.cpu_ev_x, m.cpu_s);
     }
     return true;
@@ -108,20 +128,37 @@ void Prefill::Run::Chunk::Experts::Group::cpu_select() {
         // share at which the CPU and the GPU's streaming end together.  "Outside" is the cache's own table, not
         // the residency of this read: the slots a read lends, and which lent experts keep a RAM copy, follow its
         // loan (its chunk, the K/V mode's staging), and the CPU rounds an expert differently from the GPU.
+        // (Lapilli) By cost, when it is known (cpu_balance.hpp), and then of any number of rows: the layer waits for the link and
+        // for the CPU.  Not those copied ahead.  Of a chunk in two lanes, those of few rows only: the link works while the main
+        // card computes the other lane, and every row the CPU gives back takes that card a moment.
+        const CpuCosts& costs = m.cpu_costs;
+        const int32_t most = costs.known() && !chunk.laned ? INT32_MAX : basalt::kernels::cpu::MAXT;
+        const bool ahead = costs.known() && ahead_n > 0 && m.ahead_layer[l & 1] == l;
+        double link_us = 0;
         std::vector<std::pair<int32_t, int32_t>> cand;   // (rows, expert)
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             const int32_t c = m.cnt[(size_t) e];
+            // (Lapilli) one whose slot this read borrowed comes over the link too, before the CPU's are done
+            if (c > 0 && m.cache && m.cache->slot_of(l, e) >= 0 && m.host_res && m.host_res[(size_t) l * m.g->n_expert + e] < 0 &&
+                (on_peer.empty() || !on_peer[(size_t) e]))
+                link_us += costs.blob;
             if (c == 0 || (m.cache && m.cache->slot_of(l, e) >= 0) || (!on_peer.empty() && on_peer[(size_t) e]) ||
                 (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)))
                 continue;
             ++n_stream;
             int fd = -1;
             uint64_t fo = 0;
-            if (c <= basalt::kernels::cpu::MAXT && (m.src->pinned(l, e) || !m.src->file_extent(l, e, fd, fo)))
+            if (c <= most && !(ahead && m.ahead_slot[l & 1][(size_t) e] >= 0) && (m.src->pinned(l, e) || !m.src->file_extent(l, e, fd, fo)))
                 cand.emplace_back(c, e);
+            else link_us += costs.blob;
         }
         std::sort(cand.begin(), cand.end());
-        const size_t take = std::min(cand.size(), (size_t) std::llround(m.cpu_share_now * (double) n_stream));
+        size_t take = std::min(cand.size(), (size_t) std::llround(m.cpu_share_now * (double) n_stream));
+        if (costs.known()) {
+            std::vector<int32_t> rows;
+            for (const auto& c : cand) rows.push_back(c.first);
+            take = cpu_takes(costs, rows, link_us, chunk.laned);
+        }
         if (take > 0) {
             on_cpu.assign((size_t) m.g->n_expert, 0);
             for (size_t i = 0; i < take; ++i) {
@@ -161,32 +198,38 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         const size_t act_stride = kc::native_act_stride();   // an EXL3 layer's activation is its floats
         if (!q2 && m.cpu_nact.size() < (size_t) T * act_stride) m.cpu_nact.resize((size_t) T * act_stride);
         // the jobs are built here: the source's blob() is not for two threads at once
+        const bool packed = grp_mapped && (cpu_late_on() || chunk.laned);   // cpu_download_late's rows: cpu_at's order
         m.cpu_need.assign((size_t) T, 0);   // the tokens the CPU's experts read
         m.cpu_jobs.clear();
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             if (!on_cpu[(size_t) e]) continue;
-            kc::ExpertJobMulti j;
-            j.blob = m.src->blob(l, e);
-            if (j.blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
-            j.nt = m.cnt[(size_t) e];
-            for (int r = 0; r < j.nt; ++r) {
-                const int64_t pr = (int64_t) m.off[(size_t) e] + r;
-                const int32_t tk = src_h[(size_t) pr];
-                m.cpu_need[(size_t) tk] = 1;
-                if (q2) j.act[r] = &m.cpu_actq[(size_t) tk];
-                else j.nact[r] = m.cpu_nact.data() + (size_t) tk * act_stride;
-                j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+            const uint8_t* const blob = m.src->blob(l, e);
+            if (blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
+            for (int32_t done = 0; done < m.cnt[(size_t) e];) {   // (Lapilli) more rows than a job takes: the next jobs are the same expert's
+                kc::ExpertJobMulti j;
+                j.blob = blob;
+                j.nt = std::min<int32_t>(kc::MAXT, m.cnt[(size_t) e] - done);
+                for (int r = 0; r < j.nt; ++r) {
+                    const int64_t pr = (int64_t) m.off[(size_t) e] + done + r;
+                    const int32_t tk = src_h[(size_t) pr];
+                    m.cpu_need[(size_t) tk] = 1;
+                    if (q2) j.act[r] = &m.cpu_actq[(size_t) tk];
+                    else j.nact[r] = m.cpu_nact.data() + (size_t) tk * act_stride;
+                    j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+                }
+                done += j.nt;
+                m.cpu_jobs.push_back(j);
             }
-            m.cpu_jobs.push_back(j);
         }
-        cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride]() -> bool {
+        cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner, act_stride, packed]() -> bool {
             const core::OnDevice od(m.device);
             const auto t0 = Clock::now();
             cudaEventSynchronize(m.cpu_ev_x);   // the activations are on the host
             for (int64_t t = 0; t < T; ++t) {
                 if (!m.cpu_need[(size_t) t]) continue;
-                if (q2) kc::act_quant_any(m.cpu_x + (size_t) t * N, (int) N, m.cpu_actq[(size_t) t]);
-                else kc::native_quant_act(cf, m.cpu_x + (size_t) t * N, m.cpu_nact.data() + (size_t) t * act_stride);
+                const float* const x = m.cpu_x + (size_t) (packed ? m.cpu_at[(size_t) t] : t) * N;
+                if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[(size_t) t]);
+                else kc::native_quant_act(cf, x, m.cpu_nact.data() + (size_t) t * act_stride);
             }
             owner.cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
             cpu_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();

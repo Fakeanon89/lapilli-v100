@@ -9,14 +9,21 @@
 namespace basalt::prefill {
 using namespace detail;
 
+// (Lapilli) What the host needs of the layer's routing leaves now, ahead of the shared expert's products: it groups the rows
+// while those run, instead of waiting for them.
+bool Prefill::Run::Chunk::Experts::begin() {
+    if (fused_l || fp4_fused_l) return true;   // grouped on the GPU
+    grp = std::make_shared<Group>(*this);
+    return grp->route_down();
+}
+
 bool Prefill::Run::Chunk::Experts::execute() {
     if (fused_l) {
         if (!fused()) return false;
     } else if (fp4_fused_l) {
         if (!fp4_fused()) return false;
     } else {
-        Group group(*this);
-        if (!group.execute()) {
+        if (!grp->execute()) {
             if (cpu_fut.valid()) (void) cpu_fut.get();
             if (peer_now) {
                 std::string jerr;
@@ -31,7 +38,7 @@ bool Prefill::Run::Chunk::Experts::execute() {
 
 bool Prefill::Run::Chunk::Experts::Group::execute() {
     if (!group()) return false;
-    if (cpu_late_on()) {   // the peer's activations first, then the CPU's (only if it takes experts)
+    if (cpu_late_on() || chunk.laned) {   // the peer's activations first, then the CPU's (only if it takes experts)
         prepare_products();
         if (!peer_experts()) return false;
         if (!cpu_download_late()) return false;
@@ -42,7 +49,7 @@ bool Prefill::Run::Chunk::Experts::Group::execute() {
         if (!peer_experts()) return false;
     }
     if (!start_staging()) return false;
-    return walk();
+    return v70_l ? walk_v70() : walk();
 }
 
 // one expert's products from its blob on the device; `slot` (a ring slot, or -1 for a resident

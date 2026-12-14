@@ -49,6 +49,8 @@ inline uint8_t* borrowed_base(void* p) {
 }
 
 constexpr int64_t GEMM_SCRATCH = 32ll << 20;        // FP16 elements for the largest dequantized dense weight
+// (Lapilli) the same for a chunk: in two lanes, those of a step, which the second one multiplies by after the first (KeptWeights)
+int64_t gemm_scratch(size_t chunk, const core::SessionState& ss);
 constexpr size_t GEMM_WS = 32u << 20;               // cuBLAS workspace
 
 // Which layers' experts go through MMQ (both weight types covered; the Q2_0 pack always - its blob
@@ -66,6 +68,8 @@ constexpr size_t MMQ_SCALES = (size_t) MMQ_GROUP * 16;
 struct MmqPlan {
     bool any = false, fallback = true;
     std::vector<char> layer;                   // per layer: MMQ
+    std::vector<char> v70;                     // (Lapilli, V100) per layer of those: Volta's tensor cores instead (moe_v70.hpp)
+    bool v70_all = false;                      // every layer's
     size_t gu_max = 0, d_max = 0;
 };
 
@@ -105,6 +109,9 @@ uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_ba
                        const basalt::kernels::QsaShapes& s);
 uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused = false);
 bool fused_layout(size_t T, bool src);
+int64_t lanes_min();   ///< (Lapilli) the fewest tokens a chunk in two lanes has
+/// (Lapilli) The rows one lane of a chunk of T tokens holds (state.hpp, Lane): T itself when the chunk goes in one.
+size_t lane_rows(size_t T, const core::SessionState& ss);
 bool fp4_fused_layout(size_t T, bool src);
 bool fp4_pack();
 size_t fp4_x_bytes(size_t tokens, int64_t ne);

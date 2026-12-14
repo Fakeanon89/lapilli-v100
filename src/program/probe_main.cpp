@@ -174,6 +174,11 @@ bool adapt_trial(Engine& eng, const std::vector<std::vector<int64_t>>& fixtures,
 // ABBA. Ends the engine's share at the last value set. Returns the balance share, or -1 when it cannot be measured.
 constexpr long long kChunk = 8192;
 constexpr double kWorkerTolerance = 0.02, kShareMinGain = 0.08;
+std::string share_name(double share) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%.2f", share);
+    return share < 0 ? "auto" : b;
+}
 double measure_share(Engine& eng, const std::vector<std::vector<int64_t>>& fixtures, double base, std::vector<ShareTrial>& trials) {
     std::vector<int64_t> pool;
     for (const auto& f : fixtures) pool.insert(pool.end(), f.begin(), f.end());
@@ -183,14 +188,15 @@ double measure_share(Engine& eng, const std::vector<std::vector<int64_t>>& fixtu
     auto run = [&](double share, bool keep) {
         std::vector<std::string> blk;
         char cmd[64];
-        std::snprintf(cmd, sizeof cmd, "PROBE set share=%.3f", share);
+        if (share < 0) std::snprintf(cmd, sizeof cmd, "PROBE set share=auto");   // (Lapilli) the engine's own rule
+        else std::snprintf(cmd, sizeof cmd, "PROBE set share=%.3f", share);
         if (!eng.command(cmd, "PROBE end", blk, err)) return false;
         std::vector<int64_t> ids((size_t) kChunk);
         const size_t off = (size_t) (1 + 1531 * idx++);
         for (size_t j = 0; j < ids.size(); ++j) ids[j] = pool[(off + j) % pool.size()];
         Done d;
         if (!eng.request(" temperature=0", 1, ids, d) || d.prompt_ms <= 0) { err = d.err; return false; }
-        basalt::log::raw("  chunk share %.2f: %.0f ms (%.0f tok/s)%s%s\n", share, d.prompt_ms, 1000.0 * (double) d.prompt / d.prompt_ms,
+        basalt::log::raw("  chunk share %s: %.0f ms (%.0f tok/s)%s%s\n", share_name(share).c_str(), d.prompt_ms, 1000.0 * (double) d.prompt / d.prompt_ms,
                      d.reused > 0 ? ", prefix reused" : "", keep ? "" : " (warm-up)");
         if (keep) trials.push_back({share, d.prompt_ms});
         return d.reused == 0;
@@ -383,12 +389,12 @@ int main(int argc, char** argv) {
             }
         }
         const std::string given = arg_value(args, "--prefill-cpu-share");
-        const double base = given.empty() ? 0.6 : std::atof(given.c_str());
+        const double base = given.empty() ? -1.0 : std::atof(given.c_str());   // -1: the engine's own rule, by cost
         if (share_flag && rates.pool_workers > 0 && engine_ctx >= kChunk + 16) {
             std::vector<ShareTrial> trials;
             const double star = measure_share(eng, ids, base, trials);
             const double gain = share_gain(trials, base, star);
-            basalt::log::info("basalt-probe", "prefill share: balance %.2f, %+.1f%% over %.2f", star, gain * 100.0, base);
+            basalt::log::info("basalt-probe", "prefill share: balance %.2f, %+.1f%% over %s", star, gain * 100.0, share_name(base).c_str());
             if (star >= 0 && gain > kShareMinGain) suggested.push_back(suggest_share(star, base, gain));
         }
     }

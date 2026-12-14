@@ -60,7 +60,9 @@ int main(int argc, char** argv) {
     }
     int fails = 0, cases = 0;
     uint64_t worst_headroom = ~0ull;
+    for (const bool lanes : {false, true})   // (Lapilli) lanes: two halves a chunk where every layer runs on the V100 kernels, else no change
     for (int kv_mode : {0, 1}) {
+        Prefill::set_lanes(lanes);
         basalt::core::SessionState ss;
         basalt::core::QsaState qs;
         qs.max_cells = 300000;
@@ -73,9 +75,13 @@ int main(int argc, char** argv) {
             for (int ring : {9, 40, 256, 384}) {
                 Prefill::set_ring_depth(ring);
                 uint64_t prev_need = 0;
+                bool halved = false;
                 for (int64_t T : {1, 63, 256, 1023, 1024, 1025, 2048, 4096, 6143, 6144, 8192, 16384, 16385, 32768}) {
                     const uint64_t need = Prefill::bytes_needed(g, ss, T);
-                    if (need < prev_need) {
+                    // the shortest chunk in two halves may take less than the longest whole one: its scratch holds one half
+                    const bool turn = lanes && !halved && need < prev_need;
+                    halved = halved || turn;
+                    if (need < prev_need && !turn) {
                         ++fails;
                         std::printf("  FAIL non-monotone bytes_needed layout=%s kv_mode=%d stream_min=%lld ring=%d T=%lld: %llu < %llu\n",
                                     mode.c_str(), kv_mode, (long long) stream_min, ring, (long long) T,
@@ -89,8 +95,8 @@ int main(int argc, char** argv) {
                         if (cap >= used) worst_headroom = std::min<uint64_t>(worst_headroom, cap - used);
                         if (!ok) {
                             ++fails;
-                            std::printf("  FAIL layout=%s kv_mode=%d stream_min=%lld ring=%d T=%lld src=%d: used %llu of %llu\n",
-                                        mode.c_str(), kv_mode, (long long) stream_min, ring, (long long) T, (int) src,
+                            std::printf("  FAIL layout=%s lanes=%d kv_mode=%d stream_min=%lld ring=%d T=%lld src=%d: used %llu of %llu\n",
+                                        mode.c_str(), (int) lanes, kv_mode, (long long) stream_min, ring, (long long) T, (int) src,
                                         (unsigned long long) used, (unsigned long long) cap);
                         }
                     }

@@ -22,6 +22,23 @@ uint64_t QfnEngine::part_bytes(const PfPart& p, int32_t first) {
                                    (uint64_t) basalt::kernels::cpu::expert_layout().max_blob;
 }
 
+void QfnEngine::prompt_cpu() {
+    using basalt::prefill::kCpuShare;
+    sp.set_cpu_pool(&pool);
+    const double share = probe_share_ >= 0 ? probe_share_ : o.prefill_cpu_share;
+    const bool fixed = share >= 0 || o.adapt_fixed;
+    if (!fixed && !cpu_costs_) {
+        cpu_costs_ = basalt::prefill::Prefill::measure_cpu_costs(pool, *srcp, g, main_link_gbps);
+        if (cpu_costs_->known())
+            basalt::log::info("basalt serve", "a prompt's experts in RAM: %.0f us each over the link, on the CPU %.0f us or %.1f us a row; the "
+                              "CPU takes what it computes meanwhile", cpu_costs_->blob, cpu_costs_->pass, cpu_costs_->row);
+        else
+            basalt::log::info("basalt serve", "a prompt's experts in RAM: the CPU takes up to %.0f %% of them, those of few rows", 100 * kCpuShare);
+    }
+    sp.set_cpu_share(share >= 0 ? share : kCpuShare);
+    sp.set_cpu_costs(fixed ? basalt::prefill::CpuCosts{} : *cpu_costs_);
+}
+
 // A layer split's prompt paths, one per stage, each handing its chunk's rows to the next.  A stage's cache is sized
 // before its prompt path's own buffers are priced, so a chunk that does not fit is tried one size smaller, down to
 // 512 tokens, instead of stopping the start.
@@ -44,7 +61,7 @@ int QfnEngine::init_prompt_paths() {   // 0: ready; 1: failed (err set); 2: fail
         }
     }
     if (multi_gpu) sp.set_stage(0, split_at[0], &stages[0]->sp);
-    if (!multi_gpu && o.batch <= 0 && !o.no_pool) { sp.set_cpu_pool(&pool); sp.set_cpu_share(o.prefill_cpu_share); }   // the pool is idle while a prompt is read
+    if (!multi_gpu && o.batch <= 0 && !o.no_pool) sp.set_cpu_pool(&pool);   // the pool is idle while a prompt is read (its part: prompt_cpu)
     if (!sp.init(wt, g, ss, srcp, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes))
         return err.find("do not fit") != std::string::npos ? 2 : 1;
     return 0;
@@ -141,7 +158,7 @@ int QfnEngine::init_prompt() {
                 // ahead of its routing.  This is what `init` lays out, and what the INFO line reports to the Monitor tab.
                 basalt::log::info("basalt serve", "prompt chunk auto: %lld tokens, a %lld-slot ring",
                              (long long) chunk,
-                             (long long) basalt::prefill::Prefill::ring_slots_for(chunk));
+                             (long long) basalt::prefill::Prefill::ring_slots_for(g, ss, chunk));
             else if (chunk != o.prefill_chunk)
                 basalt::log::info("basalt serve", "prompt chunk %lld -> %lld tokens so its buffers fit in "
                                      "every expert cache", (long long) o.prefill_chunk, (long long) chunk);

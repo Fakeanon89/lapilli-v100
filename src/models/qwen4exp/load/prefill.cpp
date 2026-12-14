@@ -70,7 +70,12 @@ int prefill(Context& context) {
         }
         if (borrow == nullptr)
             basalt::log::info("basalt generate", "prompt path allocates its own buffers (no cache slots to borrow)");
-        if (!multi_gpu && o.batch <= 0 && !o.no_pool) { prefill.set_cpu_pool(&pool); prefill.set_cpu_share(o.prefill_cpu_share); }
+        if (!multi_gpu && o.batch <= 0 && !o.no_pool) {
+            prefill.set_cpu_pool(&pool);
+            if (o.prefill_cpu_share >= 0) prefill.set_cpu_share(o.prefill_cpu_share);
+            else if (!o.adapt_fixed)   // (Lapilli) by cost
+                prefill.set_cpu_costs(basalt::prefill::Prefill::measure_cpu_costs(pool, *srcp, g, *context.main_link_gbps));
+        }
         if (!prefill.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr,
                           host_res.empty() ? nullptr : host_res.data(), o.prefill_chunk, main_cs, err, borrow,
                           borrow_bytes)) {

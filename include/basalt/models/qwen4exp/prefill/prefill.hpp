@@ -10,6 +10,7 @@
 // Requires the native weights: every quantized projection must carry its GGUF blocks.
 #pragma once
 
+#include "basalt/prefill/cpu_balance.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
@@ -79,6 +80,8 @@ public:
     /// The next runs read their first chunk with at most `tokens` tokens (0: every chunk is `chunk()` long), so the
     /// rows it waits for before layer 1 are few; the chunks after it are `chunk()` long.
     void set_head_chunk(int64_t tokens) { head_chunk_ = tokens; }
+    /// (Lapilli) The next runs read chunks of at most `tokens` tokens in buffers made for `chunk()` (0: `chunk()` long).
+    void set_run_chunk(int64_t tokens) { run_chunk_ = tokens; }
     /// The block drafter's taps: when a chunk completes layer l (one of `layers`, slot k), the mean of the streams of its
     /// last min(T, rows) rows goes to taps + r * ld + k * n_embd (r from 0); on_chunk reads them.  Null: none.
     void set_dflash2_taps(float* taps, int64_t ld, int64_t rows, std::vector<int> layers) {
@@ -87,8 +90,10 @@ public:
         df_rows_ = rows;
         df_layers_ = std::move(layers);
     }
-    /// The rows of a chunk of T the taps hold (its last ones).
-    int64_t dflash2_tap_rows(int64_t T) const { return df_taps_ != nullptr ? std::min(T, df_rows_) : 0; }
+    /// The taps' rows of the chunk on_chunk is called with: its last `n` ones, from the taps' row `row0` on.  (Lapilli) Two chunks
+    /// read together share them: the second one's rows, then as many of the first one's last ones as `rows` leaves.
+    struct TapRows { int64_t row0 = 0, n = 0; };
+    TapRows dflash2_tap_rows() const { return df_now_; }
     /// Points the prompt path at another session's state (a view of `ss` with a batch slot's state fields) for the
     /// next runs; the buffers and the layer range stay.
     void set_session(core::SessionState& ss);
@@ -105,6 +110,13 @@ public:
     /// every routed-only chunk (below stream_all_min()), not only of those up to kPeerSlowRows tokens; before set_peer
     /// and peer_bytes, which size its buffers by it.
     static void set_peer_alike(bool alike);
+    /// (Lapilli) Whether a chunk may go through the layers in two halves, one step apart (Run::pair): for a model whose experts
+    /// are not all on the main card, where each layer waits for its routing, its experts' copies and the peer's sums; before
+    /// `bytes_needed` (its layout is another). Off by default.
+    static void set_lanes(bool on);
+    /// Whether a layout for `chunk` tokens of that session is one of two halves: each holds half of them, so a run that does not
+    /// take them in pairs (a stage, a run that hands its chunks on) reads chunks of half the size.
+    static bool two_lanes(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk);
 
     /// The streamed ring's depth for the layouts made from now on (`relayout`, `bytes_needed`, `ring_slots_for`); at
     /// most the one `init` laid out.  A shallower ring takes fewer of the lent cache slots.
@@ -125,6 +137,8 @@ public:
 
     /// The streamed ring's slot count for a chunk of `chunk` tokens.
     static int64_t ring_slots_for(int64_t chunk);
+    /// (Lapilli) The same for a layout of that session, which may be one of two halves (two_lanes).
+    static int64_t ring_slots_for(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk);
 
     /// Positions [pos0, pos0 + n) holding `tokens`; `ss.ple_prev` must be the two tokens before pos0 (oldest
     /// first, -1 for none) and is advanced to the last two of these.
@@ -162,6 +176,8 @@ public:
     void set_peer_share(bool on);
     /// The longest routed-only chunk whose rows of its experts the peer computes (0: no peer share).
     int64_t peer_routed_rows_max() const;
+    /// (Lapilli) The longest chunk it takes the rows of, a streamed one in pieces of that size (0: no peer).
+    int64_t peer_rows_max() const;
 
     /// The CPU expert pool (idle while a prompt is read). A chunk below stream_all_min() tokens hands it the
     /// non-resident experts with a host copy that few of its tokens route to, instead of streaming them; their rows
@@ -171,6 +187,12 @@ public:
     /// The share, 0 to 1 (default 0.6), of the streamed experts the CPU computes; 0 leaves them all to the GPU. Fixed
     /// for the run, so the output does not depend on timing.
     void set_cpu_share(double share);
+    /// (Lapilli) The CPU's part by cost instead of the share above: what an expert takes each side (cpu_balance.hpp); costs
+    /// that are not known give the share back its place.
+    void set_cpu_costs(const CpuCosts& costs);
+    /// Those costs on this machine, from the model's own experts; `link_gbps`: the main card's link. Not known when fewer than
+    /// 16 experts of a layer have a host copy. The pool must be idle.
+    static CpuCosts measure_cpu_costs(kernels::cpu::ExpertPool& pool, core::ExpertSource& src, const core::ModelGeometry& g, double link_gbps);
 
     /// Called after every chunk with the chunk's final multi-stream residual rows (device,
     /// T x hc*n_embd, valid until the next chunk) and the chunk's first position; the MTP draft layer builds its
@@ -230,8 +252,10 @@ private:
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     int64_t head_chunk_ = 0;
+    int64_t run_chunk_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     int64_t df_ld_ = 0, df_rows_ = 0;
+    TapRows df_now_;
     std::vector<int> df_layers_;
     Prefill* next_ = nullptr;
     bool single_chunk_ = false;         ///< a later stage: the prompt is one chunk (set by the stage before)

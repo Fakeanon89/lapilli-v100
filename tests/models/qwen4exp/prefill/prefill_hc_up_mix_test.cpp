@@ -6,12 +6,15 @@
 //   2. the mixed rows against the CPU reference (max abs and rel error, for the kernel and for the two steps);
 //   3. a token's outputs do not depend on the chunk width or on the token's place in the chunk;
 //   4. output hashes of both paths (FNV-1a over the three images);
-//   5. unless --no-bench: us per call, TFLOP/s of the product and GB/s of the bytes moved, against the two steps.
+//   5. unless --no-bench: us per call, TFLOP/s of the product and GB/s of the bytes moved, against the two steps;
+//   6. (Lapilli) on a V100, gr_up_mix_v70 from FP16 images: the two steps' bits at every width, its BF16 rows or their image, with
+//      any output left out, wherever a token stands; and its time from a short prompt's lane to a long chunk.
 //
-//     build/prefill_hc_up_mix_test [--no-bench]
+//     build/prefill_hc_up_mix_test [--no-bench] [--v70]   (--v70: part 6 alone)
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/kernels/f16_bits.hpp"
 
 #include <cuda_runtime.h>
 
@@ -103,7 +106,11 @@ uint64_t hash_out(const Out& o, int64_t T) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const bool bench = !(argc > 1 && std::string(argv[1]) == "--no-bench");
+    bool bench = true, only_v70 = false;
+    for (int i = 1; i < argc; ++i) {
+        bench = bench && std::string(argv[i]) != "--no-bench";
+        only_v70 = only_v70 || std::string(argv[i]) == "--v70";
+    }
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
     const int64_t TM = 27798;   // one chunk of a long prompt
@@ -154,7 +161,7 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------------- 1. bitwise vs the two steps
     const int64_t widths[] = {P::kUpMixMinT, 64, 100, 127, 128, 129, 1000, 4099, 16384, TM};
-    for (int wsel = 0; wsel < 2; ++wsel) {
+    for (int wsel = 0; wsel < 2 && !only_v70; ++wsel) {
         const uint16_t* W = wsel == 0 ? dwu : (const uint16_t*) wq;
         for (int64_t T : widths) {
             a.clear(T); b.clear(T);
@@ -170,7 +177,7 @@ int main(int argc, char** argv) {
     expect(cudaGetLastError() == cudaSuccess, "no CUDA error");
 
     // ---------------------------------------------------------------- 2. CPU reference (sampled tokens of the last run)
-    {
+    if (!only_v70) {
         const int64_t T = TM;
         std::vector<float> mk((size_t) T * N), m2((size_t) T * N);
         cudaMemcpy(mk.data(), b.mixed, mk.size() * 4, cudaMemcpyDeviceToHost);
@@ -202,7 +209,7 @@ int main(int argc, char** argv) {
     }
 
     // ---------------------------------------------------------------- 3. width and position independence
-    {
+    if (!only_v70) {
         const int64_t T = 1000;
         b.clear(T);
         fused(dwu, 0, T, b, 0);
@@ -223,7 +230,7 @@ int main(int argc, char** argv) {
     }
 
     // ---------------------------------------------------------------- 4. hashes
-    {
+    if (!only_v70) {
         const int64_t T = 4099;
         a.clear(T); b.clear(T);
         two_steps((const uint16_t*) wq, 0, T, a);
@@ -236,21 +243,21 @@ int main(int argc, char** argv) {
     }
 
     // ---------------------------------------------------------------- 5. microbench
-    if (bench) {
+    cudaEvent_t e0, e1;
+    cudaEventCreate(&e0); cudaEventCreate(&e1);
+    auto time_us = [&](auto&& f) {
+        for (int i = 0; i < 3; ++i) f();
+        cudaEventRecord(e0, st);
+        const int reps = 20;
+        for (int i = 0; i < reps; ++i) f();
+        cudaEventRecord(e1, st);
+        cudaEventSynchronize(e1);
+        float ms = 0;
+        cudaEventElapsedTime(&ms, e0, e1);
+        return 1000.0 * ms / reps;
+    };
+    if (bench && !only_v70) {
         const int64_t T = TM;
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0); cudaEventCreate(&e1);
-        auto time_us = [&](auto&& f) {
-            for (int i = 0; i < 3; ++i) f();
-            cudaEventRecord(e0, st);
-            const int reps = 20;
-            for (int i = 0; i < reps; ++i) f();
-            cudaEventRecord(e1, st);
-            cudaEventSynchronize(e1);
-            float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
-            return 1000.0 * ms / reps;
-        };
         const double t2 = time_us([&] { two_steps((const uint16_t*) wq, 0, T, a); });
         const double tf = time_us([&] { fused((const uint16_t*) wq, 0, T, b, 0); });
         const double fl = 2.0 * T * D * LR;
@@ -259,6 +266,91 @@ int main(int argc, char** argv) {
         std::printf("bench T=%lld: two steps %.1f us (%.1f TFLOP/s, %.0f GB/s); gr_up_mix %.1f us (%.1f TFLOP/s, %.0f GB/s), "
                     "x%.2f\n",
                     (long long) T, t2, fl / t2 / 1e6, by2 / t2 / 1e3, tf, fl / tf / 1e6, byf / tf / 1e3, t2 / tf);
+    }
+
+    // ---------------------------------------------------------------- 6. the V100's own kernel (Lapilli)
+    if (gm.takes_f16_rows(D * LR)) {
+        std::vector<uint16_t> lh(lo.size());
+        for (size_t i = 0; i < lo.size(); ++i) lh[i] = K::f16_from_bf16(lo[i]);
+        uint16_t* dlh;
+        cudaMalloc((void**) &dlh, lh.size() * 2);
+        cudaMemcpy(dlh, lh.data(), lh.size() * 2, cudaMemcpyHostToDevice);
+        auto own = [&](const uint16_t* W, int64_t t0, int64_t T, const Out& o, int64_t o_t0, bool image) {
+            const uint16_t* w = gm.f16_rows(W, D, LR);
+            const auto at = [&](auto* p) { return p == nullptr ? nullptr : p + o_t0 * N; };
+            const bool ok = w != nullptr && P::gr_up_mix_v70(dlh + t0 * LR, w, dR + t0 * D, drs + t0 * HC, dwn, at(o.mixed), at(o.m16), at(o.mh), T, st, image);
+            expect(ok, "gr_up_mix_v70 launched");
+        };
+        // the values of `o` that differ from the two steps' in `a`, the image of BF16 rows among them
+        auto off = [&](const Out& o, int64_t o_t0, int64_t t0, int64_t T, bool image) {
+            const size_t e = (size_t) T * N;
+            std::vector<uint32_t> x(e), y(e);
+            std::vector<uint16_t> u(e), v(e);
+            size_t bad = 0;
+            cudaMemcpy(x.data(), a.mixed + t0 * N, e * 4, cudaMemcpyDeviceToHost);
+            cudaMemcpy(y.data(), o.mixed + o_t0 * N, e * 4, cudaMemcpyDeviceToHost);
+            for (size_t i = 0; i < e; ++i) bad += x[i] != y[i];
+            cudaMemcpy(u.data(), a.m16 + t0 * N, e * 2, cudaMemcpyDeviceToHost);
+            cudaMemcpy(v.data(), o.m16 + o_t0 * N, e * 2, cudaMemcpyDeviceToHost);
+            for (size_t i = 0; i < e; ++i) bad += (image ? K::f16_from_bf16(u[i]) : u[i]) != v[i];
+            cudaMemcpy(u.data(), a.mh + t0 * N, e * 2, cudaMemcpyDeviceToHost);
+            cudaMemcpy(v.data(), o.mh + o_t0 * N, e * 2, cudaMemcpyDeviceToHost);
+            for (size_t i = 0; i < e; ++i) bad += u[i] != v[i];
+            return bad;
+        };
+        const int64_t wide[] = {P::kUpMixMinT, 40, 63, 64, 65, 97, 127, 128, 129, 191, 256, 385, 640, 1000, 1280, 2560, 4099, 8192, 16384, TM};
+        for (int wsel = 0; wsel < 2; ++wsel) {
+            const uint16_t* W = wsel == 0 ? dwu : (const uint16_t*) wq;
+            for (int64_t T : wide) {
+                const bool image = (T ^ wsel) & 1;
+                a.clear(T); b.clear(T);
+                two_steps(W, 0, T, a);
+                own(W, 0, T, b, 0, image);
+                cudaStreamSynchronize(st);
+                const size_t bad = off(b, 0, 0, T, image);
+                std::printf("V100 kernel, %s T=%-6lld %s: values differing from the two steps: %zu of %lld\n", wsel ? "8-bit copy" : "bf16      ",
+                            (long long) T, image ? "images" : "bf16  ", bad, (long long) T * N * 3);
+                expect(bad == 0, "gr_up_mix_v70 bitwise vs the two steps at T=" + std::to_string(T));
+            }
+        }
+        {   // parts of a chunk, a token at another place, outputs left out, nothing written past the rows
+            const int64_t T = 1000;
+            a.clear(T); b.clear(T + 8);
+            two_steps((const uint16_t*) wq, 0, T, a);
+            struct Part { int64_t t0, n; } parts[] = {{0, 33}, {33, 300}, {333, 129}, {462, 538}};
+            for (const Part& p : parts) own((const uint16_t*) wq, p.t0, p.n, b, p.t0, true);
+            cudaStreamSynchronize(st);
+            size_t bad = off(b, 0, 0, T, true);
+            std::vector<uint16_t> past((size_t) 8 * N);
+            cudaMemcpy(past.data(), b.m16 + T * N, past.size() * 2, cudaMemcpyDeviceToHost);
+            for (uint16_t v : past) bad += v != 0xffff;
+            b.clear(T);
+            own((const uint16_t*) wq, 77, 200, b, 0, true);
+            Out some = b;
+            some.mixed = nullptr;                                     // the attention half asks for no FP32 rows
+            own((const uint16_t*) wq, 77 + 200, 200, some, 200, true);
+            cudaStreamSynchronize(st);
+            bad += off(b, 0, 77, 200, true);
+            std::vector<uint16_t> u((size_t) 200 * N), v(u.size());
+            cudaMemcpy(u.data(), a.mh + 277 * N, u.size() * 2, cudaMemcpyDeviceToHost);
+            cudaMemcpy(v.data(), b.mh + 200 * N, v.size() * 2, cudaMemcpyDeviceToHost);
+            for (size_t i = 0; i < u.size(); ++i) bad += u[i] != v[i];
+            std::vector<uint32_t> none((size_t) 200 * N);
+            cudaMemcpy(none.data(), b.mixed + 200 * N, none.size() * 4, cudaMemcpyDeviceToHost);
+            for (uint32_t x : none) bad += x != 0xffffffffu;
+            std::printf("V100 kernel, parts of a chunk, other places, an output left out: %zu values off\n", bad);
+            expect(bad == 0, "gr_up_mix_v70 independent of the width and the place");
+        }
+        if (bench)
+            for (int64_t T : {64, 256, 1280, 4096, 8192, 16384}) {
+                const double t2 = time_us([&] { two_steps((const uint16_t*) wq, 0, T, a); });
+                const double to = time_us([&] { own((const uint16_t*) wq, 0, T, b, 0, true); });
+                std::printf("bench T=%-6lld: two steps %.1f us; V100 kernel %.1f us (%.1f TFLOP/s, %.0f GB/s), x%.2f\n", (long long) T, t2, to,
+                            2.0 * T * D * LR / to / 1e6, ((double) T * D * 4 + (double) T * N * 8) / to / 1e3, t2 / to);
+            }
+        cudaFree(dlh);
+    } else {
+        std::printf("V100 kernel: another card, skipped\n");
     }
     std::printf(g_fail ? "FAILED (%d)\n" : "PASSED\n", g_fail);
     return g_fail ? 1 : 0;

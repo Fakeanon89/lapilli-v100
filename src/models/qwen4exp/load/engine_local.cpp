@@ -103,6 +103,8 @@ void prompt_peer_rule(const Options& o) {
     basalt::prefill::Prefill::set_peer_alike(alike);
     basalt::prefill::Prefill::set_stream_all_min(alike ? (o.peer_exclusive ? 4096 : 2560)
                                                        : basalt::prefill::Prefill::kStreamAllMinDefault);
+    // a chunk in two lanes hides the waits for the experts the main card does not hold (Prefill::set_lanes)
+    basalt::prefill::Prefill::set_lanes(o.serve && o.peer_device >= 1);
 }
 
 }  // namespace basalt::models::qwen4exp::engine_local

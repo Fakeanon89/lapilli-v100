@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include <algorithm>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -60,6 +61,41 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
         ++owner.stats_.experts_streamed;
         ++owner.stats_.experts_dma;
     }
+}
+
+// (Lapilli) The same between two lanes, once the second one's copies for layer L - 1 are on their way: the first lane's routing of
+// layer L comes an attention half later, and its copies would start only then. The experts either lane's guess gives the most
+// rows go to the ring's next slots, where the first lane finds them as the second one finds the first one's (walk_v70).
+bool Prefill::Run::Chunk::copy_ahead_lanes(int64_t L) {
+    if (!lane_guess || m.lane != 1 || L >= LE || m.guess_layer != L) return true;
+    std::vector<std::pair<int32_t, int32_t>> want;   // (-rows, expert)
+    for (int32_t e = 0; e < (int32_t) m.g->n_expert; ++e) {
+        const int32_t c = m.guess_rows[(size_t) e];
+        if (c <= basalt::kernels::cpu::MAXT || m.host_res[(size_t) L * m.g->n_expert + e] >= 0) continue;
+        if (ppc && ppc->peer && ppc->peer->has(L, e)) continue;
+        if (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(L, e)) continue;
+        if (!m.src->pinned(L, e)) continue;
+        want.emplace_back(-c, e);
+    }
+    std::sort(want.begin(), want.end());
+    for (size_t i = 0; i < want.size() && i < (size_t) kLaneAhead; ++i) {
+        const int32_t e = want[i].second;
+        const uint8_t* bl = m.src->blob(L, e);
+        if (bl == nullptr) continue;
+        const int sl = m.slot_next;
+        m.slot_next = (sl + 1) % m.ring;
+        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        if (cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_bytes(L), cudaMemcpyHostToDevice, m.copy) != cudaSuccess) {
+            err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        cudaEventRecord(m.copied[sl], m.copy);
+        m.stage_live[sl] = true;
+        m.slot_key[sl] = L * m.g->n_expert + e;
+        ++owner.stats_.experts_streamed;
+        ++owner.stats_.experts_dma;
+    }
+    return true;
 }
 
 }  // namespace basalt::prefill

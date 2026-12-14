@@ -15,6 +15,7 @@ namespace basalt::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::inputs() {
+    m.gemm.keep_weights(laned);   // (Lapilli) whatever the scratch holds is another read's
     // ---- embeddings, broadcast to the four streams - or, in a later stage of a layer split, the rows the
     // previous stage handed on
     if (owner.hand_in_ != nullptr) {

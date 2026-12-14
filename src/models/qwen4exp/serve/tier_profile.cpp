@@ -285,7 +285,7 @@ bool QfnEngine::probe_adapt(const std::string& cmd, std::string& e) {
 }
 
 
-// PROBE set share=F: the CPU pool's share of a prompt's streamed experts; PROBE adapt: above
+// PROBE set share=F: the CPU pool's share of a prompt's streamed experts, share=auto: the engine's own; PROBE adapt: above
 basalt::model::Result QfnEngine::probe_command(const std::string& line) {
     std::string e;
     if (line.rfind("PROBE set ", 0) == 0) {
@@ -294,7 +294,8 @@ basalt::model::Result QfnEngine::probe_command(const std::string& line) {
             const size_t eq = kv.find('=');
             const std::string key = eq == std::string::npos ? kv : kv.substr(0, eq);
             const double v = eq == std::string::npos ? -1.0 : std::atof(kv.c_str() + eq + 1);
-            if (key == "share" && v >= 0 && v <= 1) sp.set_cpu_share(v);
+            if (key == "share" && v >= 0 && v <= 1) probe_share_ = v;   // (Lapilli) each read sets the CPU's part anew (prompt_cpu)
+            else if (kv == "share=auto") probe_share_ = -1.0;
             else return {basalt::model::Status::Error, "PROBE: bad setting " + kv};
         }
         return {};

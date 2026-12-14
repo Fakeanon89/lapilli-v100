@@ -114,15 +114,19 @@ bool Prefill::Run::Chunk::ple_layer(int64_t l) {
             float* gate = carve_f((size_t) nb * 4);
             uint16_t* e16 = (uint16_t*) carve_f((size_t) nb * N / 2);
             const float* emb = m.ple_emb + s0 * N;
+            // (Lapilli, V100) the rows of the BF16 products as their FP16 images, in the launches BF16 rows take (Gemm::rows_at)
+            const bool img = m.gemm.takes_f16_rows(std::max(N, pw.key_bf16 != nullptr ? HD : N) * N);
             if (pw.key_bf16 != nullptr) {
-                to_bf16(emb, e16, nb * N, m.cs);
-                m.gemm.bf16(e16, pw.key_bf16, key, nb, HD, N);
+                to_bf16(emb, e16, nb * N, m.cs, nullptr, img);
             } else {
                 to_f16(emb, e16, nb * N, m.cs);
                 m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N);
-                to_bf16(emb, e16, nb * N, m.cs);
+                to_bf16(emb, e16, nb * N, m.cs, nullptr, img);
             }
+            m.gemm.rows_at(e16, img);
+            if (pw.key_bf16 != nullptr) m.gemm.bf16(e16, pw.key_bf16, key, nb, HD, N);
             m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
+            m.gemm.rows_at(e16, false);
             try {
                 basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gated,
                                                           gate, (int) nb, m.cs);

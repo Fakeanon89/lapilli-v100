@@ -16,6 +16,7 @@
 #include <atomic>
 #include <vector>
 #include <memory>
+#include <utility>
 #include <future>
 
 namespace basalt::prefill {
@@ -82,17 +83,23 @@ struct Prefill::Impl {
     std::vector<kernels::cpu::ActQ> cpu_actq;
     std::vector<kernels::cpu::ExpertJobMulti> cpu_jobs;
     std::vector<char> cpu_need;
+    std::vector<int32_t> cpu_at;         // (Lapilli) each token's row in cpu_x, when only the CPU's tokens come down (-1: not one)
     cudaStream_t cpu_s = nullptr;
     cudaEvent_t cpu_ev_in = nullptr, cpu_ev_x = nullptr, cpu_gev[2] = {};
     // The share of the streamed experts the CPU computes. Fixed, not timing-driven: the CPU and the GPU round
     // differently, so a share that moved with timing would change the output from run to run.
-    double cpu_share_now = 0.6;
+    double cpu_share_now = kCpuShare;
+    CpuCosts cpu_costs;                  // (Lapilli) known: the CPU's part by cost instead (Prefill::set_cpu_costs)
     // The grouping tables in mapped pinned memory, [ids | slot | src] of T_max * K each, then the MMQ bounds: kernels
     // read and write them in place.  A cudaMemcpyAsync of them queues behind the expert blobs the copy stream already
     // holds (up to `ring` of them), and the GPU idles meanwhile.
     int32_t* grp_host = nullptr;
     int32_t* grp_dev = nullptr;          // its device alias
     size_t grp_n = 0, grp_tk = 0;        // int32s allocated; T_max * K (the offset of slot, and of src past it)
+    size_t grp_w = 0;                    // (Lapilli) the offset of the routing weights [T_max * K], after the bounds
+    size_t grp_need = 0;                 // (Lapilli) and of the tokens whose activations the CPU reads [T_max]
+    size_t grp_guess = 0;                // (Lapilli) and of a lane's guess of the next layer's routing [T_max * K]
+    int32_t* grp_alloc = nullptr;        // what was allocated: both lanes' tables
     uint16_t* dq_gu[DQ] = {};
     uint16_t* dq_d[DQ] = {};
     int dq_of[DQ] = {};   // the expert each ring buffer holds, -1 when it holds none
@@ -120,6 +127,34 @@ struct Prefill::Impl {
     std::vector<int32_t> ahead_slot[2];
     int64_t ahead_layer[2] = {-1, -1};
     cudaEvent_t ahead_ev = nullptr;          // where on the compute stream the copies ahead may start
+    cudaEvent_t route_ev = nullptr;          // (Lapilli) the layer's routing is on the host (Group::route_down)
+    // (Lapilli) A chunk in two lanes (run.hpp, Run::pair): each half of its tokens goes through the layers one step behind the
+    // other, so one computes while the other's routing, experts and sums travel. What a lane keeps meanwhile is its own: its
+    // rows and their positions' records, its routing's weights, its tables in mapped memory, the CPU's rows. The members above are
+    // the lane in use; `use_lane` exchanges them with the other one's.
+    struct Lane {
+        float *R = nullptr, *inj = nullptr, *mixed = nullptr, *bo = nullptr, *w = nullptr, *cpu_rows = nullptr;
+        uint16_t *mixed_bf = nullptr, *mixed_h = nullptr;
+        int32_t *steps_dev = nullptr, *grp_host = nullptr, *grp_dev = nullptr;
+        std::vector<int32_t> steps_host;
+        size_t cpu_rows_n = 0;
+        cudaEvent_t route_ev = nullptr;
+    } other;
+    int lanes = 1, lane = 0;
+    int64_t T_lane = 0;                      // the rows a lane's buffers hold (T: the whole chunk's)
+    void use_lane(int i) {
+        if (i == lane) return;
+        std::swap(R, other.R); std::swap(inj, other.inj); std::swap(mixed, other.mixed); std::swap(bo, other.bo); std::swap(w, other.w);
+        std::swap(cpu_rows, other.cpu_rows); std::swap(cpu_rows_n, other.cpu_rows_n); std::swap(mixed_bf, other.mixed_bf);
+        std::swap(mixed_h, other.mixed_h); std::swap(steps_dev, other.steps_dev); std::swap(steps_host, other.steps_host); std::swap(grp_host, other.grp_host);
+        std::swap(grp_dev, other.grp_dev); std::swap(route_ev, other.route_ev);
+        lane = i;
+    }
+    // The lanes' staging: the ring's slots in turn, each with the expert it holds (layer * n_expert + expert, -1: none), so the
+    // second lane reads what the first one brought. A slot is kept from the step that counts on it until its launch is queued.
+    int64_t slot_key[RING_MAX] = {};
+    bool slot_kept[RING_MAX] = {};
+    int slots_kept = 0, slot_next = 0;
     // PLE
     float* ple_emb = nullptr;
     std::vector<float> ple_pageable[2];      // the fallback when no more RAM can be pinned

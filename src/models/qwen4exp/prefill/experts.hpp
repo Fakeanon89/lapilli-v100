@@ -13,9 +13,12 @@
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/prefill/moe_v70.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include <algorithm>
 #include <vector>
 #include <future>
+#include <memory>
 
 namespace basalt::prefill {
 using namespace detail;
@@ -27,6 +30,7 @@ bool cpu_late_on();
 struct Prefill::Run::Chunk::Experts {
     struct Group;
     Experts(Chunk& chunk, int64_t l) : chunk(chunk), l(l) {}
+    bool begin();
     bool execute();
     bool fused();
     bool fp4_fused();
@@ -97,6 +101,7 @@ struct Prefill::Run::Chunk::Experts {
     // (moe_fused_iq.hpp) where they cover its two formats, else MMQ (or the FP16 path: IQ1_M).
     const basalt::kernels::cpu::ExpertLayout& lay = basalt::kernels::cpu::expert_layout();
     const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
+    const bool v70_l = use_mmq && mmq_plan().v70[(size_t) l];   // (Lapilli, V100) expert_v70.cpp
     const int mmq_gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42;
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
@@ -119,11 +124,13 @@ struct Prefill::Run::Chunk::Experts {
     double cpu_ms = 0;
     std::future<bool> cpu_fut;
     int64_t rows_cpu = 0, n_cpu = 0, n_stream = 0;
+    std::shared_ptr<Group> grp;   // begin()'s
 };
 
 struct Prefill::Run::Chunk::Experts::Group {
     Group(Experts& experts) : experts(experts) {}
     bool execute();
+    bool route_down();
     bool group();
     bool cpu_download();
     bool cpu_mark();
@@ -135,6 +142,9 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool start_staging();
     const uint8_t* other_card(int32_t e);
     bool stage_one(size_t j);
+    int take_slot();
+    void keep_slot(int sl);
+    void free_slot(int sl);
     void fp4_flush();
     void flush();
     bool compute(size_t j, const uint8_t* blob_dev, int slot);
@@ -143,6 +153,8 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool compute_fp16(size_t j, const uint8_t* blob_dev, int slot);
     const uint8_t* resident_blob(size_t j);
     bool walk();
+    bool walk_v70();
+    void launch_v70();
     void wait_issued(size_t k) { experts.wait_issued(k); }
     void give_back(size_t upto) { experts.give_back(upto); }
     const uint8_t* remote_blob(int64_t l, int32_t e) { return experts.remote_blob(l,e); }
@@ -202,6 +214,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     decltype(Experts::l)& l = experts.l;
     decltype(Experts::lay)& lay = experts.lay;
     decltype(Experts::use_mmq)& use_mmq = experts.use_mmq;
+    decltype(Experts::v70_l)& v70_l = experts.v70_l;
     decltype(Experts::mmq_gt)& mmq_gt = experts.mmq_gt;
     decltype(Experts::mmq_dt)& mmq_dt = experts.mmq_dt;
     decltype(Experts::mmq_ut)& mmq_ut = experts.mmq_ut;
@@ -241,8 +254,9 @@ struct Prefill::Run::Chunk::Experts::Group {
     const bool group_gather = stream_all && use_mmq && lay.native &&
                               MMQ_GROUP <= mmq::kGatherGroupMax;
     mmq::GatherGroup gg;
-    int gg_slots[MMQ_GROUP];
+    int gg_slots[std::max(MMQ_GROUP, v70::kMaxExperts)];
     int gg_nslots = 0;   // ring slots gathered by the next flush
+    v70::Group vg;   // (Lapilli, V100) the open launch of walk_v70; its ring slots are gg_slots
     // the FP4 path's open group: its experts' blobs (read in place until the down product is done)
     const uint8_t* fp4_blob[MMQ_GROUP];
     size_t fp4_j0 = 0;

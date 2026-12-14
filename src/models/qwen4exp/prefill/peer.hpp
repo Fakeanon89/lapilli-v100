@@ -32,6 +32,7 @@ struct PeerPrefill {
     core::PeerExperts* peer = nullptr;
     int dev = -1;
     int64_t cap_rows = 0, T_max = 0;
+    int64_t T_long = 0;   // (Lapilli) the longest streamed chunk whose rows it computes, in pieces (T_max: it takes none)
     // a group = up to MMQ_GROUP experts and at most G rows, one launch
     int64_t G = 0;
     std::unique_ptr<PeerShare> share;

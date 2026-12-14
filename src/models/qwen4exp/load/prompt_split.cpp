@@ -28,6 +28,9 @@ int split_plan(Context& context) {
         const char* off = o.peer_exclusive ? "the tier's experts have no RAM copy (--peer-exclusive)"
                         : !o.resident_cpu_experts ? "no RAM copy of the experts" : nullptr;
         if (off == nullptr && main_link_gbps <= 0) main_link_gbps = basalt::core::probe_h2d_gbps();   // (a set --pcie-frac skips it)
+        // (Lapilli) a split reads chunks of 4,096 tokens or more (split_part): none of them, when those go in two lanes
+        // (QfnRead::split_plan), and its page-locked buffers are the RAM copy's then
+        if (off == nullptr && basalt::prefill::Prefill::two_lanes(g, *context.ss, 4096)) off = "CUDA0 reads its chunks in two lanes";
         for (size_t j = o.peer_devices.size(); off == nullptr && j-- > 0;) {
             auto st = std::make_unique<PromptStage>();
             st->dev = o.peer_devices[j];

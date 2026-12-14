@@ -24,8 +24,13 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     L.d_type = mmq_dt;
     L.up_type = mmq_ut;
     L.up_at = mmq_gb;
+    L.v70 = v70_l;   // (Lapilli, V100) the kernels of the main card's walk (expert_v70.cpp)
+    L.v70_up = f.up_off;
+    L.v70_down = f.down_off;
+    L.v70_factors = f.tail ? f.bytes - f.tail : 0;
+    const size_t most = v70_l && mmq_plan().v70_all ? (size_t) v70::kMaxExperts : (size_t) MMQ_GROUP;
     const size_t n = order_peer.size();
-    // groups of up to MMQ_GROUP experts and at most G rows, each one launch
+    // groups of up to MMQ_GROUP experts and at most G rows, each one launch (a long run's pieces are grouped by the share)
     size_t g0 = 0;
     int64_t gr = 0;
     for (size_t j = 0; j < n; ++j) {
@@ -37,7 +42,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         x.tok = src_h + m.off[(size_t) e];
         if (P.share->combines()) x.w = m.wrow_host.data() + m.off[(size_t) e];
         x.n = (int) c;
-        x.group = j == 0 || j - g0 == (size_t) MMQ_GROUP || gr + c > P.G;
+        x.group = j == 0 || j - g0 == most || gr + c > P.G;
         if (x.group) {
             g0 = j;
             gr = 0;
@@ -74,7 +79,8 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     experts.peer_sum = sums;
     experts.peer_sum_row0 = rows_local;
     experts.peer_sum_rows = rows_peer;
-    return P.share->run(L, m.mixed, (int) T, ex, sums ? m.bo : m.Dm + (size_t) rows_local * N, m.cs, err);
+    // a lane's activations are ready (its routing came behind them), and the main card's stream is at the other lane's
+    return P.share->run(L, m.mixed, (int) T, ex, sums ? m.bo : m.Dm + (size_t) rows_local * N, chunk.laned ? nullptr : m.cs, err);
 }
 
 }  // namespace basalt::prefill

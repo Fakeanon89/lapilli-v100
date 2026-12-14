@@ -16,6 +16,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,8 +34,14 @@ struct Prefill::Run {
         : owner(owner), tokens(tokens), n(n), pos0(pos0), err(err) {}
     bool execute();
     bool finish();
+    bool pair(int64_t a, int64_t b);
+    bool steps(int64_t a, int64_t b);
+    void cut();
     const uint8_t* remote_blob(int64_t l, int32_t e);
-    int64_t chunk_len(int64_t at) { return std::min(at == 0 && head > 0 ? head : m.T, n - at); }
+    int64_t chunk_len(int64_t at) {
+        for (const Cut& c : cuts) if (c.at == at) return c.len;
+        return 0;
+    }
     bool ple_gather(int64_t c0, int buf, std::string& e);
 
     Prefill& owner;
@@ -42,6 +49,9 @@ struct Prefill::Run {
     int64_t n, pos0;
     std::string& err;
     Impl& m = *owner.impl_;
+    // the chunks, set once at the start; `lead`: this one and the next go together, a lane each (Lapilli, `pair`)
+    struct Cut { int64_t at, len; bool lead; };
+    std::vector<Cut> cuts;
     const core::OnDevice on_device{m.device};
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
@@ -56,9 +66,11 @@ struct Prefill::Run {
     // the first stage embeds the tokens; a later one reads the previous stage's rows (handed on, or in its own buffers)
     const bool rows_in_place = owner.rows_in_place_;
     const bool first_stage = owner.hand_in_ == nullptr && !rows_in_place;
-    const bool single_chunk = first_stage ? n <= m.T : owner.single_chunk_;
-    // the first chunk may be shorter (head_chunk_); the rest are m.T long
-    const int64_t head = first_stage && n > m.T ? std::min(owner.head_chunk_, m.T) : 0;
+    const int64_t room = m.lanes == 2 ? m.T_lane : m.T;   // what one chunk's buffers hold
+    const int64_t most = owner.run_chunk_ > 0 ? std::min(owner.run_chunk_, room) : room;   // (Lapilli) set_run_chunk
+    const bool single_chunk = first_stage ? n <= most : owner.single_chunk_;
+    // the first chunk may be shorter (head_chunk_); the rest are `most` long
+    const int64_t head = first_stage && n > most ? std::min(owner.head_chunk_, most) : 0;
     const cudaStream_t cs = (cudaStream_t) m.cs;
     const bool ple_on = ss.ple.ready() && LB <= 1 && 1 < LE;
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
@@ -73,22 +85,34 @@ struct Prefill::Run {
 
 struct Prefill::Run::Chunk {
     struct Experts;
-    Chunk(Run& run, int64_t c0) : run(run), c0(c0), T(run.chunk_len(c0)), p0(run.pos0 + c0) {}
+    Chunk(Run& run, int64_t c0, bool laned = false) : run(run), c0(c0), T(run.chunk_len(c0)), p0(run.pos0 + c0), laned(laned) {}
     bool execute();
     bool inputs();
     bool ple_land();
     bool ple_layer(int64_t l);
     bool start_stream();
     bool publish_route(int64_t layer);
-    bool layer(int64_t l);
+    // a layer: its attention half and what its experts need from the GPU (their routing last), then the experts and the write
+    bool layer(int64_t l) { return to_routing(l) && from_routing(l); }
+    bool to_routing(int64_t l);
+    bool from_routing(int64_t l);
+    bool read_half(int64_t l, int half, const core::LayerView& v);
+    bool write_half(int64_t l, int half);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
+    bool moe_route(int64_t l, const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd);
     int finish();
+    TapRows tap_rows() const {   // the block drafter's (set_dflash2_taps)
+        const int64_t most = owner.df_taps_ != nullptr ? owner.df_rows_ : 0;
+        const int64_t second = laned && m.lane == 0 ? std::min(run.chunk_len(c0 + T), most) : 0;   // the other lane's, written after
+        return {second, std::min(T, most - second)};
+    }
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
+    bool copy_ahead_lanes(int64_t L);
     // the consumer's side: entry k's copy is on the copy stream (the thread issued it), then k is given back
     void wait_issued(size_t k) {
         while (a_issued.load(std::memory_order_acquire) <= k) std::this_thread::yield();
@@ -127,15 +151,19 @@ struct Prefill::Run::Chunk {
     decltype(Run::owner)& owner = run.owner;
     int64_t c0;
     const int64_t T, p0;
+    const bool laned;   // (Lapilli) one lane of a pair: routed experts only, whatever its length
+    std::shared_ptr<Experts> routed;   // moe_route's, for moe
     bool ple_pending = ple_on;
     int64_t qsa_index = 0, gdn_index = 0;
     // this chunk's stream - every non-resident expert of every layer, layer by layer in id order (entry
     // k lands in ring slot k % ring); a copy is issued once the entry `ring` before it is consumed (its slot's
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
-    const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
-    // the peer takes the rows of a routed-only chunk up to its buffers' size
-    PeerPrefill* const ppc = m.pp && m.peer_share && T <= m.pp->T_max ? m.pp.get() : nullptr;
+    const bool stream_all = !laned && m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
+    // the peer takes the rows of a routed-only chunk up to its buffers' size, and (Lapilli) of a streamed one in pieces of
+    // that size (PeerPrefill::T_long): its experts then stay out of the stream
+    PeerPrefill* const ppc =
+        m.pp && m.peer_share && (T <= m.pp->T_max || ((stream_all || laned) && T <= m.pp->T_long)) ? m.pp.get() : nullptr;
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;
     size_t consumed = 0;
@@ -169,12 +197,15 @@ struct Prefill::Run::Chunk {
     } issuer_join{&a_stop, &issuer};
     const bool threaded_issue = stream_all;
     bool peer_async = false;
-    const int ahead_n = copy_ahead_on() &&
+    const int ahead_n = !laned && copy_ahead_on() &&
                                 !stream_all && m.host_res != nullptr && m.cache != nullptr && m.src != nullptr &&
                                 m.guess_cap >= T * K
-                            ? (m.ring - STAGE) / 2 : 0;
+                            ? std::min((m.ring - STAGE) / 2, ahead_slots((size_t) T)) : 0;   // (the ring may be a longer chunk's)
+    // (Lapilli) a lane guesses too, while its chunk is short enough that the link is what the layers wait for (copy_ahead_lanes)
+    const bool lane_guess = laned && kLaneAhead > 0 && m.guess_cap >= T * K;
     int64_t guess_for = -1;   // the layer whose routing this layer's half guessed
     bool normed = false;   // the previous half's write already normed R for this half (grs, xn16)
+    bool xn_f16 = false;   // (Lapilli) xn16 holds the rows' FP16 image (Gemm::takes_f16_rows)
 };
 
 }  // namespace basalt::prefill

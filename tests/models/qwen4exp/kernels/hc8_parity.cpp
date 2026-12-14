@@ -8,6 +8,8 @@
 //   2. Gemm::bf16_w (the prompt path's product on a copy) against Gemm::bf16 on the bf16 matrix and against a
 //      double-precision product with the copy's exact values, on the prompt path's hc shapes, with a scratch that holds
 //      the whole matrix and with one that slices it (within fp32 rounding: cuBLAS's kernel can change with the width).
+//      (Lapilli) hc8_dequant_f16 is the FP16 image of hc8_dequant_bf16, value for value, and the product that reads it has the bits of
+//      Gemm::bf16 on those BF16 rows, from rows in BF16 and, on a V100, from rows known as images (Gemm::rows_at).
 //   3. --bench: the read's time (weights cold in L2) and the products' time against the bf16 ones.
 //
 //     build/hc8_parity [--bench] [--a3b]   (--a3b: Qwen4-35B-A3B's widths instead of Flash-Next's)
@@ -16,6 +18,7 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/kernels/f16_bits.hpp"
 
 #include <cuda_runtime.h>
 
@@ -28,6 +31,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace K = basalt::kernels;
@@ -222,14 +226,29 @@ int main(int argc, char** argv) {
     std::string err;
     basalt::prefill::Gemm big, small;
     if (!big.init(st, 32ll << 20, err) || !small.init(st, 1ll << 20, err)) { std::printf("FAIL: gemm init: %s\n", err.c_str()); return 1; }
-    struct Shape { int64_t T, N, K; const void* key; const uint16_t* w; const char* what; };
+    struct Shape { int64_t T, N, K; const void* key; const uint16_t *w, *q; const char* what; };
     const Shape shapes[] = {
-        {512, LR, D, kd, dwd, "hc down 512 tokens"},
-        {512, D, LR, ku, dwu, "hc up   512 tokens"},
-        {512, HC, D, ki, dwi, "inject  512 tokens"},
-        {37, LR, D, kd, dwd, "hc down  37 tokens"},
-        {1, D, LR, ku, dwu, "hc up     1 token"},
+        {512, LR, D, kd, dwd, dqd, "hc down 512 tokens"},
+        {512, D, LR, ku, dwu, dqu, "hc up   512 tokens"},
+        {512, HC, D, ki, dwi, dqi, "inject  512 tokens"},
+        {37, LR, D, kd, dwd, dqd, "hc down  37 tokens"},
+        {1, D, LR, ku, dwu, dqu, "hc up     1 token"},
+        {1281, D, LR, ku, dwu, dqu, "hc up  1281 tokens"},
     };
+    for (const auto& [v, q, what] : {std::tuple(vd, dqd, "down"), std::tuple(vu, dqu, "up"), std::tuple(vi, dqi, "inject")}) {   // (Lapilli) the images
+        const size_t n = (size_t) v.rows * (size_t) v.cols;
+        std::vector<uint16_t> b(n), h(n);
+        cudaMemcpy(b.data(), q, n * 2, cudaMemcpyDeviceToHost);
+        size_t bad = 0;
+        for (const int64_t r0 : {(int64_t) 0, (int64_t) 1, (int64_t) v.rows / 2}) {
+            K::hc8_dequant_f16(v, r0, v.rows - r0, big.scratch(), st);
+            cudaStreamSynchronize(st);
+            cudaMemcpy(h.data(), big.scratch(), (n - (size_t) (r0 * v.cols)) * 2, cudaMemcpyDeviceToHost);
+            for (size_t i = (size_t) (r0 * v.cols); i < n; ++i) bad += h[i - (size_t) (r0 * v.cols)] != K::f16_from_bf16(b[i]);
+        }
+        std::printf("hc %s copy to its FP16 image: %zu values off\n", what, bad);
+        expect(bad == 0, "hc8_dequant_f16 is the image of hc8_dequant_bf16");
+    }
     std::vector<int8_t> hq;
     std::vector<uint16_t> hs;
     for (const Shape& s : shapes) {
@@ -256,6 +275,31 @@ int main(int argc, char** argv) {
         cudaStreamSynchronize(st);
         const std::vector<float> y0 = get(Y0, (size_t) s.T * ldy), y1 = get(Y1, (size_t) s.T * ldy),
                                  y2 = get(Y2, (size_t) s.T * ldy);
+        {   // (Lapilli) the copy's product, bit for bit the one of its BF16 rows; then from rows that are FP16 images already
+            size_t off = 0, off_image = 0;
+            big.bf16(dX, s.q, Y2, s.T, s.N, s.K, ldy);
+            cudaStreamSynchronize(st);
+            const std::vector<float> yq = get(Y2, (size_t) s.T * ldy);
+            for (int64_t t = 0; t < s.T; ++t) off += (size_t) (std::memcmp(&yq[t * ldy], &y1[t * ldy], (size_t) s.N * 4) != 0);
+            if (big.takes_f16_rows(s.N * s.K)) {
+                std::vector<uint16_t> Xh(X.size());
+                for (size_t i = 0; i < X.size(); ++i) Xh[i] = K::f16_from_bf16(X[i]);
+                cudaMemcpy(dX, Xh.data(), Xh.size() * 2, cudaMemcpyHostToDevice);
+                big.rows_at(dX, true);
+                big.bf16_w(dX, (const uint16_t*) s.key, Y2, s.T, s.N, s.K, ldy);
+                cudaStreamSynchronize(st);
+                const std::vector<float> a = get(Y2, (size_t) s.T * ldy);
+                big.bf16(dX, s.q, Y2, s.T, s.N, s.K, ldy);
+                cudaStreamSynchronize(st);
+                const std::vector<float> b = get(Y2, (size_t) s.T * ldy);
+                big.rows_at(dX, false);
+                for (int64_t t = 0; t < s.T; ++t)
+                    off_image += (size_t) (std::memcmp(&a[t * ldy], &y1[t * ldy], (size_t) s.N * 4) != 0 || std::memcmp(&b[t * ldy], &y1[t * ldy], (size_t) s.N * 4) != 0);
+            }
+            std::printf("%s: rows that differ from the product of the copy's BF16 rows: %zu; from FP16 rows: %zu\n", s.what, off, off_image);
+            expect(off == 0, "the copy's product against its BF16 rows");
+            expect(off_image == 0, "the same rows as FP16 images");
+        }
         Err eb, ex;
         for (int64_t t = 0; t < s.T; ++t)
             for (int64_t n = 0; n < s.N; ++n) eb.add(y1[t * ldy + n], y0[t * ldy + n]);
@@ -332,6 +376,8 @@ int main(int argc, char** argv) {
             const double up16 = time_us([&] { big.bf16(dX, dwu, Y, T, D, LR); }, 20, false);
             const double up8 = time_us([&] { big.bf16_w(dX, (const uint16_t*) ku, Y, T, D, LR); }, 20, false);
             const double dq = time_us([&] { K::hc8_dequant_bf16(vd, 0, LR, big.scratch(), st); }, 20, false);
+            const double dh = time_us([&] { K::hc8_dequant_f16(vd, 0, LR, big.scratch(), st); }, 20, false);
+            std::printf("product T %lld: one matrix to its FP16 image %.1f us\n", (long long) T, dh);
             std::printf("product T %lld: down bf16 %.1f us, copy %.1f us | up bf16 %.1f us, copy %.1f us | dequantize one "
                         "matrix %.1f us (%.0f GB/s of %.1f MB)\n",
                         (long long) T, dn16, dn8, up16, up8, dq, (vd.bytes + wd.size() * 2.0) / dq / 1e3,

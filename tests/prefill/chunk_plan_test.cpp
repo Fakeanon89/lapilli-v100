@@ -2,6 +2,7 @@
 // across the cards hands back.
 #include "basalt/prefill/chunk_plan.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -47,6 +48,26 @@ int main() {
                 CHECK(split_draft_room(chunks, chunk, hand) >= wanted);
             }
         }
+    }
+    // (Lapilli) cards in line: the rule's chunk is the fastest of the grid's, for what a chunk costs a card, within a percent;
+    // one card, or a cap below it, keeps the cap
+    {
+        const auto line = [](int64_t n, int64_t c, int cards, double fixed) {
+            const int64_t parts = (n + c - 1) / c;
+            return (double) (parts + cards - 1) * (fixed + (double) n / (double) parts);
+        };
+        for (const int cards : {2, 3, 4})
+            for (const int64_t n : {1500, 4000, 8563, 16035, 27111, 91382, 262144}) {
+                const int64_t got = line_chunk(n, cards, 1024, 32768);
+                double best = 1e30;
+                for (int64_t c = 1024; c <= 32768; c += 256) best = std::min(best, line(n, c, cards, 1024.0));
+                CHECK(got >= 1024 && got <= 32768 && got % 256 == 0);
+                CHECK(line(n, got, cards, 1024.0) <= 1.06 * best);
+                if (cards == 3 && n == 27111) CHECK(line(n, got, cards, 1024.0) < 0.55 * line(n, 32768, cards, 1024.0));
+            }
+        CHECK(line_chunk(27111, 1, 1024, 32768) == 32768);
+        CHECK(line_chunk(27111, 3, 1024, 2048) == 2048);
+        CHECK(line_chunk(0, 3, 1024, 8192) == 8192);
     }
     // a split read's chunks are the prompt path's: the main card keeps its last chunk, and the stages' state comes back
     // once the last stage has read the chunk before it, so the planned last chunk must start where the prompt path's

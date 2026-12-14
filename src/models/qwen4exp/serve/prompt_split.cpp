@@ -27,6 +27,12 @@ QfnRead::SplitPlan QfnRead::split_plan(int64_t a0, int64_t b0, const char* no_sp
                 std::to_string(rt_.split_chunk_max));
         return plan;
     }
+    // (Lapilli) the cards would read chunks of half the planned size, and the stages' state come back before the chunk the main
+    // card keeps
+    if (basalt::prefill::Prefill::two_lanes(rt_.g, rt_.ss, pr.chunk)) {
+        decline("in two lanes, the tier card computing its experts' rows");
+        return plan;
+    }
     std::vector<int> cuts = rt_.split_cuts;
     const int stages = rt_.split_stages;
     if (stages == 2) cuts[0] = rt_.split_tuner.cut();   // the stage may read fewer layers than the shares gave it

@@ -3,6 +3,8 @@
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/kernels/elementwise.hpp"
+#include "basalt/log.hpp"
 
 namespace basalt::prefill {
 using namespace detail;
@@ -19,8 +21,8 @@ bool Prefill::Run::Chunk::Experts::finish() {
             err = "prefill: a CPU expert has no blob";
             return false;
         }
-        cudaMemcpyAsync(m.Dm + (size_t) (T * K - rows_cpu) * N, m.cpu_rows, (size_t) rows_cpu * N * sizeof(float),
-                        cudaMemcpyHostToDevice, m.cs);
+        // (Lapilli) read by a kernel: a copy would queue behind the expert blobs the copy engine already holds
+        kernels::copy_from_mapped(m.Dm + (size_t) (T * K - rows_cpu) * N, m.cpu_rows, rows_cpu * N, m.cs);
         owner.stats_.experts_cpu += n_cpu;
         owner.stats_.cpu_share = m.cpu_share_now;
     }

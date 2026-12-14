@@ -104,32 +104,44 @@ inline bool pinned_skip_on() {
     return !volta_primary();
 }
 // A routed chunk of at least this many tokens sends the peer's activations right after up_mix (it waits for the peer), a
-// smaller one behind the routing's copy (it waits for the main card's own experts); BASALT_PEER_EARLY_UPMIX_MIN, default 2560
+// smaller one behind the routing's copy (it waits for the main card's own experts); BASALT_PEER_EARLY_UPMIX_MIN, default 2560.
+// (Lapilli) On V100s every chunk waits for the peer: 0, some 1 to 3 % of a prompt of 200 to 700 tokens.
 inline int64_t early_act_upmix_min() {
     static const int64_t v = [] {
         const char* e = std::getenv("BASALT_PEER_EARLY_UPMIX_MIN");
-        return e != nullptr ? (int64_t) std::atoll(e) : (int64_t) 2560;
+        return e != nullptr ? (int64_t) std::atoll(e) : volta_primary() ? (int64_t) 0 : (int64_t) 2560;
     }();
     return v;
 }
 // (a prompt peer's streamed share and the fused kernels' batches follow the ring's size: those keep 256)
 inline int ring_slots(size_t T) {
-    if ((int64_t) T < stream_all_min()) return std::min(g_ring_depth, STAGE + 2 * ahead_slots(T));
+    if ((int64_t) T < stream_all_min()) return std::min(g_ring_depth, STAGE + (copy_ahead_on() ? 2 * ahead_slots(T) : 0));
     const bool deep = (int64_t) T >= kDeepRingTokens && !fused_ring();
     return std::min(g_ring_depth, deep ? kPrefillRingDeep : kPrefillRing);
 }
+// (Lapilli) A chunk in two lanes (state.hpp, Lane) stages its experts through this many slots: one layer's, and what the next
+// lane's copies need while those are read. kLanesMin: below it two halves cost more than the waits they hide.
+constexpr int64_t kLanesMin = 1281;
+constexpr int kLaneRing = 192;
+inline int lane_ring() { return std::min(g_ring_depth, kLaneRing); }
+// The experts copied ahead of a layer's routing between two lanes: about what the link moves while the first lane computes its
+// attention half, so that its own copies are not all still to come when its routing is known.
+constexpr int kLaneAhead = 28;
 // Dequantized-expert ring (FP16 gate/up + down). Two batches deep: the dequantizer makes the next batch on its own
 // stream while the GEMMs of the one before still read theirs, so a slot is never written while it is being read.
 constexpr int DQ = 8;
 constexpr int DQB = DQ / 2;        // experts one dequantizer launch covers (one half of the ring)
 inline double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
+// `f16`: lo16 holds FP16 images (gr_silu) and mixed16 takes some, which the products that read it are told (Gemm::rows_at)
 void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, const float* R, const float* rs,
-            const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
+            const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, bool f16 = false);
+// (Lapilli, V100) the low-rank and the mixed rows of a half of T tokens leave their kernels as the FP16 images its products compute on
+bool mix_as_f16(Gemm& gm, int64_t T);
 const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
 bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                  std::string& err, int64_t ldy = 0);
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
-               std::string& err, int64_t ld = 0);
+               std::string& err, int64_t ld = 0, bool x_f16 = false);
 extern double g_pinned_share;
 }  // namespace basalt::prefill::detail

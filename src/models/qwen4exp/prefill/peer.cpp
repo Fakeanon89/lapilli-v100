@@ -8,6 +8,7 @@
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/prefill/moe_v70.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/log.hpp"
@@ -33,6 +34,7 @@ void Prefill::set_ring_remote(const int32_t* res, const core::ExpertCache* cache
 
 void Prefill::set_peer_share(bool on) { impl_->peer_share = on; }
 int64_t Prefill::peer_routed_rows_max() const { return impl_->pp ? impl_->pp->T_max : 0; }
+int64_t Prefill::peer_rows_max() const { return impl_->pp ? impl_->pp->T_long : 0; }
 
 void Prefill::set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next) {
     if (layer_end < 0 && impl_->g != nullptr) layer_end = impl_->g->n_layers;   // after init: resolved here
@@ -47,7 +49,7 @@ void Prefill::set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next) {
 
 // The peer card's prompt buffers for routed-only chunks of up to `Tp` tokens in groups of `G` rows: the shared
 // transport's dimensions, in one place so that the tier's reserve and the allocation count the same bytes.
-static PeerShare::Dims share_dims(int64_t Tp, int64_t G, const MmqPlan& mp) {
+static PeerShare::Dims share_dims(int64_t Tp, int64_t G, const MmqPlan& mp, int64_t chunk) {
     PeerShare::Dims d;
     d.n_embd = N;
     d.n_ff = FF;
@@ -58,6 +60,11 @@ static PeerShare::Dims share_dims(int64_t Tp, int64_t G, const MmqPlan& mp) {
     d.n_expert = (int) NE;
     d.launch_experts = MMQ_GROUP;
     d.launch_rows = G;
+    if (mp.v70_all) {   // (Lapilli, V100) the peer reads the experts in place, as many a launch as its rows hold
+        d.v70 = true;
+        d.launch_experts = v70::kMaxExperts;
+        d.group_bytes = 256;
+    }
     // one group buffer, as many as its own gathers had: the group's gather follows the last group's products
     // Default: two group buffers, so the next group's gather runs during this group's products (with one, they run in
     // series: ~4 ms a layer on 2x V100); BASALT_PEER_STAGE_BUFS (1 to 3) sets the count
@@ -81,12 +88,25 @@ static PeerShare::Dims share_dims(int64_t Tp, int64_t G, const MmqPlan& mp) {
         return !(e != nullptr && e[0] == '0');
     }();
     d.sums16 = d.combine && sums16_on;
+    // (Lapilli) those in 10 bits a value instead, a third less on the link; BASALT_PEER_SUMS10=0 keeps the FP16 rows
+    static const bool sums10_on = [] {
+        const char* e = std::getenv("BASALT_PEER_SUMS10");
+        return !(e != nullptr && e[0] == '0');
+    }();
+    d.sums10 = d.sums16 && sums10_on && d.n_embd % 256 == 0;
     // a launch's rows summed in one kernel; BASALT_PEER_ACC_FUSED=0 keeps one kernel per expert
     static const bool acc_fused_on = [] {
         const char* e = std::getenv("BASALT_PEER_ACC_FUSED");
         return !(e != nullptr && e[0] == '0');
     }();
     d.acc_fused = d.combine && acc_fused_on;
+    // (Lapilli) a streamed chunk (stream_all_min() tokens or more) gives the peer its rows too, Tp tokens at a time: the
+    // peer-only experts would otherwise cross both cards' links at every chunk. BASALT_PEER_PIECES=0 streams them, to compare
+    static const bool pieces_on = [] {
+        const char* e = std::getenv("BASALT_PEER_PIECES");
+        return !(e != nullptr && e[0] == '0');
+    }();
+    if (pieces_on && d.sums16 && d.acc_fused && peer_alike() && chunk > Tp) d.pieces = (int) ((chunk + Tp - 1) / Tp);
     return d;
 }
 
@@ -100,10 +120,13 @@ static int64_t peer_tokens(int64_t chunk, int dev) {
     return std::min<int64_t>({chunk, peer_alike() ? chunk : no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, stream_all_min() - 1});
 }
 
+// The share's buffers hold this many tokens: a whole grid step, so that a chunk on the grid cuts into whole pieces.
+static int64_t share_tokens(int64_t Tp) { return (Tp + 255) / 256 * 256; }
+
 uint64_t Prefill::peer_bytes(int64_t chunk, int peer_dev) {
     if (!mmq_plan().any) return 0;
-    const int64_t Tp = peer_tokens(chunk, peer_dev);
-    return PeerShare::peer_bytes(share_dims(Tp, Tp, mmq_plan()));
+    const int64_t Tp = share_tokens(peer_tokens(chunk, peer_dev));
+    return PeerShare::peer_bytes(share_dims(Tp, Tp, mmq_plan(), chunk));
 }
 
 bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
@@ -116,14 +139,16 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
     pp->T_max = peer_tokens(m.T_max, peer->device());
-    pp->G = pp->T_max;   // one expert never has more rows than the chunk has tokens
-    pp->cap_rows = pp->T_max * K;
+    pp->G = share_tokens(pp->T_max);   // one expert never has more rows than the chunk has tokens
     int prim = 0;
     cudaGetDevice(&prim);
     pp->dev = peer->device();
     pp->share = std::make_unique<PeerShare>();
     std::string e2;
-    const bool ok = pp->share->open(prim, pp->dev, share_dims(pp->T_max, pp->G, mmq_plan()), e2);
+    const PeerShare::Dims dims = share_dims(pp->G, pp->G, mmq_plan(), m.T_max);
+    const bool ok = pp->share->open(prim, pp->dev, dims, e2);
+    pp->T_long = dims.pieces > 1 ? m.T_max : pp->T_max;
+    pp->cap_rows = pp->T_long * K;
     size_t fb = 0, tb = 0;
     {
         const core::OnDevice od(pp->dev);
@@ -135,7 +160,8 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
         return false;
     }
     basalt::log::info("basalt prefill", "peer GPU %d computes its experts' rows of each prompt chunk up to %lld tokens, with "
-                      "compact group buffers; %zu MiB left free on it", pp->dev, (long long) pp->T_max, fb >> 20);
+                      "compact group buffers%s; %zu MiB left free on it", pp->dev, (long long) pp->T_long,
+                      dims.pieces > 1 ? (", " + std::to_string(pp->G) + " tokens at a time").c_str() : "", fb >> 20);
     m.pp = std::move(pp);
     return true;
 }

@@ -69,6 +69,8 @@ __global__ void gr_norm_kernel(const float* __restrict__ R, const float* __restr
 }
 // F-1: the row scale only (and the BF16 image); gr_mix_r_kernel recomputes r * rs * w itself, in the same order,
 // so the FP32 copy of the normalized rows (T x 10240 floats) is neither written nor read
+// (Lapilli, V100) F16: the image as FP16, the value the product would turn the BF16 one into (Gemm::takes_f16_rows)
+template <bool F16>
 __global__ void gr_norm_rs_kernel(const float* __restrict__ R, const float* __restrict__ w, float eps,
                                   float* __restrict__ rs_out, uint16_t* __restrict__ xn16,
                                   uint16_t* __restrict__ xn16_lo) {
@@ -83,10 +85,12 @@ __global__ void gr_norm_rs_kernel(const float* __restrict__ R, const float* __re
     for (int d = threadIdx.x; d < N; d += blockDim.x) {
         const float v = r[d] * rs * w[c * N + d];
         const uint16_t h = bf(v);
-        xn16[row * N + d] = h;
+        xn16[row * N + d] = F16 ? basalt::kernels::f16_from_bf16(h) : h;
         if (xn16_lo) xn16_lo[row * N + d] = bf_lo(v, h);
     }
 }
+// (Lapilli, V100) F16: mixed16 as FP16, as gr_norm_rs_kernel's image
+template <bool F16>
 __global__ void gr_mix_r_kernel(const float* __restrict__ R, const float* __restrict__ rs, const float* __restrict__ w,
                                 const float* __restrict__ g, float* __restrict__ mixed, uint16_t* __restrict__ mixed16,
                                 int64_t T, uint16_t* __restrict__ mixed_h, uint16_t* __restrict__ mixed16_lo) {
@@ -104,7 +108,7 @@ __global__ void gr_mix_r_kernel(const float* __restrict__ R, const float* __rest
     if (mixed) mixed[i] = s;
     if (mixed16) {
         const uint16_t h = bf(s);
-        mixed16[i] = h;
+        mixed16[i] = F16 ? basalt::kernels::f16_from_bf16(h) : h;
         if (mixed16_lo) mixed16_lo[i] = bf_lo(s, h);
     }
     if (mixed_h) mixed_h[i] = hf(s);
@@ -248,10 +252,145 @@ __global__ void __launch_bounds__(256, 2) gr_up_mix_kernel(const uint16_t* __res
     gr_up_mix_block(lo16, w_up, R, rs, w, mixed, mixed16, mixed_h, mixed16_lo, T, (int) blockIdx.x,
                     (int64_t) blockIdx.y, um_smem);
 }
+// (Lapilli, V100) The same pass on Volta's own tensor-core instruction (gr_up_mix_v70), on the tiling of the experts' kernel
+// (src/prefill/moe_v70.cu): a block multiplies UV_T tokens by the 4 x 32 rows of w_up that hold 32 columns of every stream, 32 values
+// of K a step; its four warps run on the SM's four schedulers and two blocks share an SM.  A quad pair owns 4 x 4 sub-tiles of
+// 8 x 8, so each accumulator is one chain over k from zero, the chain cuBLAS runs for this product.  Then the gate rows go
+// through shared memory, 64 tokens at a time, and each thread mixes four columns of a token from 16-byte words.
+constexpr int UV_T = 128, UV_KS = 32, UV_STAGE = 2 * UV_T * UV_KS * 2, UV_SMEM = 2 * UV_STAGE;
+constexpr int UV_NEAR = 8;   // neighbouring column tiles that follow each other: 1 KB of a residual row
+static_assert(LR % UV_KS == 0 && N % (32 * UV_NEAR) == 0 && UV_SMEM == 64 * 128 * 4, "gr_up_mix_v70 tiles");
+
+// Chunk c (eight values) of row r in a stage: eight lanes' reads lie in different banks (moe_v70.cu, at and row_of).
+__device__ __forceinline__ int uv_at(int r, int c) { return r * 64 + ((c ^ (((r >> 1) & 1) | ((r >> 2) & 2))) << 4); }
+__device__ __forceinline__ int uv_row(int lane) { return (lane & 19) | (lane & 4) << 1 | (lane & 8) >> 1; }
+
+template <int NC>
+__device__ __forceinline__ void uv_products(float (&acc)[4][4][8], const unsigned char* st, int w, int p, int ab) {
+    for (int c = 0; c < 4; ++c) {
+        uint4 A[4], B[NC];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) A[i] = *reinterpret_cast<const uint4*>(st + uv_at(8 * (p + 4 * i) + ab, c));
+#pragma unroll
+        for (int j = 0; j < NC; ++j) B[j] = *reinterpret_cast<const uint4*>(st + UV_STAGE / 2 + uv_at(8 * (w + 4 * j) + ab, c));
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+#pragma unroll
+            for (int j = 0; j < NC; ++j)
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+                    basalt::kernels::mma884(acc[i][j], h ? A[i].z : A[i].x, h ? A[i].w : A[i].y, h ? B[j].z : B[j].x, h ? B[j].w : B[j].y);
+    }
+}
+
+// `lo` and `w_up` are FP16 images; F16: mixed16 takes the image too (gr_mix_r_kernel)
+template <bool F16>
+__global__ void __launch_bounds__(UV_T, 2) gr_up_mix_v70_kernel(const uint16_t* __restrict__ lo, const uint16_t* __restrict__ w_up,
+                                                               const float* __restrict__ R, const float* __restrict__ rs,
+                                                               const float* __restrict__ w_norm, float* __restrict__ mixed,
+                                                               uint16_t* __restrict__ mixed16, uint16_t* __restrict__ mixed_h, int64_t T) {
+    extern __shared__ __align__(16) unsigned char uv_smem[];
+    unsigned char* const sm = uv_smem;
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, p = (lane >> 2) & 3, ab = basalt::kernels::mma884_ab_index(lane);
+    const int tt = (int) ((T + UV_T - 1) / UV_T), in = blockIdx.x % (UV_NEAR * tt);
+    const int d0 = 32 * (UV_NEAR * (blockIdx.x / (UV_NEAR * tt)) + in % UV_NEAR);
+    const int64_t t0 = (int64_t) (in / UV_NEAR) * UV_T;
+    const int n = (int) (T - t0 < UV_T ? T - t0 : UV_T), nc = min(4, max(0, ((n + 7) / 8 - w + 3) / 4));
+
+    const int wl = uv_row(lane);   // warp w loads stream w's rows
+    const uint4* wp = reinterpret_cast<const uint4*>(w_up + (int64_t) (w * N + d0 + wl) * LR);
+    const uint16_t* xp[4];         // lane >> 2: the token (of eight), lane & 3: its chunk of the step
+#pragma unroll
+    for (int g = 0; g < 4; ++g) {
+        const int r = 32 * w + 8 * g + (lane >> 2);
+        xp[g] = r >= n ? nullptr : lo + (t0 + r) * LR + 8 * (lane & 3);
+    }
+    uint4 wv[4], xv[4];
+    const auto load = [&](int i) {
+#pragma unroll
+        for (int c = 0; c < 4; ++c) wv[c] = wp[4 * i + c];
+#pragma unroll
+        for (int g = 0; g < 4; ++g) xv[g] = xp[g] ? *reinterpret_cast<const uint4*>(xp[g] + UV_KS * i) : uint4{0, 0, 0, 0};
+    };
+    float acc[4][4][8];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int e = 0; e < 8; ++e) acc[i][j][e] = 0.0f;
+
+    constexpr int steps = LR / UV_KS;
+    load(0);
+#pragma unroll 1
+    for (int i = 0; i < steps; ++i) {
+        unsigned char* st = sm + (i & 1) * UV_STAGE;
+#pragma unroll
+        for (int g = 0; g < 4; ++g)
+            *reinterpret_cast<uint4*>(st + UV_STAGE / 2 + uv_at(32 * w + 8 * g + (lane >> 2), lane & 3)) = xv[g];
+#pragma unroll
+        for (int c = 0; c < 4; ++c) *reinterpret_cast<uint4*>(st + uv_at(32 * w + wl, c)) = wv[c];
+        __syncthreads();
+        if (i + 1 < steps) load(i + 1);
+        switch (nc) {
+            case 4: uv_products<4>(acc, st, w, p, ab); break;
+            case 3: uv_products<3>(acc, st, w, p, ab); break;
+            case 2: uv_products<2>(acc, st, w, p, ab); break;
+            case 1: uv_products<1>(acc, st, w, p, ab); break;
+            default: break;
+        }
+    }
+    __syncthreads();
+
+    // accumulator e of sub-tile (i, j): stream i, column 8 p + cr + (e & 2), token 8 (w + 4 j) + cc + (e & 4) + (e & 1)
+    const int cr = (lane & 1) + 4 * (lane >> 4), cc = lane & 2, q = lane & 7;
+    float* const s = reinterpret_cast<float*>(sm);
+#pragma unroll
+    for (int half = 0; half < 2; ++half) {
+        if (n <= 64 * half) break;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int j = 0; j < 2; ++j)
+#pragma unroll
+                for (int e = 0; e < 8; ++e)
+                    s[(8 * (w + 4 * j) + cc + (e & 4) + (e & 1)) * 128 + 8 * (p + 4 * i) + cr + (e & 2)] = acc[i][j + 2 * half][e];
+        __syncthreads();
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {   // a warp takes 16 tokens, a lane four of a token's 32 columns
+            const int r = 16 * w + 4 * g + (lane >> 3);
+            if (64 * half + r >= n) continue;
+            const int64_t t = t0 + 64 * half + r, o = t * N + d0 + 4 * q;
+            const float4 z = *reinterpret_cast<const float4*>(rs + t * HC);
+            const float zc[HC] = {z.x, z.y, z.z, z.w};
+            float4 m = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+            for (int c = 0; c < HC; ++c) {
+                const float4 x = *reinterpret_cast<const float4*>(R + t * D + c * N + d0 + 4 * q);
+                const float4 v = *reinterpret_cast<const float4*>(w_norm + c * N + d0 + 4 * q);
+                const float4 k = *reinterpret_cast<const float4*>(s + r * 128 + 32 * c + 4 * q);
+                m.x = fmaf(x.x * zc[c] * v.x, sigm(k.x), m.x);   // gr_norm_kernel's value, then gr_mix_r_kernel's sum
+                m.y = fmaf(x.y * zc[c] * v.y, sigm(k.y), m.y);
+                m.z = fmaf(x.z * zc[c] * v.z, sigm(k.z), m.z);
+                m.w = fmaf(x.w * zc[c] * v.w, sigm(k.w), m.w);
+            }
+            m.x /= (float) HC;
+            m.y /= (float) HC;
+            m.z /= (float) HC;
+            m.w /= (float) HC;
+            if (mixed) *reinterpret_cast<float4*>(mixed + o) = m;
+            const auto image = [](float y) -> unsigned { return F16 ? basalt::kernels::f16_from_bf16(bf(y)) : bf(y); };
+            if (mixed16) *reinterpret_cast<uint2*>(mixed16 + o) = {image(m.x) | image(m.y) << 16, image(m.z) | image(m.w) << 16};
+            if (mixed_h) *reinterpret_cast<uint2*>(mixed_h + o) = {hf(m.x) | (unsigned) hf(m.y) << 16, hf(m.z) | (unsigned) hf(m.w) << 16};
+        }
+        __syncthreads();
+    }
+}
 // F-2: gr_write_kernel for one row (t, c), then gr_norm_rs_kernel's reduction over it with the next half's norm
 // weights - the same thread-to-element mapping (256 threads, stride 256) and block_sum, so rs and the BF16 image are
 // the same bits, and R is not read back
 constexpr int GRW_PER = (N + 255) / 256;
+template <bool F16>
 __global__ void __launch_bounds__(256) gr_write_norm_rs_kernel(float* __restrict__ R, const float* __restrict__ bo,
                                                                const float* __restrict__ inj, int64_t inj_ld,
                                                                const float* __restrict__ w, float eps,
@@ -280,10 +419,66 @@ __global__ void __launch_bounds__(256) gr_write_norm_rs_kernel(float* __restrict
     for (int d = threadIdx.x; d < N; d += 256, ++k) {
         const float x = v[k] * rs * w[c * N + d];
         const uint16_t h = bf(x);
-        xn16[row * N + d] = h;
+        xn16[row * N + d] = F16 ? basalt::kernels::f16_from_bf16(h) : h;
         if (xn16_lo) xn16_lo[row * N + d] = bf_lo(x, h);
     }
 }
+// (Lapilli, V100) The fp16 image of x's BF16 one, as f16_from_bf16 gives it, through the card's own conversion.
+__device__ __forceinline__ unsigned bf_as_hf(float x) {
+    const float y = __uint_as_float((uint32_t) bf(x) << 16), a = fabsf(y);
+    return __half_as_ushort(__float2half_rn(a > 65504.0f && a <= FLT_MAX ? copysignf(65504.0f, y) : y));
+}
+// (Lapilli, V100) gr_write_norm_rs_kernel<true> with the same bits in half the time: a warp takes a row and a lane eight of its
+// 256 running sums (elements 8 l to 8 l + 7 of every 256), so every access is 16 bytes a lane, and the sums are added in
+// block_sum's order without leaving the warp.
+__global__ void __launch_bounds__(32 * HC) gr_write_norm_rs_wide_kernel(float* __restrict__ R, const float* __restrict__ bo,
+                                                                        const float* __restrict__ inj, int64_t inj_ld,
+                                                                        const float* __restrict__ w, float eps,
+                                                                        float* __restrict__ rs_out, uint16_t* __restrict__ xn16) {
+    constexpr int P = N / 256;
+    static_assert(N % 256 == 0, "a row is whole runs of 256 sums");
+    const int lane = threadIdx.x & 31, c = threadIdx.x >> 5;
+    const int64_t t = blockIdx.x, row = t * HC + c;
+    float4* r = reinterpret_cast<float4*>(R + row * N);
+    const float4* b = reinterpret_cast<const float4*>(bo + t * N);
+    const float4* wn = reinterpret_cast<const float4*>(w + (int64_t) c * N);
+    const float sc = 2.0f * sigm(inj[t * inj_ld + c] / (float) HC);
+    float4 v[P][2];
+    float s[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+    for (int k = 0; k < P; ++k)
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int i = 64 * k + 2 * lane + h;
+            const float4 y = r[i], o = b[i];
+            const float4 x = {fmaf(o.x, sc, y.x), fmaf(o.y, sc, y.y), fmaf(o.z, sc, y.z), fmaf(o.w, sc, y.w)};
+            r[i] = x;
+            v[k][h] = x;
+            s[4 * h] += x.x * x.x;
+            s[4 * h + 1] += x.y * x.y;
+            s[4 * h + 2] += x.z * x.z;
+            s[4 * h + 3] += x.w * x.w;
+        }
+    // block_sum of 256 threads: 16, 8, 4, 2 and 1 apart in a warp (here two lanes, one lane, then in the lane), then its eight
+    // warps 4, 2 and 1 apart (here 16, 8 and 4 lanes)
+#pragma unroll
+    for (int o = 2; o > 0; o >>= 1)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) s[e] += __shfl_xor_sync(0xffffffffu, s[e], o);
+    float q = ((s[0] + s[4]) + (s[2] + s[6])) + ((s[1] + s[5]) + (s[3] + s[7]));
+#pragma unroll
+    for (int o = 16; o > 2; o >>= 1) q += __shfl_xor_sync(0xffffffffu, q, o);
+    const float rs = rsqrtf(q / (float) N + eps);
+    if (lane == 0) rs_out[row] = rs;
+    uint4* out = reinterpret_cast<uint4*>(xn16 + row * N);
+#pragma unroll
+    for (int k = 0; k < P; ++k) {
+        const float4 a = v[k][0], d = v[k][1], x = wn[64 * k + 2 * lane], y = wn[64 * k + 2 * lane + 1];
+        out[32 * k + lane] = {bf_as_hf(a.x * rs * x.x) | bf_as_hf(a.y * rs * x.y) << 16, bf_as_hf(a.z * rs * x.z) | bf_as_hf(a.w * rs * x.w) << 16,
+                              bf_as_hf(d.x * rs * y.x) | bf_as_hf(d.y * rs * y.y) << 16, bf_as_hf(d.z * rs * y.z) | bf_as_hf(d.w * rs * y.w) << 16};
+    }
+}
+template <bool F16>   // (Lapilli, V100) as gr_mix_r_kernel's
 __global__ void gr_silu_kernel(const float* __restrict__ lo, uint16_t* __restrict__ lo16, uint16_t* __restrict__ lo16_lo,
                                int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -291,7 +486,7 @@ __global__ void gr_silu_kernel(const float* __restrict__ lo, uint16_t* __restric
     const float x = lo[i] / (float) HC;
     const float v = x / (1.0f + __expf(-x));
     const uint16_t h = bf(v);
-    lo16[i] = h;
+    lo16[i] = F16 ? basalt::kernels::f16_from_bf16(h) : h;
     if (lo16_lo) lo16_lo[i] = bf_lo(v, h);
 }
 __global__ void gr_mix_kernel(const float* __restrict__ xn, const float* __restrict__ g, float* __restrict__ mixed,
@@ -611,11 +806,12 @@ __global__ void round_f16_kernel(const float* __restrict__ x, float* __restrict_
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
         y[i] = __half2float(__float2half_rn(x[i]));
 }
+template <bool F16>   // (Lapilli, V100) as gr_mix_r_kernel's
 __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict__ y, uint16_t* __restrict__ ylo,
                                int64_t n) {
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x) {
         const uint16_t h = bf(x[i]);
-        y[i] = h;
+        y[i] = F16 ? basalt::kernels::f16_from_bf16(h) : h;
         if (ylo) ylo[i] = bf_lo(x[i], h);
     }
 }
@@ -641,9 +837,11 @@ void round_f16(const float* x, float* y, int64_t n, void* stream) {
     round_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
     check("round_f16");
 }
-void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo) {
+void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo, bool f16) {
     if (n <= 0) return;
-    to_bf16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, ylo, n);
+    const unsigned blocks = (unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096);
+    if (f16) to_bf16_kernel<true><<<blocks, 256, 0, (cudaStream_t) stream>>>(x, y, ylo, n);
+    else to_bf16_kernel<false><<<blocks, 256, 0, (cudaStream_t) stream>>>(x, y, ylo, n);
     check("to_bf16");
 }
 
@@ -653,14 +851,17 @@ void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t
     check("gr_norm");
 }
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
-                uint16_t* xn16_lo) {
-    gr_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo);
+                uint16_t* xn16_lo, bool f16) {
+    if (f16) gr_norm_rs_kernel<true><<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo);
+    else gr_norm_rs_kernel<false><<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo);
     check("gr_norm_rs");
 }
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
-              int64_t T, void* stream, uint16_t* mixed_h, uint16_t* mixed16_lo) {
-    gr_mix_r_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(R, rs, w_norm, gated, mixed, mixed16, T,
-                                                                          mixed_h, mixed16_lo);
+              int64_t T, void* stream, uint16_t* mixed_h, uint16_t* mixed16_lo, bool f16) {
+    if (f16) gr_mix_r_kernel<true><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(R, rs, w_norm, gated, mixed, mixed16, T,
+                                                                                        mixed_h, mixed16_lo);
+    else gr_mix_r_kernel<false><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(R, rs, w_norm, gated, mixed, mixed16, T,
+                                                                                     mixed_h, mixed16_lo);
     check("gr_mix_r");
 }
 bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
@@ -676,14 +877,32 @@ bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const
     check("gr_up_mix");
     return true;
 }
+bool gr_up_mix_v70(const uint16_t* lo_h, const uint16_t* w_up_h, const float* R, const float* rs, const float* w_norm, float* mixed,
+                   uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, bool f16) {
+    const uintptr_t at = (uintptr_t) lo_h | (uintptr_t) w_up_h | (uintptr_t) R | (uintptr_t) rs | (uintptr_t) w_norm | (uintptr_t) mixed |
+                         (uintptr_t) mixed16 | (uintptr_t) mixed_h;
+    if ((at & 15) != 0) return false;
+    if (T <= 0) return true;
+    const unsigned blocks = (unsigned) ((T + UV_T - 1) / UV_T * (N / 32));
+    if (f16) gr_up_mix_v70_kernel<true><<<blocks, UV_T, UV_SMEM, (cudaStream_t) stream>>>(lo_h, w_up_h, R, rs, w_norm, mixed, mixed16, mixed_h, T);
+    else gr_up_mix_v70_kernel<false><<<blocks, UV_T, UV_SMEM, (cudaStream_t) stream>>>(lo_h, w_up_h, R, rs, w_norm, mixed, mixed16, mixed_h, T);
+    check("gr_up_mix_v70");
+    return true;
+}
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
-                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo) {
-    gr_write_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, bo, inj, inj_ld, w_norm_next, eps,
-                                                                                      rs, xn16, xn16_lo);
+                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo, bool f16) {
+    const bool wide = (((uintptr_t) R | (uintptr_t) bo | (uintptr_t) w_norm_next | (uintptr_t) xn16) & 15) == 0;
+    if (f16 && wide && xn16_lo == nullptr)
+        gr_write_norm_rs_wide_kernel<<<(unsigned) T, 32 * HC, 0, (cudaStream_t) stream>>>(R, bo, inj, inj_ld, w_norm_next, eps, rs, xn16);
+    else if (f16) gr_write_norm_rs_kernel<true><<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, bo, inj, inj_ld, w_norm_next,
+                                                                                                    eps, rs, xn16, xn16_lo);
+    else gr_write_norm_rs_kernel<false><<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, bo, inj, inj_ld, w_norm_next,
+                                                                                                 eps, rs, xn16, xn16_lo);
     check("gr_write_norm_rs");
 }
-void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo) {
-    gr_silu_kernel<<<blocks_for(T * LR), 256, 0, (cudaStream_t) stream>>>(lo, lo16, lo16_lo, T * LR);
+void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo, bool f16) {
+    if (f16) gr_silu_kernel<true><<<blocks_for(T * LR), 256, 0, (cudaStream_t) stream>>>(lo, lo16, lo16_lo, T * LR);
+    else gr_silu_kernel<false><<<blocks_for(T * LR), 256, 0, (cudaStream_t) stream>>>(lo, lo16, lo16_lo, T * LR);
     check("gr_silu");
 }
 void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16, int64_t T, void* stream,

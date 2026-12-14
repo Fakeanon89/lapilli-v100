@@ -19,11 +19,13 @@ namespace basalt::prefill {
 void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t* xn16, int64_t T, void* stream,
              uint16_t* xn16_lo = nullptr);
 /// F-1: gr_norm without its FP32 output: the row scales rs[t*4 + c] and the BF16 image; gr_mix_r then reads R.
+/// (Lapilli) `f16`: `xn16` takes the FP16 image of that BF16 one (f16_from_bf16), for Gemm::bf16_w's `x_f16`.
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
-                uint16_t* xn16_lo = nullptr);
+                uint16_t* xn16_lo = nullptr, bool f16 = false);
 /// gr_mix with xn recomputed from R, rs and w_norm exactly as gr_norm computes it (the same bits); `mixed` may be null.
+/// (Lapilli) `f16`: `mixed16` takes the FP16 image of those BF16 values, as gr_norm_rs's `xn16` does.
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
-              int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
+              int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr, bool f16 = false);
 /// The up product gated = lo16 [T, 320] . w_up [10240, 320]^T (BF16 in, FP32 accumulate) and gr_mix_r in one kernel:
 /// the gate rows stay in registers.  Each gate value is one m16n8k16 chain over k from zero, the chain cuBLAS runs
 /// for this product from kUpMixMinT tokens up (it adds k in another order below), so there the outputs are the two
@@ -32,12 +34,18 @@ constexpr int64_t kUpMixMinT = 33;
 bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
                float* mixed, uint16_t* mixed16, int64_t T, void* stream, uint16_t* mixed_h = nullptr,
                uint16_t* mixed16_lo = nullptr);
+/// (Lapilli, V100) gr_up_mix on a Volta card's own tensor cores: the gate rows, four times the chunk in FP32, are never written to memory
+/// and read back.  lo_h [T, lr] and w_up_h [hc * n_embd, lr] are FP16 images (f16_from_bf16); `f16`: mixed16 is one too.  The
+/// same bits as Gemm's product on those images and gr_mix_r, from kUpMixMinT tokens up.  Any output may be null.  false: a
+/// pointer is not aligned to 16 bytes (nothing ran).
+bool gr_up_mix_v70(const uint16_t* lo_h, const uint16_t* w_up_h, const float* R, const float* rs, const float* w_norm, float* mixed,
+                   uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, bool f16);
 /// F-2: gr_write, then gr_norm_rs of the next half (its norm weights) over the rows just written - the same bits as
 /// the two calls, without reading R back.
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
-                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo = nullptr);
-/// lo16[t, k] = bf16(silu(lo[t, k] / hc))
-void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo = nullptr);
+                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo = nullptr, bool f16 = false);
+/// lo16[t, k] = bf16(silu(lo[t, k] / hc)), or that value's FP16 image (`f16`)
+void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo = nullptr, bool f16 = false);
 /// mixed[t, d] = mean_c xn[t, c, d] * sigmoid(gated[t, c, d]); FP32, BF16 and FP16 (either image may be null).
 void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16, int64_t T, void* stream,
             uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
@@ -106,9 +114,10 @@ void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const in
                void* stream, const basalt::kernels::KvHostPools* host = nullptr,
                const basalt::kernels::KvHostPools* stage = nullptr);
 
-/// fp32 -> fp16 bits and fp32 -> bf16, n elements (the two activation images of the prompt GEMMs).
+/// fp32 -> fp16 bits and fp32 -> bf16, n elements (the two activation images of the prompt GEMMs).  (Lapilli) `f16`: the FP16 image
+/// of the BF16 value, for a card that multiplies by those.
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream);
-void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo = nullptr);
+void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo = nullptr, bool f16 = false);
 /// y = fp32(fp16(x)): what an FP16 store of x would read back (the FP16 indexer-key experiment)
 void round_f16(const float* x, float* y, int64_t n, void* stream);
 /// Expert blob -> FP16 (Q2_0 values are exact in FP16).

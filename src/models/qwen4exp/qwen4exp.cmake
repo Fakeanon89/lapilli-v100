@@ -136,6 +136,7 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/qsa.cpp
   src/models/qwen4exp/prefill/shared_expert.cpp
   src/models/qwen4exp/prefill/routing.cpp
+  src/models/qwen4exp/prefill/cpu_costs.cpp
   src/models/qwen4exp/prefill/cpu_experts.cpp
   src/models/qwen4exp/prefill/experts.cpp
   src/models/qwen4exp/prefill/expert_fused.cpp
@@ -144,6 +145,7 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/expert_fp16.cpp
   src/models/qwen4exp/prefill/peer_experts.cpp
   src/models/qwen4exp/prefill/expert_stream.cpp
+  src/models/qwen4exp/prefill/expert_v70.cpp
   src/models/qwen4exp/prefill/combine.cpp
   src/models/qwen4exp/prefill/handoff.cpp)
 target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})

@@ -4,6 +4,8 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include <string>
+#include <vector>
+#include <cstdio>
 #include <future>
 
 namespace basalt::prefill {
@@ -52,6 +54,7 @@ int Prefill::Run::Chunk::finish() {
             return -1;
         }
         if (owner.on_stage_chunk && !owner.on_stage_chunk(p0 + T, err)) return -1;
+        owner.df_now_ = tap_rows();
         if (owner.on_chunk && !owner.on_chunk(m.R, T, p0, err)) return -1;
     }
     return 0;

@@ -99,7 +99,10 @@ or its room is gone) is refused too, with `use gpu 0`.
   it asks for no prompt-staging buffers at all.
 - **Prompt layers (Flash-Next, Qwen3.8-27B).** A long fresh part of a prompt is read as a pipeline over the cards while no other
   conversation decodes: the main card reads the first layers of a chunk and hands it on, a peer reads the next layers while the cards
-  before it read the next chunks, and the main card reads the last chunk whole. Decode never uses the stage.
+  before it read the next chunks, and the main card reads the last chunk whole. Decode never uses the stage. (Lapilli) On V100s the
+  Flash-Next's main card reads its chunks in two halves instead and the start says the split is off: measured on Qwen4-35B-A3B with every
+  expert in RAM, 17 to 28% faster from 2,600 to 25,000 tokens, the same at 50,000, 4% slower at 100,000 (one of the two cards on a x4
+  link). `BASALT_LANES=0` in the environment brings the pipeline back.
   - Flash-Next's cuts come from the shares over layers 2 to the last. With two cards and no `gpu-share`, the share's cut is the most
     layers the stage reads: after each long read the cut moves toward the main card when the stage was the pipeline's long pole
     (a `prompt split:` line says so), so a card slower than its memory bandwidth suggests does not hold the read back. A given

@@ -19,9 +19,11 @@
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/prefill/moe_v70.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/log.hpp"
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -34,6 +36,7 @@ using namespace detail;
 namespace detail {
 int64_t g_stream_all_min = Prefill::kStreamAllMinDefault;
 bool g_peer_alike = false;
+bool g_lanes = false;
 int g_ring_depth = kPrefillRingDeep;
 double g_pinned_share = 1.0;
 // Whether the fused experts' buffers apply: a streamed chunk of a pack the fused kernels cover.
@@ -112,6 +115,20 @@ uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_ba
     a.take<float>((size_t) attn_batch * basalt::kernels::qsa_decode_attn_scratch_floats(cap, s), ok);
     return a.used;
 }
+// (Lapilli, V100) the prompt's experts on Volta's own tensor cores (moe_v70.hpp) where a layer's formats allow it: a V100, and
+// BASALT_MOE_V70 is not 0 (then MMQ, as on the other cards).  Read once.
+static bool volta_experts() {
+    const char* e = std::getenv("BASALT_MOE_V70");
+    if (e != nullptr && e[0] == '0') return false;
+    int dev = 0, major = 0, minor = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess ||
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    return major == 7 && minor < 5;
+}
 const MmqPlan& mmq_plan() {
     static const MmqPlan plan = [] {
         MmqPlan p;
@@ -119,6 +136,7 @@ const MmqPlan& mmq_plan() {
         const bool on = mmq::built();
         const int64_t layers = lay.native ? (int64_t) lay.fmt.size() : lay.n_layers;
         p.layer.assign((size_t) std::max<int64_t>(layers, 0), 0);
+        p.v70.assign(p.layer.size(), 0);
         p.fallback = !on || layers <= 0;
         for (int64_t l = 0; on && l < layers; ++l) {
             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
@@ -136,9 +154,14 @@ const MmqPlan& mmq_plan() {
             }
             p.layer[(size_t) l] = 1;
             p.any = true;
+            if (lay.native && volta_experts()) {
+                const auto& f = lay.fmt[(size_t) l];
+                p.v70[(size_t) l] = (f.bytes | f.up_off | f.down_off | f.tail) % 16 == 0 && v70::supported(gt, dt, (int) N, (int) FF, ut);
+            }
             p.gu_max = std::max(p.gu_max, mmq::gu_slot_bytes(gt, ut, FF, N));
             p.d_max = std::max(p.d_max, mmq::matrix_bytes(dt, N, FF));
         }
+        p.v70_all = !p.v70.empty() && std::all_of(p.v70.begin(), p.v70.end(), [](char v) { return v != 0; });
         return p;
     }();
     return plan;
@@ -217,6 +240,24 @@ size_t group_rows_cap(size_t T) {
     if (!(fp4_every_layer() && (int64_t) T >= FP4_MIN_TOKENS)) return T * K;
     return std::min(T * K, std::max(T, (size_t) (FP4_MIN_TOKENS - 1) * K));
 }
+// (Lapilli) Two lanes from lanes_min() tokens on, where every layer's experts run on the V100 kernels (a launch reads them in
+// place, whichever lane brought them) and the K/V stays on the card; BASALT_LANES=0 keeps one, =N sets the fewest tokens.
+int64_t lanes_min() {
+    static const int64_t v = [] {
+        const char* e = std::getenv("BASALT_LANES");
+        const int64_t n = e != nullptr ? (int64_t) std::atoll(e) : kLanesMin;
+        return n > 0 ? std::max<int64_t>(n, 256) : INT64_MAX;
+    }();
+    return v;
+}
+size_t lane_rows(size_t T, const core::SessionState& ss) {
+    if (!g_lanes || (int64_t) T < lanes_min() || ss.qsa_states[ss.qsa_primary()].kv_mode == 1 || !mmq_plan().v70_all) return T;
+    return (T + 511) / 512 * 256;
+}
+int64_t gemm_scratch(size_t chunk, const core::SessionState& ss) {
+    if (lane_rows(chunk, ss) >= chunk) return GEMM_SCRATCH;
+    return std::max(GEMM_SCRATCH, step_weights(N, C, ZV, HV, IDXD + IDXQ, SFF, LR, HC, NE));
+}
 MoeBufs moe_bufs(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
     if (fp4_fused) {
         // MMQ runs only on chunks below FP4_MIN_TOKENS (fp4_fused_layout guarantees fp4_every_layer());
@@ -233,6 +274,8 @@ MoeBufs moe_bufs(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
         const size_t hq = std::max({mmq::q8_bytes((int64_t) (qt * K), FF), fp4_h_bytes(gr), hq_fused});
         return {gu_f, h_f, xq, hq};
     }
+    if (mmq_plan().v70_all)   // (Lapilli, V100) the activations in fp16, once a token; the hidden rows in fp16 (expert_v70.cpp)
+        return {0, (std::max(T * K * FF * sizeof(uint16_t), mmq::q8_bytes((int64_t) T, N)) + 3) / 4, T * N * sizeof(uint16_t), 0};
     if (!fused) {
         // MMQ's int8 planes are only needed for rows a chunk below FP4_MIN_TOKENS runs; the FP4 planes cover the rest
         const size_t qt = fp4_every_layer() && (int64_t) T >= FP4_MIN_TOKENS ? (size_t) (FP4_MIN_TOKENS - 1) : T;
@@ -295,17 +338,25 @@ uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
 
 }
 
-bool Prefill::carve(size_t T, void* alloc) {
+bool Prefill::carve(size_t chunk, void* alloc) {
     Impl& m = *impl_;
     Alloc& o = *static_cast<Alloc*>(alloc);
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
     bool ok = true;
-    m.R = o.take<float>(T * D, ok);
-    m.inj = o.take<float>(T * HC, ok);
-    m.mixed = o.take<float>(T * N, ok); m.mixed_bf = o.take<uint16_t>(T * N, ok);
-    m.mixed_h = o.take<uint16_t>(T * N, ok); m.bo = o.take<float>(T * N, ok);
-    m.steps_dev = o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
+    const size_t T = lane_rows(chunk, ss);   // every buffer below holds a lane's rows
+    m.lanes = T < chunk ? 2 : 1;
+    m.T_lane = (int64_t) T;
+    for (int i = m.lanes - 1; i >= 0; --i) {
+        m.use_lane(i);
+        m.R = o.take<float>(T * D, ok);
+        m.inj = o.take<float>(T * HC, ok);
+        m.mixed = o.take<float>(T * N, ok); m.mixed_bf = o.take<uint16_t>(T * N, ok);
+        m.mixed_h = o.take<uint16_t>(T * N, ok); m.bo = o.take<float>(T * N, ok);
+        m.steps_dev = o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
+        if (m.lanes == 2) m.w = o.take<float>(T * K, ok);
+    }
+    m.use_lane(0);
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
@@ -347,7 +398,10 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.attn_scratch = b.take<float>((size_t) m.attn_batch * basalt::kernels::qsa_decode_attn_scratch_floats(m.cap, s), ok);
         Alloc c;
         c.base = base; c.cap = region; c.owned = &m.owned;
-        m.logits = c.take<float>(T * m.g->n_expert, ok); m.w = c.take<float>(T * K, ok); m.ids = c.take<int32_t>(T * K, ok);
+        m.logits = c.take<float>(T * m.g->n_expert, ok);
+        float* const w = c.take<float>(T * K, ok);
+        if (m.lanes == 1) m.w = w;
+        m.ids = c.take<int32_t>(T * K, ok);
         m.slot_dev = c.take<int32_t>(T * K, ok); m.src_dev = c.take<int32_t>(T * K, ok);
         const MmqPlan& mp = mmq_plan();
         m.Xs = mp.fallback ? c.take<uint16_t>(T * K * N, ok) : nullptr;
@@ -369,7 +423,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     // experts streamed at every chunk instead of read in place.
     if (mmq_plan().fallback)
         for (int i = 0; i < DQ; ++i) { m.dq_gu[i] = o.take<uint16_t>(2 * FF * N, ok); m.dq_d[i] = o.take<uint16_t>(N * FF, ok); }
-    if (mmq_plan().any) {
+    if (mmq_plan().any && !mmq_plan().v70_all) {   // (Lapilli, V100) v70_all: no product of MMQ's reads them
         const MmqPlan& mp = mmq_plan();
         m.ids_identity = o.take<int32_t>(T * K, ok);
         m.bounds_dev = o.take<int32_t>((size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2)), ok);
@@ -379,16 +433,19 @@ bool Prefill::carve(size_t T, void* alloc) {
         // lends them - a write now would corrupt a resident expert)
         if (!m.mmq_ctx) m.mmq_ctx = std::make_unique<mmq::Context>();
     }
-    m.ring = ring_slots(T);
+    m.ring = m.lanes == 2 ? lane_ring() : ring_slots(T);
     for (int i = 0; i < m.ring; ++i) {
         m.stage_dev[i] = o.take<uint8_t>((size_t) MAXBLOB(), ok);
         m.stage_live[i] = false;                        // a new buffer: nothing of an earlier layout to wait for
         m.used_of[i] = i;
+        m.slot_key[i] = -1;
+        m.slot_kept[i] = false;
     }
+    m.slots_kept = m.slot_next = 0;
     m.ple_emb = o.take<float>(T * N, ok);
     m.ple_norm = o.take<float>((size_t) basalt::kernels::ple_hc_dim(), ok);
     take_stage(o, ss, s, m.stage, ok);
-    m.T = (int64_t) T;
+    m.T = (int64_t) chunk;
     return ok;
 }
 
@@ -408,9 +465,10 @@ bool Prefill::relayout(int64_t chunk, void* borrow, uint64_t borrow_bytes, std::
     const uint64_t skipped = (uint64_t) (o.base - (uint8_t*) borrow);
     o.cap = borrow_bytes > skipped ? borrow_bytes - skipped : 0;
     o.owned = &m.owned;
-    uint16_t* gs = o.take<uint16_t>((size_t) GEMM_SCRATCH, ok);
+    const int64_t scratch = gemm_scratch((size_t) chunk, *m.ss);
+    uint16_t* gs = o.take<uint16_t>((size_t) scratch, ok);
     void* ws = o.take<uint8_t>(GEMM_WS, ok);
-    if (ok) m.gemm.rebind(gs, GEMM_SCRATCH, ws, GEMM_WS);
+    if (ok) m.gemm.rebind(gs, scratch, ws, GEMM_WS);
     if (!ok || !carve((size_t) chunk, &o)) {
         err = "prefill: device buffers for a chunk of " + std::to_string(chunk) + " tokens do not fit";
         return false;
@@ -423,8 +481,14 @@ int64_t Prefill::chunk() const { return impl_->T; }
 void Prefill::set_pinned_share(double share) { g_pinned_share = share; }
 void Prefill::set_stream_all_min(int64_t tokens) { g_stream_all_min = tokens; }
 void Prefill::set_peer_alike(bool alike) { g_peer_alike = alike; }
+void Prefill::set_lanes(bool on) { g_lanes = on; }
+bool Prefill::two_lanes(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk) {
+    sync_dims(g);   // (the pack's widths: lane_rows may be the first to ask for mmq_plan)
+    return chunk > 0 && lane_rows((size_t) chunk, ss) < (size_t) chunk;
+}
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0, std::min(share, 1.0)); }
+void Prefill::set_cpu_costs(const CpuCosts& costs) { impl_->cpu_costs = costs; }
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
 int Prefill::ring_depth() const { return impl_->ring; }
 double Prefill::pinned_share() { return g_pinned_share; }
@@ -434,17 +498,21 @@ namespace { constexpr uint64_t kSizingSlack = 8u << 20; }   // alignment slack o
 uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk) {
     // the same allocation sequence as `init`, counted
     sync_dims(g);
-    const size_t T = (size_t) chunk;
+    const size_t T = lane_rows((size_t) chunk, ss);
+    const int lanes = T < (size_t) chunk ? 2 : 1;
     bool ok = true;
     Alloc o;
     o.count_only = true;
-    o.take<uint16_t>((size_t) GEMM_SCRATCH, ok);
+    o.take<uint16_t>((size_t) gemm_scratch((size_t) chunk, ss), ok);
     o.take<uint8_t>(GEMM_WS, ok);
     auto f = [&](size_t n) { o.take<float>(n, ok); };
     // `carve`'s order, buffer for buffer: R, inj, mixed, mixed_bf, mixed_h, bo (the hyper-connection rows live in the region).
-    f(T * D);
-    f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); f(T * N);
-    o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
+    for (int i = 0; i < lanes; ++i) {
+        f(T * D);
+        f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); f(T * N);
+        o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
+        if (lanes == 2) f(T * K);
+    }
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
@@ -456,14 +524,14 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
                                        hc_set_bytes(T)}), ok);
     if (mmq_plan().fallback)   // the FP16 path's ring, as `carve` takes it
         for (int i = 0; i < DQ; ++i) { o.take<uint16_t>(2 * FF * N, ok); o.take<uint16_t>(N * FF, ok); }
-    if (mmq_plan().any) {
+    if (mmq_plan().any && !mmq_plan().v70_all) {   // (Lapilli) as `carve`: 47 MB, 16 slots, were lent for buffers nothing reads
         const MmqPlan& mp = mmq_plan();
         o.take<int32_t>(T * K, ok);
         o.take<int32_t>((size_t) (2 * (g.n_expert + g.n_expert / MMQ_GROUP + 2)), ok);
         o.take<uint8_t>(MMQ_GROUP * mp.gu_max + MMQ_TAIL, ok);
         o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES, ok);
     }
-    for (int i = 0; i < ring_slots(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
+    for (int i = 0, n = lanes == 2 ? lane_ring() : ring_slots(T); i < n; ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
     f(T * N);
     f((size_t) basalt::kernels::ple_hc_dim());
     basalt::kernels::KvHostPools stage;
@@ -485,7 +553,7 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss, 
     o.base = reinterpret_cast<uint8_t*>(uint64_t{1} << 20);   // never dereferenced
     o.cap = cap;
     o.owned = &m.owned;
-    o.take<uint16_t>((size_t) GEMM_SCRATCH, ok);
+    o.take<uint16_t>((size_t) gemm_scratch((size_t) chunk, ss), ok);
     o.take<uint8_t>(GEMM_WS, ok);
     ok = p.carve((size_t) chunk, &o) && ok;
     if (used) *used = o.used;
@@ -494,5 +562,8 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss, 
 }
 
 int64_t Prefill::ring_slots_for(int64_t chunk) { return ring_slots((size_t) chunk); }
+int64_t Prefill::ring_slots_for(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk) {
+    return two_lanes(g, ss, chunk) ? lane_ring() : ring_slots((size_t) chunk);
+}
 
 }  // namespace basalt::prefill

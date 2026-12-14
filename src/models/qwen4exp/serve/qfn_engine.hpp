@@ -66,6 +66,7 @@ namespace basalt::models::qwen4exp { std::shared_ptr<basalt::program::ProbePeerP
 #include "basalt/vision/encoder_cuda.hpp"
 #include "basalt/vision/mmproj.hpp"
 #include "basalt/vision/preprocess.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>   // std::ptrdiff_t
 
@@ -253,6 +254,10 @@ private:
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.
     static constexpr int64_t kLendCapDecoding = 1216;
     static constexpr int kRingDecoding = 64;
+    // (Lapilli) no expert waits for a copy: each one is in a slot of the cache of the card that runs its layer
+    bool every_expert_on_a_card() const {
+        return std::none_of(host_res.begin(), host_res.end(), [](int32_t s) { return s < 0; });
+    }
     // The free VRAM a read beside the decoding slots leaves above the reserve when it takes memory of its own: the
     // cells the slots back while it runs (beside a read the elastic KV grows only out of free memory) and whatever
     // else allocates meanwhile.
@@ -574,6 +579,12 @@ private:
     bool window_parts(basalt::core::WindowParts& p) const;
     basalt::model::Result probe_env(basalt::program::ProbeEnv& env);
     basalt::model::Result probe_command(const std::string& line);
+    /// (Lapilli) The CPU's part of the next read's experts in RAM: the share asked for (--prefill-cpu-share, PROBE set share), else by
+    /// what an expert costs the CPU and the link, measured at the first read (cpu_balance.hpp).  --adapt-fixed keeps a fixed
+    /// share, for its replies repeat from start to start.
+    void prompt_cpu();
+    double probe_share_ = -1.0;                           // PROBE set share's, -1: none
+    std::optional<basalt::prefill::CpuCosts> cpu_costs_;  // once measured, known or not
     bool probe_adapt(const std::string& cmd, std::string& e);
     bool sleep_cache(bool down, int64_t& slots, std::string& e);
     bool vram_reserve(int64_t mib, int64_t& slots, std::string& e);

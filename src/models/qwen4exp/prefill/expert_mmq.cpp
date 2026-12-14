@@ -14,7 +14,10 @@ namespace basalt::prefill {
 using namespace detail;
 
 void Prefill::Run::Chunk::Experts::Group::prepare_products() {
-    if (use_mmq) {
+    if (v70_l) {   // (Lapilli, V100) the activations once a token: the rows read their token's
+        mmq::quantize(m.mixed, nullptr, m.H, v70::kActType, N, N, T, m.cs);   // H: free until the products
+        v70::activations(m.H, T, N, (uint16_t*) m.Xq, m.cs);
+    } else if (use_mmq) {
         // the layer's activations as q8_1 rows in expert order, straight from `mixed`
         if (!fp4_l) mmq::quantize(m.mixed, m.src_dev, m.Xq, mmq_gt, N, N, T * K, m.cs);
         // each group's rows: absolute bounds (gate/up reads the layer's rows), relative ones (down

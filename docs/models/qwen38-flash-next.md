@@ -48,10 +48,11 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
 
 ## Long prompts
 
-- `--prefill auto` reads up to 16,384 tokens per chunk (32,768 for NVFP4). The CPU computes 0.6 of the prompt experts that stream
-  (`--prefill-cpu-share`).
+- `--prefill auto` reads up to 16,384 tokens per chunk (32,768 for NVFP4). Of the experts in RAM the CPU computes as many as it can
+  while the link carries the others, by their cost on this machine (`--prefill-cpu-share` sets a fixed share).
 - A fresh part of 64 tokens or fewer goes through decode windows (`--short-read`).
-- With `gpu-mode peer`, a long prompt is read as a pipeline over the cards ([GPUs](../configuration/gpus.md#peer-mode)).
+- With `gpu-mode peer` the main card reads every layer, a chunk of 1,281 tokens or more in two halves one step apart (Lapilli): while it computes one, the other's
+  experts cross the link, and the second card and the CPU compute theirs ([GPUs](../configuration/gpus.md#peer-mode)).
 - Prompts beside decoding slots: [running](../running.md#prompts-beside-decoding-slots).
 
 ## Drafting

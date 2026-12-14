@@ -9,6 +9,8 @@ using namespace detail;
 
 bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                                               const core::WeightRef* wsu, const core::WeightRef* wsd) {
+    // (Lapilli) the first lane's step begins: these and the next layer's dense matrices are what the other lane multiplies by after it
+    if (laned && m.lane == 0) m.gemm.keep_weights(true);
     // the shared expert and its scalar gate
     if (!native_proj(m.gemm, wsg, m.mixed_h, m.sgate, T, v.name("ffn_gate_shexp.weight"), err)) return false;
     if (!native_proj(m.gemm, wsu, m.mixed_h, m.sup, T, v.name("ffn_up_shexp.weight"), err)) return false;

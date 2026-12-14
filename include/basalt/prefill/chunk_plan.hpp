@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -49,6 +50,16 @@ inline std::pair<int64_t, int64_t> one_card_chunks(int64_t tokens, int64_t cap, 
         }
     }
     return {want, head};
+}
+
+/// (Lapilli) The longest chunk worth reading when `cards` cards read in line, each its own layers of a chunk once the card
+/// before it is done: in one chunk a single card works at a time. A chunk costs a card its tokens and a fixed part worth
+/// `fixed` tokens, so N equal chunks take (N + cards - 1) (fixed + tokens / N), least at chunks of
+/// sqrt(tokens fixed / (cards - 1)). On the 256-token grid, 1,024 at least, `cap` at most.
+inline int64_t line_chunk(int64_t tokens, int cards, int64_t fixed, int64_t cap) {
+    if (cards < 2 || tokens <= 0 || fixed <= 0) return cap;
+    const double best = std::sqrt((double) tokens * (double) fixed / (double) (cards - 1));
+    return std::min(cap, std::max<int64_t>(1024, (int64_t) ((best + 255.0) / 256.0) * 256));
 }
 
 /// The sizes of the chunks the prompt path reads a part of `tokens` in, for a chunk and head chunk: a first chunk of

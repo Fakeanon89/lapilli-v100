@@ -30,12 +30,12 @@ Printed only when a value beats the built-in default by more than the measured n
 - **`--pool-workers N`**: the fewest workers within 2% of the fastest measured CPU expert time.
 - **`--adapt-every`, `--adapt-swaps`, `--adapt-decay`**: tried from the start placement (`PROBE adapt`) with a prose-then-struct switch.
   `64 / 256 / 0.7`, `1 / 160` and a small round (swaps 12, the default cadence) are tested against the engine's own, which runs twice to set the noise band.
-- **`--prefill-cpu-share F`**: 8192-token chunks at share 0, 1 and the balance. Printed only when at least 8% faster.
+- **`--prefill-cpu-share F`**: 8192-token chunks at share 0, 1 and the balance, against the engine's own rule (by cost). Printed only when at least 8% faster.
 - **`--expert-profile-save FILE`**: suggested when a saved profile is faster beyond the band.
 
 ## Engine command: `PROBE rates`
 
 With `--serve`, `PROBE rates` on stdin between requests answers in about half a second with `PROBE begin rates v1`, lines
 `PROBE <section> key=value` (sections `gpu`, `host`, `pack`, `link`, `gpu_mem`, `host_mem`, `cpu_expert`, `peer`, `copy`) and
-`PROBE end ms=`. It changes no engine state. `PROBE set workers=K share=F` sets the pool's worker count and the prompt CPU share;
+`PROBE end ms=`. It changes no engine state. `PROBE set workers=K share=F` sets the pool's worker count and the prompt CPU share (`share=auto`: the engine's own rule);
 `PROBE adapt [every=N] [swaps=N] [decay=F] [profile=FILE]` resets the tiers and sets the adaptive settings for the next request.

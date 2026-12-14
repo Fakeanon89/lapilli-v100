@@ -10,6 +10,8 @@
 // card's SMs, and the stage must then read a prompt with the main card's bits.
 #pragma once
 
+#include "basalt/models/qwen4exp/prefill/kept_weights.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -35,17 +37,31 @@ public:
                        std::string& err);
 
     /// Y[T, N] (fp32, row stride ldy) = X[T, K] (bf16, row-major) . W[N, K]^T (bf16, row-major).  `beta` = 1 adds.
+    /// (Lapilli) `x_f16`: X already holds the FP16 image of its BF16 rows (f16_from_bf16), see takes_f16_rows and rows_at.
     void bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
-              float beta = 0.0f);
+              float beta = 0.0f, bool x_f16 = false);
+    /// (Lapilli, V100) This card computes the BF16 products on FP16 images, and the image of weights of `w_elems` has its
+    /// room: rows written as FP16 images in the first place spare a copy before every product that reads them.
+    bool takes_f16_rows(int64_t w_elems);
+    /// (Lapilli) The rows just written at `X` are FP16 images, or BF16 again: the products that read them from there follow, so
+    /// only the kernel that wrote them has to know. Forgotten when the caller's buffers move (rebind).
+    void rows_at(const uint16_t* X, bool f16);
+    /// (Lapilli) The weights converted from here on are a new set (KeptWeights::start): with `keep`, a product that asks again for
+    /// one of them reads the values the first one made.  Off until asked for, and again when the buffers move (rebind).
+    void keep_weights(bool keep);
 
     /// `bf16`, or, when W is an 8-bit copy standing for a BF16 matrix that is not
     /// in VRAM (hc_fused.hpp), the same product with W's row slices dequantized to BF16 in the scratch.
-    void bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0);
+    void bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
+                bool x_f16 = false);
 
     /// W [N, K] as BF16 rows for a kernel of the caller's own, the values `bf16_w` multiplies by: W itself, or its 8-bit
     /// copy dequantized into the scratch (valid until the next product that uses the scratch).  nullptr: the
     /// scratch cannot hold the N rows at once.
     const uint16_t* bf16_rows(const uint16_t* W, int64_t N, int64_t K);
+    /// (Lapilli, V100) The same rows as FP16 images, always in the scratch, for a kernel that multiplies by those (gr_up_mix_v70).
+    /// nullptr on another card, or when the scratch is too small.
+    const uint16_t* f16_rows(const uint16_t* W, int64_t N, int64_t K);
 
     /// Y = X . W^T with both in FP16 (bits).
     void f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
@@ -75,12 +91,19 @@ private:
     int64_t scratch_elems_ = 0;
     void* workspace_ = nullptr;
     bool external_ = false;
-    // the FP16 images of a BF16 product's W (whole) and X (row blocks) on a Volta card
+    // the FP16 images of a BF16 product's W (whole) and X (row blocks) on a Volta card. W's goes to the scratch when it holds it;
+    // these are made only for a product that has no such room, or rows that came as BF16.
     void* wh_ = nullptr;
     void* xh_ = nullptr;
     int64_t wh_elems_ = 0, xh_elems_ = 0;
     bool f16_failed_ = false;
     bool f16_images(int64_t w_elems, int64_t x_elems);
+    uint16_t* w_image(const uint16_t* W, int64_t elems, bool& ready);
+    enum class Rows { Bf16, Image, Whole };   // X as BF16; as images, in the launches BF16 rows take; as images, in one launch
+    bool image_product(const uint16_t* X, Rows rows, const uint16_t* wh, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy, float beta);
+    Rows rows_of(const uint16_t* X, bool x_f16) const { return x_f16 ? Rows::Whole : f16_rows_.has(X) ? Rows::Image : Rows::Bf16; }
+    F16Rows f16_rows_;   // rows_at
+    KeptWeights kept_;   // keep_weights: what the scratch holds
     int device_ = -1;
 };
 

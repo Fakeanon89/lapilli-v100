@@ -12,6 +12,11 @@
 // Geometries are the model's dense prompt products (gemm.hpp's callers): ssm_out / attn_output 2560 x 6144,
 // attn_k / attn_v 512 x 2560, attn_gate 6144 x 2560 and the shared expert's gate/up 640 x 2560, on random FP16 and
 // BF16 weights and activations.  Exit 77 without a CUDA device.
+//
+// (Lapilli) Then the weights a product engine keeps from one product to the next (Gemm::keep_weights, kept_weights.hpp): two lanes'
+// steps of products, Q8_0 and BF16 matrices mixed, against the same products with nothing kept, with room for a whole step and
+// with too little; and rows known as FP16 images (Gemm::rows_at) against the same rows in BF16.
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 
 #include <cuda_fp16.h>
@@ -135,6 +140,93 @@ void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
     cudaFree(y);
 }
 
+// A step's matrices, twice with the same rows (the second lane), three steps in a row, as a read asks for them.
+void kept_weights() {
+    struct Matrix {
+        int64_t N, K;
+        bool q8;
+        void* w = nullptr;
+    };
+    std::vector<Matrix> m = {{640, 2560, true}, {640, 2560, true}, {2560, 640, true}, {1, 2560, false}, {4, 10240, false},
+                             {10240, 2560, true}, {6144, 2560, true}, {48, 2560, false}, {2560, 6144, true}, {512, 2560, false}};
+    for (Matrix& x : m) {
+        std::vector<uint8_t> h(x.q8 ? (size_t) (x.N * x.K / 32 * 34) : (size_t) (x.N * x.K * 2));
+        if (x.q8) {
+            for (auto& b : h) b = (uint8_t) (next_value() * 127.0f);
+            for (size_t b = 0; b < h.size(); b += 34) {
+                const uint16_t s = to_f16(0.001f + 0.0005f * (next_value() + 1.0f));
+                std::memcpy(h.data() + b, &s, 2);
+            }
+        } else {
+            for (size_t i = 0; i < h.size(); i += 2) {
+                const uint16_t v = to_bf16(next_value() * 0.1f);
+                std::memcpy(h.data() + i, &v, 2);
+            }
+        }
+        cudaMalloc(&x.w, h.size());
+        cudaMemcpy(x.w, h.data(), h.size(), cudaMemcpyHostToDevice);
+    }
+    constexpr int64_t T = 100, most_k = 10240, most_n = 10240;
+    std::vector<uint16_t> f((size_t) (2 * T * most_k)), b(f.size()), im(f.size());   // a lane's rows each
+    for (size_t i = 0; i < f.size(); ++i) {
+        const float v = next_value();
+        f[i] = to_f16(v);
+        b[i] = to_bf16(v);
+        im[i] = basalt::kernels::f16_from_bf16(b[i]);
+    }
+    uint16_t *df = nullptr, *db = nullptr, *di = nullptr;
+    float* y = nullptr;
+    for (uint16_t** d : {&df, &db, &di}) cudaMalloc(d, f.size() * 2);
+    cudaMalloc(&y, (size_t) (T * most_n) * 4);
+    cudaMemcpy(df, f.data(), f.size() * 2, cudaMemcpyHostToDevice);
+    cudaMemcpy(db, b.data(), b.size() * 2, cudaMemcpyHostToDevice);
+    cudaMemcpy(di, im.data(), im.size() * 2, cudaMemcpyHostToDevice);
+    // every product's values, in the order of the steps; `images`: the BF16 rows come as their FP16 images
+    const auto run = [&](int64_t room, bool keep, bool images, std::vector<float>& out) {
+        basalt::prefill::Gemm g;
+        std::string err;
+        if (!g.init(nullptr, room, err)) {
+            std::printf("kept weights: %s\n", err.c_str());
+            ++failures;
+            return;
+        }
+        images = images && g.takes_f16_rows(512 * 2560);
+        out.clear();
+        for (int step = 0; step < 3; ++step)
+            for (int lane = 0; lane < 2; ++lane) {
+                if (lane == 0) g.keep_weights(keep);
+                const uint16_t* rows = (images ? di : db) + (size_t) (lane * T * most_k);
+                g.rows_at(rows, images);
+                for (size_t k = 0; k < m.size(); ++k) {
+                    const Matrix& x = m[(k + (size_t) step) % m.size()];   // not the same order each step
+                    if (x.q8) g.native(df + (size_t) (lane * T * most_k), 8, x.w, y, T, x.N, x.K);
+                    else g.bf16(rows, (const uint16_t*) x.w, y, T, x.N, x.K);
+                    cudaDeviceSynchronize();
+                    const size_t at = out.size();
+                    out.resize(at + (size_t) (T * x.N));
+                    cudaMemcpy(out.data() + at, y, (size_t) (T * x.N) * 4, cudaMemcpyDeviceToHost);
+                }
+                g.rows_at(rows, false);
+            }
+    };
+    std::vector<float> ref, got;
+    run(32ll << 20, false, false, ref);
+    struct Case { int64_t room; bool keep, images; const char* what; };
+    for (const Case& c : {Case{80ll << 20, true, false, "room for a step"}, Case{32ll << 20, true, false, "too little room"},
+                          Case{80ll << 20, true, true, "room for a step, rows as images"}, Case{32ll << 20, false, true, "nothing kept, rows as images"}}) {
+        run(c.room, c.keep, c.images, got);
+        size_t off = ref.size() == got.size() ? 0 : ref.size();
+        for (size_t i = 0; off < ref.size() && i < got.size(); ++i) off += std::memcmp(&ref[i], &got[i], 4) != 0;
+        std::printf("kept weights, %s: %zu of %zu values differ\n", c.what, off, ref.size());
+        if (off != 0 || ref.empty()) ++failures;
+    }
+    for (Matrix& x : m) cudaFree(x.w);
+    cudaFree(df);
+    cudaFree(db);
+    cudaFree(di);
+    cudaFree(y);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -159,6 +251,7 @@ int main(int argc, char** argv) {
         std::printf("%s products\n", bf16 ? "BF16" : "FP16");
         for (const Geometry& g : geometries) run_geometry(gemm, bf16, g);
     }
+    kept_weights();
     if (failures) {
         std::printf("prefill width: %d batch(es) differ from the %lld-row run\n", failures, (long long) WIDE);
         return 1;

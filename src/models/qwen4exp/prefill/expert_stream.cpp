@@ -37,11 +37,17 @@ bool Prefill::Run::Chunk::Experts::Group::start_staging() {
     job_of.assign(order.size(), -1);
     if (!stream_all) {
         std::vector<Stager::Job> js;
+        // (Lapilli) an expert the other lane brought is read from its slot (walk_v70) and has no job: nobody would wait for one or
+        // issue it, and the stager's threads go no further than kRing jobs past the last issued, so kRing of them in a row stopped
+        // the read for good
+        const auto brought = [&](int32_t e) {
+            return chunk.laned && std::find(m.slot_key, m.slot_key + m.ring, l * m.g->n_expert + e) != m.slot_key + m.ring;
+        };
         for (size_t j = 0; j < order.size(); ++j) {
             const int32_t e = order[j];
             if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
             if (other_card(e) != nullptr) continue;
-            if (m.src->pinned(l, e)) continue;
+            if (m.src->pinned(l, e) || brought(e)) continue;
             job_of[j] = (int) js.size();
             const uint8_t* b = m.src->blob(l, e);
             if (!b) { err = "prefill: expert source has no blob"; return false; }
@@ -53,6 +59,26 @@ bool Prefill::Run::Chunk::Experts::Group::start_staging() {
     return true;
 }
 
+// (Lapilli) The staging slot of the next expert: the STAGE slots in turn; for a lane, the ring's next one that this step does
+// not count on (it holds an expert the other lane brought, or one whose launch is not queued yet).
+int Prefill::Run::Chunk::Experts::Group::take_slot() {
+    if (!chunk.laned) {
+        const int sl = stage_next;
+        stage_next = (stage_next + 1) % STAGE;
+        return sl;
+    }
+    while (m.slot_kept[m.slot_next]) m.slot_next = (m.slot_next + 1) % m.ring;
+    const int sl = m.slot_next;
+    m.slot_next = (sl + 1) % m.ring;
+    return sl;
+}
+void Prefill::Run::Chunk::Experts::Group::keep_slot(int sl) {
+    if (!m.slot_kept[sl]) { m.slot_kept[sl] = true; ++m.slots_kept; }
+}
+void Prefill::Run::Chunk::Experts::Group::free_slot(int sl) {
+    if (m.slot_kept[sl]) { m.slot_kept[sl] = false; --m.slots_kept; }
+}
+
 bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     const int32_t e = order[j];
     const bool resident = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
@@ -61,8 +87,11 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
         stage_of[j] = m.ahead_slot[l & 1][(size_t) e];   // copied ahead of the routing
         return true;
     }
-    const int sl = stage_next;
-    stage_next = (stage_next + 1) % STAGE;
+    const int sl = take_slot();
+    if (chunk.laned) {
+        keep_slot(sl);
+        m.slot_key[sl] = l * m.g->n_expert + e;
+    }
     const auto th = Clock::now();
     const uint8_t* via = other_card(e);
     const bool pinned = via == nullptr && m.src->pinned(l, e);

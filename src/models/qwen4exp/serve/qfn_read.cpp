@@ -3,6 +3,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_read.hpp"
+#include "basalt/prefill/chunk_plan.hpp"
 
 #include <cstdlib>   // (Lapilli) getenv, atoi, atoll
 #include <system_error>
@@ -258,16 +259,24 @@ bool QfnEngine::finish_loan_return(bool wait, std::string& e) {
 // The chunk limit of a read of `tokens` that owns the card: the configured chunk, and (Lapilli) just above the longest chunk
 // the peer card computes the rows of, the peer's rows: a prompt reads faster in equal routed chunks it shares than in one
 // streamed chunk where it only sends its experts over its link (2x V100, x4 link: ~870 tokens/s routed against ~8.9 s per
-// streamed chunk + 0.19 ms a token); BASALT_ROUTED_UNTIL=0 turns it off.
+// streamed chunk + 0.19 ms a token). A peer that takes a long chunk's rows in pieces (PeerShare::Dims::pieces) shares that one
+// as well: then the longest chunk, always. BASALT_ROUTED_UNTIL=N sets the limit, 0 turns it off.
 int64_t QfnRead::cap_alone(QfnEngine& rt, int64_t tokens) {
     static const int64_t routed_until = [] {
         const char* v = std::getenv("BASALT_ROUTED_UNTIL");
-        // 15,500 by default: the crossover measured through the server
-        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 15500;
+        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) -1;
     }();
     int64_t cap = rt.read_cap();
+    // cards in line (--gpu-mode split) with every expert on one of them: a chunk long enough to hold the whole prompt leaves
+    // all but one card idle, so a bare `auto` cuts it (line_chunk). With experts to stream, each chunk streams them again and
+    // the long chunk stays. Two V100s in line, Qwen4-35B-A3B: a chunk costs a card 175 ms + 166 us a token (1,050 tokens'
+    // worth); three, Flash-Next (issue #13): 169 ms + 225 us
+    if (!rt.stages.empty() && rt.o.prefill_auto_fit && rt.every_expert_on_a_card())
+        cap = basalt::prefill::line_chunk(tokens, (int) rt.stages.size() + 1, 1024, cap);
     const int64_t peer_rows = rt.sp.peer_routed_rows_max();
-    if (peer_rows > 0 && tokens > peer_rows && tokens < routed_until) cap = std::min(cap, peer_rows);
+    // 15,500: the crossover measured through the server with a peer that takes no longer chunk
+    const int64_t until = routed_until >= 0 ? routed_until : rt.sp.peer_rows_max() > peer_rows ? 0 : 15500;
+    if (peer_rows > 0 && tokens > peer_rows && tokens < until) cap = std::min(cap, peer_rows);
     return cap;
 }
 
@@ -286,7 +295,10 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) 
     // when it is false.  On a layer split the read is always exclusive so the windows wait and the loan sizes as on
     // an idle engine.
     beside_ = false;   // a read owns the card: the slots wait for it (the shared engine reads one prompt at a time)
-    if (rt_.pf_parts.empty()) return true;                     // its own buffers: nothing to lend
+    if (rt_.pf_parts.empty()) {   // its own buffers: nothing to lend
+        rt_.sp.set_run_chunk(serve_loans::one_card_chunks(tokens, cap_alone(rt_, tokens), false, false).first);
+        return true;
+    }
     // the ring depth this read's layout uses; every size computed below (and the layout) follows it, and
     // the full depth is restored on the way out for the sizing done elsewhere
     basalt::prefill::Prefill::set_ring_depth(beside_ ? rt_.kRingDecoding : kFullRing);
@@ -341,8 +353,11 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) 
         e = "prefill: cannot lend buffers for an empty request segment";
         return false;
     }
+    // (Lapilli) the main card of a layer split that keeps its own prompt buffers (init_prompt) is not laid out again below: it
+    // reads chunks of this size within them, or line_chunk would do nothing where the cards have the most room
+    rt_.sp.set_run_chunk(!rt_.stages.empty() && rt_.pf_parts[0].first < 0 ? want : 0);
     bool any = false;
-    const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
+    const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(rt_.g, rt_.ss, want);
     // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
     // buffers of its own, so the two ways are measured on one binary
     static const bool keep_loan = basalt::core::exp_flag("beside_loan", 0) == 1;
@@ -421,8 +436,10 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) 
         }
         std::vector<serve_loans::LentEntry> again;   // taken again: their slots hold no expert
         if (!p.lent.empty()) {
-            if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && !ov_copied &&
-                (fixed_chunk <= 0 || want == p.sp->chunk()))
+            // (Lapilli) alone on the card, a deeper ring than this part needs serves it as well: a prompt's short last part then
+            // reads in the layout of the long one before it, instead of a layout of its own for which most of the loan goes back
+            const bool deep_enough = beside_ ? p.sp->ring_depth() == ring_now : p.sp->ring_depth() >= ring_now;
+            if (want <= p.lent_chunk && deep_enough && !ov_copied && (fixed_chunk <= 0 || want == p.sp->chunk()))
                 continue;   // its loan covers this (a fixed chunk must be the layout's)
             // the slots the new loan takes again are not refilled first (their experts would be
             // overwritten by the new layout): only their table entries go back, and the loop that follows
@@ -476,8 +493,8 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
         const bool batched = rt_.mtp_on && !rt_.multi_gpu && rt_.sp.draft_kv(rt_.mtp, R_rows, nxt.data(), T, p0, ce);
         if (!ce.empty() || (rt_.mtp_on && !batched && !rt_.mtp.prefill(R_rows, nxt.data(), T, p0, ce))) return false;
         if (rt_.df_on) {   // the block drafter's context: the chunk's last rows, the ones its window can still reach
-            const int64_t nt = rt_.sp.dflash2_tap_rows(T);
-            if (!rt_.dflash2.commit(1, rt_.df_read_sess, 0, (int) nt, p0 + T - nt, nullptr, ce)) return false;
+            const basalt::prefill::Prefill::TapRows taps = rt_.sp.dflash2_tap_rows();
+            if (!rt_.dflash2.commit(1, rt_.df_read_sess, (int) taps.row0, (int) taps.n, p0 + T - taps.n, nullptr, ce)) return false;
         }
         if (progress_) progress_(p0 + T);
         basalt::core::progress_at("reading the prompt (batched), done up to token", p0 + T);
@@ -506,7 +523,7 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
 bool QfnRead::read_part(int64_t a0, int64_t b0, std::string& e) {
     // no window runs meanwhile, so the CPU pool is free: it takes its share of the streamed experts
     const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
-    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+    if (lend_pool) rt_.prompt_cpu();
     const bool ok = rt_.sp.run(ids + a0, b0 - a0, a0, e);
     if (lend_pool) rt_.sp.set_cpu_pool(nullptr);
     return ok;
