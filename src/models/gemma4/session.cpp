@@ -570,6 +570,7 @@ public:
     int max_window() const override { return m_.drafter() ? std::clamp(m_.flags().spec, 1, kRows) : 1; }
     int max_verify_window() const override { return kRows; }
     bool copy_drafts() const override { return max_window() > 1; }   // prompt lookup: any window's rows verify alike
+    bool drafts_in_turn() const override { return m_.drafter(); }   // its drafter is a chain, a step a draft
     model::Result draft_begin(int32_t anchor, int64_t pos, int n) override {
         ds_.pending = 0;
         if (!m_.drafter()) return {model::Status::NotImplemented, "gemma4: the pack has no drafter"};

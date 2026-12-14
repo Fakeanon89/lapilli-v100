@@ -296,6 +296,9 @@ public:
     /// to choose).
     virtual int drafters() const { return 1; }
     virtual void use_drafter(int i) { (void) i; }
+    /// (Lapilli) Whether the next drafts are made one after the other, a pass each (a chain), not all in one: in a round of several
+    /// slots, a draft more for one of them is then a step more for the round.
+    virtual bool drafts_in_turn() const { return false; }
     /// Starts `n` drafts (at most max_window() - 1) after `anchor`, the token at position `pos`. The rows of the last window
     /// before `pos` were accepted.
     virtual Result draft_begin(int32_t anchor, int64_t pos, int n) { (void) anchor; (void) pos; (void) n; return {Status::NotImplemented, "this model has no drafter"}; }

@@ -316,6 +316,7 @@ int run_batch_plan_test() {
     {   // (Lapilli) two slots share the sixteen rows a V100's window takes
         const std::vector<double> sure = {0.98, 0.96, 0.94, 0.91, 0.88, 0.85, 0.81, 0.76}, fair = {0.8, 0.55, 0.4, 0.3, 0.22, 0.1, 0.1};
         check(batch_confident_shares({sure, sure}, 2, 16) == Rows{8, 8}, "two slots of likely drafts fill the rows, past the fourth draft");
+        check(batch_confident_shares({sure, sure}, 2, 16, 0, true) == Rows{5, 5}, "a chain's drafts stop at the fourth: each more is a step of the round");
         check(batch_confident_shares({sure, fair}, 6, 16) == Rows{8, 5}, "a draft past the fourth is taken when likely, not by the low bar of few busy slots");
         check(batch_confident_shares({sure, sure, sure}, 3, 16) == Rows{5, 5, 5}, "three slots: the even share holds no more than four drafts");
         check(batch_confident_shares({fair, fair}, 64, 16) == batch_confident_shares({fair, fair}, 5, 16) &&

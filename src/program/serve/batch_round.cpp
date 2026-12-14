@@ -700,7 +700,8 @@ bool Runtime::batch_round() {
                 }
         } else {
             confident = total_act > 1;
-            if (confident) per_slot_cap = std::min(cap, batch_spec_most(total_act, cap) + 1);
+            const bool in_turn = slot_session(slots_in[0]).drafts_in_turn();
+            if (confident) per_slot_cap = std::min(cap, batch_spec_most(total_act, cap, in_turn) + 1);
             std::vector<std::vector<double>> joint(slots_in.size());
             for (int i = 0; i < n_local; ++i) {
                 const BSlot& sl = bs[(size_t) slots_in[(size_t) i]];
@@ -709,7 +710,7 @@ bool Runtime::batch_round() {
                 for (int k = 0; k < max_k; ++k) joint[(size_t) i].push_back(all *= bpolicy->chance_rate(sl.dprob[k]));
             }
             const std::vector<int> share =
-                confident ? batch_confident_shares(joint, (int) bs.size(), cap, total_act) : batch_shares(joint, cap);
+                confident ? batch_confident_shares(joint, (int) bs.size(), cap, total_act, in_turn) : batch_shares(joint, cap);
             for (int i = 0; i < n_local; ++i) {
                 wins[(size_t) i].confident = confident;
                 slot_window_begin(slots_in[(size_t) i], wins[(size_t) i], std::min(share[(size_t) i], per_slot_cap));
@@ -1081,7 +1082,7 @@ bool Runtime::batch_round() {
             // least drafts pass the cap, the even share batch_confident_shares leaves each
             if (confident && wins[i].want > 0)
                 wins[i].want = n_act * (kSpecMin + 1) > cap ? std::max(0, (cap + n_act - 1) / n_act - 1)
-                                                            : std::clamp(wins[i].want, kSpecMax, batch_spec_most(n_act, cap));
+                                                            : std::clamp(wins[i].want, kSpecMax, batch_spec_most(n_act, cap, ss[0]->drafts_in_turn()));
             else wins[i].want = std::min(wins[i].want, std::min(per_slot_cap - 1, std::max(0, (spec_cap + n_act - 1) / n_act - 1)));
             if (wins[i].want > 0) {
                 const BSlot& sl = bs[(size_t) act[i]];

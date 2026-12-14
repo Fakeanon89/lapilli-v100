@@ -310,6 +310,7 @@ public:
 
     // 0 the block drafter, 1 the MTP layer (a pack with both)
     int drafters() const override { return block_ && drafter_ ? 2 : 1; }
+    bool drafts_in_turn() const override { return drafter_ && !block_; }   // several sessions of a pack with both draft by blocks
     void use_drafter(int i) override {
         if (block_ && drafter_) use_block_ = i == 0;
     }
