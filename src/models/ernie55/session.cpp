@@ -8,6 +8,7 @@
 //     active one into the members, and the mHC rows cross the cut on hand_off's link, device or pinned path
 #include "models/ernie55/session.hpp"
 
+#include "basalt/core/card_link.hpp"
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/device.hpp"
@@ -347,7 +348,8 @@ public:
             int can = 0;
             if (cudaDeviceCanAccessPeer(&can, cs_[(size_t) 0].dev, cs_[(size_t) 1].dev) != cudaSuccess) can = 0;
             (void) cudaGetLastError();
-            peer_ = can != 0 && !same_dev_;
+            // (Lapilli) never between two V100s, whose copies over a direct link came out wrong: through the pinned staging below (card_link.hpp)
+            peer_ = can != 0 && !same_dev_ && !core::peer_access_off(std::max(cs_[(size_t) 0].dev, cs_[(size_t) 1].dev) + 1);
             if (peer_) {   // the cut's copy crosses the link in both directions: enable it once per direction
                 cudaSetDevice(cs_[(size_t) 0].dev);
                 const cudaError_t e0 = cudaDeviceEnablePeerAccess(cs_[(size_t) 1].dev, 0);
