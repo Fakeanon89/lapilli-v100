@@ -465,6 +465,8 @@ void ExpertPool::drain(int id, uint32_t epoch) {
         else { hstate_.store(ci, std::memory_order_relaxed); hstate_ms_.store(now_ms(), std::memory_order_relaxed); }
         if (mode_ == 7) {
             idle_fn_(idle_ctx_, (int) i, active_.load(std::memory_order_relaxed), idle_halt_);
+        } else if (mode_ == 6) {
+            task_fn_(task_ctx_, (int) i);
         } else {
             // a native layer in one batch: gate/up parts, then down parts, each down part after its expert's quantize
             const int n = fused_n_, pg = fused_gu_parts_, pd = fused_d_parts_;
@@ -719,6 +721,16 @@ void ExpertPool::finish_split_multi_native() {
 void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n) {
     batch_gate_.acquire();   // one batch at a time, whoever drives the pool
     run_split_multi_native_locked(f, jobs, n);
+    batch_gate_.release();
+}
+
+void ExpertPool::run_task_fn(TaskFn fn, const void* ctx, int n) {
+    if (n <= 0) return;
+    batch_gate_.acquire();   // one batch at a time, whoever drives the pool
+    task_fn_ = fn;
+    task_ctx_ = ctx;
+    run_phase(6, n);
+    mode_ = 0;
     batch_gate_.release();
 }
 

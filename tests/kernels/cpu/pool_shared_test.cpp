@@ -139,8 +139,22 @@ int main(int argc, char** argv) {
                 pairs.fetch_add(1);
             }
         });
+    std::atomic<int> lists{0};
+    for (int d = 0; d < 2; ++d)   // (Lapilli) and task lists between the batches: each index once, all of them run when the call is back
+        th.emplace_back([&, d] {
+            std::vector<std::atomic<int>> hit(300);
+            for (int i = 0; i < iters; ++i) {
+                const int n = (i * 37 + d * 11) % 300;
+                for (auto& h : hit) h.store(0, std::memory_order_relaxed);
+                pool.run_tasks([&](int k) { hit[(size_t) k].fetch_add(1, std::memory_order_relaxed); }, n);
+                for (int k = 0; k < 300; ++k)
+                    if (hit[(size_t) k].load(std::memory_order_relaxed) != (k < n ? 1 : 0)) bad.fetch_add(1);
+                beat.fetch_add(1);
+                lists.fetch_add(1);
+            }
+        });
     for (auto& t : th) t.join();
-    std::printf("  %d batches and %d start/finish pairs through one pool\n", done.load(), pairs.load());
+    std::printf("  %d batches, %d start/finish pairs and %d task lists through one pool\n", done.load(), pairs.load(), lists.load());
 
     // n == 0 and >kMaxSplitMulti batches do not leave the gate held; an unmatched finish is a no-op
     pool.finish_split_multi_native();

@@ -202,6 +202,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         // the jobs are built here: the source's blob() is not for two threads at once
         const bool packed = grp_mapped && (cpu_late_on() || chunk.laned);   // cpu_download_late's rows: cpu_at's order
         m.cpu_need.assign((size_t) T, 0);   // the tokens the CPU's experts read
+        m.cpu_toks.clear();
         m.cpu_jobs.clear();
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             if (!on_cpu[(size_t) e]) continue;
@@ -214,6 +215,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 for (int r = 0; r < j.nt; ++r) {
                     const int64_t pr = (int64_t) m.off[(size_t) e] + done + r;
                     const int32_t tk = src_h[(size_t) pr];
+                    if (m.cpu_need[(size_t) tk] == 0) m.cpu_toks.push_back(tk);
                     m.cpu_need[(size_t) tk] = 1;
                     if (q2) j.act[r] = &m.cpu_actq[(size_t) tk];
                     else j.nact[r] = m.cpu_nact.data() + (size_t) tk * act_stride;
@@ -227,12 +229,15 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
             const core::OnDevice od(m.device);
             const auto t0 = Clock::now();
             cudaEventSynchronize(m.cpu_ev_x);   // the activations are on the host
-            for (int64_t t = 0; t < T; ++t) {
-                if (!m.cpu_need[(size_t) t]) continue;
-                const float* const x = m.cpu_x + (size_t) (packed ? m.cpu_at[(size_t) t] : t) * N;
-                if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[(size_t) t]);
-                else kc::native_quant_act(cf, x, m.cpu_nact.data() + (size_t) t * act_stride);
-            }
+            constexpr size_t kPer = 4;   // (Lapilli) quantized on the pool's threads, a few tokens a task: one took 0.2 to 0.5 ms a layer
+            owner.cpu_pool_->run_tasks([&](int i) {
+                for (size_t k = (size_t) i * kPer, end = std::min(m.cpu_toks.size(), k + kPer); k < end; ++k) {
+                    const size_t t = (size_t) m.cpu_toks[k];
+                    const float* const x = m.cpu_x + (packed ? (size_t) m.cpu_at[t] : t) * N;
+                    if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[t]);
+                    else kc::native_quant_act(cf, x, m.cpu_nact.data() + t * act_stride);
+                }
+            }, (int) ((m.cpu_toks.size() + kPer - 1) / kPer));
             owner.cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
             cpu_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
             return true;

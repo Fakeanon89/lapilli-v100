@@ -83,6 +83,7 @@ struct Prefill::Impl {
     std::vector<kernels::cpu::ActQ> cpu_actq;
     std::vector<kernels::cpu::ExpertJobMulti> cpu_jobs;
     std::vector<char> cpu_need;
+    std::vector<int32_t> cpu_toks;           // those of cpu_need, each once
     std::vector<int32_t> cpu_at;         // (Lapilli) each token's row in cpu_x, when only the CPU's tokens come down (-1: not one)
     cudaStream_t cpu_s = nullptr;
     cudaEvent_t cpu_ev_in = nullptr, cpu_ev_x = nullptr, cpu_gev[2] = {};

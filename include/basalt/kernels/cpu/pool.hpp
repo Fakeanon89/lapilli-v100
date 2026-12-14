@@ -103,6 +103,11 @@ public:
     /// (ExpertTierSpec::shared_pool, the split's two cards) has its drivers block until the other's batch is done -
     /// which is what one worker budget for both cards means: all workers serve whichever card has CPU work.
     void run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n);
+    /// (Lapilli) f(i) for each i of [0, n), shared between the workers and the caller; back once they have all run.
+    template <class F>
+    void run_tasks(const F& f, int n) {
+        run_task_fn([](const void* c, int i) { (*static_cast<const F*>(c))(i); }, &f, n);
+    }
     /// run_split_multi_native in two halves: start publishes the layer's batch, which the workers take while the caller
     /// does other work; finish joins them and returns once every part is done. A layer of more than kMaxSplitMulti
     /// experts runs whole in start. Returns true iff the batch was left running and the caller owns the pool gate until
@@ -250,7 +255,11 @@ private:
     bool idle_live_ = false;
     alignas(64) std::atomic<bool> idle_halt_{false};
     int njobs_ = 0;
-    int mode_ = 0;   // 7 idle work, 8 the native batch
+    int mode_ = 0;   // 6 run_tasks, 7 idle work, 8 the native batch
+    using TaskFn = void (*)(const void* ctx, int i);
+    void run_task_fn(TaskFn fn, const void* ctx, int n);
+    TaskFn task_fn_ = nullptr;
+    const void* task_ctx_ = nullptr;
     ExpertJobMulti* mjobs_ = nullptr;
     struct SplitBufMulti {
         alignas(64) float ff[MAXT][kNativeMaxFF];
