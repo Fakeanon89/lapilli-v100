@@ -814,9 +814,14 @@ $("m-appliquer").onclick = async () => {
   try {
     const r = await fetch("api/engine-settings", {method: "POST", headers: entetes(true), body: JSON.stringify(corps)});
     if (!r.ok) throw await refus(r);
+    const tache = await r.json().catch(() => ({}));
     suiviMoteur = true;
     refusMoteur = "";
-    resultatFerme = "";
+    // (v0.16) the change asked is the state now, as the server answers it ("pending"); the announcement of the change before stays
+    // closed. It reopened here until the next reading of the settings, and the reading of /metrics just after redrew the card with it:
+    // "Applied: 1 LoRA adapter, 1 other model name." again, after "Not applied yet." (seen through the real window, 15/12)
+    if (reglagesMoteur) reglagesMoteur = {...reglagesMoteur, state: {...(reglagesMoteur.state || {}), status: tache.status || "pending"}};
+    dessinerReglagesMoteur();
     relever();                                     // the pastille: waiting or loading at once
   } catch (e) {
     refusMoteur = e.detail ? tr(`Not applied: ${sansPoint(e.detail)}.`, `Non appliqué\u00a0: ${sansPoint(e.detail)}.`) : e.message;
