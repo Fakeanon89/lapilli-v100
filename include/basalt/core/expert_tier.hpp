@@ -212,7 +212,7 @@ public:
     bool attach(std::string& err);
     /// (Lapilli) The bytes attach() opens the fetch scratch with at most, beside the slots once they are placed: two banks of
     /// `fetch_scratch` of the largest aligned layer blob (0 without a fetch scratch). A model whose prompt needs that room kept
-    /// beside its slots counts it in its Reserve (deepseek41).
+    /// beside its slots counts it in its Reserve.
     uint64_t fetch_scratch_bytes() const;
 
     /// The tier's size is planned once, at the start (`attach`); nothing reads the free VRAM afterwards. A prompt
