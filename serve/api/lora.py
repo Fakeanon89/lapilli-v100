@@ -519,7 +519,17 @@ class Adapters:
         took, note = [], None
         try:
             for engine in engines:
-                note = self.place_one(engine, a) or note
+                try:
+                    note = self.place_one(engine, a) or note
+                except LoraError as e:
+                    if "is loaded already" not in str(e):
+                        raise
+                    # (Lapilli) this engine kept, at this number, an adapter the server no longer holds (another card of a pool
+                    # started again without it and forgot it, or a drop that failed): nothing of the server's is there, so it
+                    # goes, and the new one takes the number. Before, every load took this number and failed, until that engine
+                    # started again
+                    self.drop_one(engine, a)
+                    note = self.place_one(engine, a) or note
                 took.append(engine)
         except BaseException:
             for engine in took:

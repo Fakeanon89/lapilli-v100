@@ -666,6 +666,36 @@ class Pool(unittest.TestCase):
         self.assertEqual([a.name for a in self.svcs[0].lora.adapters()], ["domain"])
         self.assertNotIn("new", {m["id"] for m in self.call("/v1/models")[1]["data"]})
 
+    def test_a_number_an_engine_kept_after_the_server_forgot_it_is_taken_back(self):
+        # (Lapilli) the adapters of the API are forgotten when an engine starts again without them (the file went away); the other
+        # cards' engines keep theirs at the same number. Every later load took that number, and the engine that kept it refused
+        # it ("is loaded already"), until it started again itself
+        places = [set(), set()]
+
+        def engine(i, real):
+            def lora(command, timeout=120.0):
+                w = command.split(maxsplit=4)
+                n = int(w[2])
+                if w[1] == "LOAD" and n in places[i]:
+                    raise ValueError(f"lora: adapter {n} is loaded already: drop it first")
+                out = real(command, timeout)
+                (places[i].add if w[1] == "LOAD" else places[i].discard)(n)
+                return out
+            return lora
+        for i, e in enumerate(self.engines):
+            e.lora = engine(i, e.lora)
+        code, body = self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})
+        self.assertEqual((code, places), (200, [{1}, {1}]), body)
+        new = next(a for a in self.svcs[0].lora.adapters() if a.name == "new")
+        self.svcs[0].lora.release(new, gone="the engine refused it when it started again")   # what a start of the first card does
+        places[0].clear()
+        (Path(self.dir.name) / "lora" / "other.gguf").write_bytes(b"GGUF")
+        code, body = self.call("/v1/load_lora_adapter", {"lora_name": "other", "lora_path": "other.gguf"})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(body["id"], 1)
+        self.assertEqual(self.engines[1].commands[-2:], ["LORA DROP 1", f"LORA LOAD 1 0 {os.path.realpath(Path(self.dir.name) / 'lora' / 'other.gguf')}"])
+        self.assertEqual(places, [{1}, {1}])
+
     def test_a_change_waits_for_every_engine(self):
         self.svcs[1].status["busy"] = True                     # a reply runs on the second card
         got = []
