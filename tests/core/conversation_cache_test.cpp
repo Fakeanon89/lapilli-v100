@@ -21,7 +21,7 @@ SavedConversation image(std::initializer_list<int32_t> ids, bool cvec = true) {
     SavedConversation s;
     s.live.ids = ids;
     s.live.state_a.resize(64, 7);
-    s.cvec = cvec;
+    s.cvec = read_as(cvec);
     return s;
 }
 size_t g_locked = 0, g_unlocked = 0;
@@ -396,7 +396,7 @@ int run_conversation_cache_test() {
         const size_t held = cache.bytes();
         check(cache.clear() == held, "clear reports the bytes it held");
         check(cache.size() == 0 && cache.bytes() == 0 && cache.retained_bytes() == 0, "clear leaves nothing parked or retained");
-        check(cache.best(std::vector<int64_t>{1, 2, 3, 4}, {}, true).tokens == 0, "a cleared conversation no longer matches");
+        check(cache.best(std::vector<int64_t>{1, 2, 3, 4}, {}, read_as(true)).tokens == 0, "a cleared conversation no longer matches");
         check(cache.put(image({1, 2, 3})) && cache.size() == 1, "the cache parks again after a clear");
         check(cache.take_spilled().empty(), "without spilling, a clear hands nothing to the tier below");
     }
@@ -437,15 +437,15 @@ int run_conversation_cache_test() {
         ConversationCache cache(1024, 2);
         check(cache.put(image({1, 2, 3})), "park A");
         check(cache.put(image({9, 8, 7})), "park B");
-        auto match = cache.best(a, {}, true);
+        auto match = cache.best(a, {}, read_as(true));
         check(match.tokens == 3 && match.live, "A/B/A: recover A");
         auto restored = cache.take(match.index);
         check(restored.live.ids == std::vector<int32_t>({1, 2, 3}), "taking selected A preserves identity");
-        check(cache.size() == 1 && cache.best(b, {}, true).tokens == 3, "B remains parked");
+        check(cache.size() == 1 && cache.best(b, {}, read_as(true)).tokens == 3, "B remains parked");
         check(cache.bytes() == image({9,8,7}).bytes(), "byte accounting after take");
         check(cache.put(std::move(restored)), "park returned A as newest");
         check(cache.put(image({5, 6})), "evict oldest by slot limit");
-        check(cache.best(b, {}, true).tokens == 0 && cache.best(a, {}, true).tokens == 3, "B evicted before A");
+        check(cache.best(b, {}, read_as(true)).tokens == 0 && cache.best(a, {}, read_as(true)).tokens == 3, "B evicted before A");
         check(cache.evictions() == 1, "eviction counter");
     }
     {
@@ -455,26 +455,26 @@ int run_conversation_cache_test() {
         s.checkpoints.push_back(cp);
         ConversationCache cache(4096, 4);
         cache.put(std::move(s));
-        auto match = cache.best(std::vector<int64_t>{1, 2, 9, 4}, {}, true);
+        auto match = cache.best(std::vector<int64_t>{1, 2, 9, 4}, {}, read_as(true));
         check(match.tokens == 2 && !match.live, "edited suffix falls back to parked checkpoint");
-        check(cache.best(a, {}, true).tokens == 3, "live prefix beats shorter checkpoint");
-        check(cache.best(a, {}, false).tokens == 0, "steering mode is isolated");
-        check(cache.best(std::vector<int64_t>{1, 2}, {}, true).tokens == 0, "equal-length checkpoint cannot consume last token");
-        check(cache.best(std::vector<int64_t>{1}, {}, true).tokens == 0, "short prompt cannot match");
-        check(cache.best(std::vector<int64_t>{}, {}, true).tokens == 0, "empty prompt cannot match");
+        check(cache.best(a, {}, read_as(true)).tokens == 3, "live prefix beats shorter checkpoint");
+        check(cache.best(a, {}, read_as(false)).tokens == 0, "steering mode is isolated");
+        check(cache.best(std::vector<int64_t>{1, 2}, {}, read_as(true)).tokens == 0, "equal-length checkpoint cannot consume last token");
+        check(cache.best(std::vector<int64_t>{1}, {}, read_as(true)).tokens == 0, "short prompt cannot match");
+        check(cache.best(std::vector<int64_t>{}, {}, read_as(true)).tokens == 0, "empty prompt cannot match");
         cache.put(image({1, 2, 3}));
-        check(cache.best(a, {}, true).index == 1, "ties prefer most recently parked");
+        check(cache.best(a, {}, read_as(true)).index == 1, "ties prefer most recently parked");
     }
     {
         auto s = image({1, 2, 3});
         s.live.imgs = {{1, 123}};
         ConversationCache cache(1024, 3);
         cache.put(std::move(s));
-        check(cache.best(a, {{1,123}}, true).tokens == 3, "same image can resume");
-        check(cache.best(a, {{1,124}}, true).tokens == 0, "different image pixels invalidate same pad tokens");
-        check(cache.best(a, {}, true).tokens == 0, "missing image invalidates prefix");
-        check(cache.best(a, {{1,123},{2,45}}, true).tokens == 0, "additional image in cached prefix invalidates");
-        check(cache.best(a, {{1,123},{3,45}}, true).tokens == 3, "image after cached prefix does not invalidate");
+        check(cache.best(a, {{1,123}}, read_as(true)).tokens == 3, "same image can resume");
+        check(cache.best(a, {{1,124}}, read_as(true)).tokens == 0, "different image pixels invalidate same pad tokens");
+        check(cache.best(a, {}, read_as(true)).tokens == 0, "missing image invalidates prefix");
+        check(cache.best(a, {{1,123},{2,45}}, read_as(true)).tokens == 0, "additional image in cached prefix invalidates");
+        check(cache.best(a, {{1,123},{3,45}}, read_as(true)).tokens == 3, "image after cached prefix does not invalidate");
     }
     {
         // Two equally sized image spans have identical pad ids, but distinct position/content keys.
@@ -491,15 +491,15 @@ int run_conversation_cache_test() {
         ConversationCache cache(4096, 4);
         check(cache.put(std::move(s)), "park a multi-image conversation with both media boundaries");
         const std::vector<int32_t> prompt = {1, 2, 2, 3, 2, 2, 8, 9};
-        check(cache.best(prompt, {{1, 123}, {4, 789}}, true).tokens == 4,
+        check(cache.best(prompt, {{1, 123}, {4, 789}}, read_as(true)).tokens == 4,
               "changing only the final image restores before it without accepting its old pad tokens");
-        check(cache.best(prompt, {{1, 123}, {4, 456}}, true).tokens == 6,
+        check(cache.best(prompt, {{1, 123}, {4, 456}}, read_as(true)).tokens == 6,
               "editing the question with unchanged images still restores after the final image");
-        check(cache.best(prompt, {{1, 456}, {4, 123}}, true).tokens == 0,
+        check(cache.best(prompt, {{1, 456}, {4, 123}}, read_as(true)).tokens == 0,
               "swapping equally sized images never reuses their previous positions");
-        check(cache.best(prompt, {{1, 789}, {4, 456}}, true).tokens == 0,
+        check(cache.best(prompt, {{1, 789}, {4, 456}}, read_as(true)).tokens == 0,
               "changing an earlier image invalidates the media prefix");
-        const auto m = cache.best(prompt, {{1, 123}, {4, 789}}, true);
+        const auto m = cache.best(prompt, {{1, 123}, {4, 789}}, read_as(true));
         auto restored = cache.take(m.index);
         check(restored.checkpoints[0].state_a[0] == 11 && restored.checkpoints[1].state_a[0] == 22,
               "each media boundary retains its own running state for rollback");
@@ -509,7 +509,7 @@ int run_conversation_cache_test() {
         ConversationCache cache(one*2, 8);
         cache.put(image({1,2,3})); cache.put(image({9,8,7}));
         check(cache.bytes() == one*2, "budget holds two exact-sized images");
-        auto held = cache.take(cache.best(a, {}, true).index);
+        auto held = cache.take(cache.best(a, {}, read_as(true)).index);
         check(cache.make_room(one, held.bytes()), "count in-flight image when reserving outgoing snapshot");
         check(cache.size() == 0, "in-flight reservation evicts otherwise fitting B");
         check(cache.put(image({5,6,7}), held.bytes()), "insert with in-flight accounting");
@@ -548,9 +548,9 @@ int run_conversation_cache_test() {
             history = with(history, {30, (int32_t) turn});       // the reply as the next request renders it
         }
         check(cache.evictions() == 0 && cache.superseded() == 8, "8 superseded copies dropped, nothing evicted");
-        const auto m = cache.best(with(with(root, {10, 11, 12}), {13, 14, 15}), {}, true);
+        const auto m = cache.best(with(with(root, {10, 11, 12}), {13, 14, 15}), {}, read_as(true));
         check(m.tokens == 9 && m.live, "MAIN still restores in full");
-        const auto s = cache.best(with(history, {40}), {}, true);
+        const auto s = cache.best(with(history, {40}), {}, read_as(true));
         check(s.tokens == (int64_t) history.size() - 2, "SUB resumes from its last turn boundary");
     }
     {
@@ -593,24 +593,24 @@ int run_conversation_cache_test() {
         cache.put_slot(std::move(a), 4);
         const std::vector<int32_t> b_prompt = {1, 2, 3, 4, 20, 21, 22};
         const std::vector<int32_t> a_next = {1, 2, 3, 4, 10, 11, 30, 31};
-        const auto mb = cache.best(b_prompt, {}, true);
+        const auto mb = cache.best(b_prompt, {}, read_as(true));
         check(mb.tokens == 4 && !mb.live && cache.shares_start_only(mb), "B shares only A's system prompt");
-        const auto ma = cache.best(a_next, {}, true);
+        const auto ma = cache.best(a_next, {}, read_as(true));
         check(ma.tokens == 6 && !cache.shares_start_only(ma), "A's next turn continues A from its last turn boundary");
-        const auto ml = cache.best(std::vector<int32_t>{1, 2, 3, 4, 10, 11, 12, 13, 14}, {}, true);
+        const auto ml = cache.best(std::vector<int32_t>{1, 2, 3, 4, 10, 11, 12, 13, 14}, {}, read_as(true));
         check(ml.live && !cache.shares_start_only(ml), "a prompt past A's live tokens continues A");
         check(!cache.shares_start_only({}) && !cache.shares_start_only({9, 4, false}), "no match shares nothing");
         // B's request borrows the image for the root's state and gives it back: A restores as before
         SavedConversation lent = cache.take(mb.index);
         cache.put_slot(std::move(lent), 4);
-        check(cache.size() == 1 && cache.slot_size() == 1 && cache.best(a_next, {}, true).tokens == 6,
+        check(cache.size() == 1 && cache.slot_size() == 1 && cache.best(a_next, {}, read_as(true)).tokens == 6,
               "A is still parked after B's request and resumes from its turn boundary");
         // an image with the root alone has nothing deeper to keep it for
         ConversationCache lone(1 << 20, 4);
         SavedConversation r = image({1, 2, 3, 4, 40});
         r.checkpoints = {cp(root)};
         lone.put_slot(std::move(r), 4);
-        check(!lone.shares_start_only(lone.best(b_prompt, {}, true)), "a root-only image is taken as before");
+        check(!lone.shares_start_only(lone.best(b_prompt, {}, read_as(true))), "a root-only image is taken as before");
     }
     {
         const std::vector<int32_t> live = {1, 2, 3};
@@ -637,33 +637,33 @@ int run_conversation_cache_test() {
         exact.live.imgs = images;
         exact.checkpoints = chain;
         check(cache.put(std::move(exact)), "park an image with a root checkpoint");
-        check(cache.covers_park(live, images, chain, true) == size_t{0}, "the index of an unchanged live state and chain");
-        check(!cache.covers_park({1, 2, 3, 4}, images, chain, true), "a grown live state needs a capture");
-        check(!cache.covers_park({1, 2, 9}, images, chain, true), "a shared root is not the live state");
-        check(!cache.covers_park(live, {{1, 43}}, chain, true), "different image content needs a capture");
-        check(!cache.covers_park(live, images, chain, false), "different steering needs a capture");
+        check(cache.covers_park(live, images, chain, read_as(true)) == size_t{0}, "the index of an unchanged live state and chain");
+        check(!cache.covers_park({1, 2, 3, 4}, images, chain, read_as(true)), "a grown live state needs a capture");
+        check(!cache.covers_park({1, 2, 9}, images, chain, read_as(true)), "a shared root is not the live state");
+        check(!cache.covers_park(live, {{1, 43}}, chain, read_as(true)), "different image content needs a capture");
+        check(!cache.covers_park(live, images, chain, read_as(false)), "different steering needs a capture");
         ConversationCheckpoint earlier;
         earlier.ids = {1};
-        check(!cache.covers_park(live, images, {root, earlier}, true), "a missing checkpoint still needs a capture");
-        const auto match = cache.best(std::vector<int32_t>{1, 2, 3, 8}, images, true);
+        check(!cache.covers_park(live, images, {root, earlier}, read_as(true)), "a missing checkpoint still needs a capture");
+        const auto match = cache.best(std::vector<int32_t>{1, 2, 3, 8}, images, read_as(true));
         check(match.tokens == 3 && match.live && cache.size() == 1 && cache.superseded() == 0,
               "the lookup leaves the original image available for restore");
         (void) cache.take(match.index);
-        check(!cache.covers_park(live, images, chain, true), "an image already taken from RAM cannot cover a park");
+        check(!cache.covers_park(live, images, chain, read_as(true)), "an image already taken from RAM cannot cover a park");
 
         SavedConversation longer = image({1, 2, 3, 4, 5});
         longer.live.imgs = images;
         longer.checkpoints = chain;
         check(cache.put(std::move(longer)), "park a longer image without the live checkpoint");
-        check(!cache.covers_park(live, images, chain, true), "a raw prefix of the longer image cannot restore its state");
+        check(!cache.covers_park(live, images, chain, read_as(true)), "a raw prefix of the longer image cannot restore its state");
         longer = cache.take(0);
         ConversationCheckpoint boundary;
         boundary.ids = live;
         boundary.imgs = images;
         longer.checkpoints.push_back(std::move(boundary));
         check(cache.put(std::move(longer)), "park a longer image with the live checkpoint");
-        check(cache.covers_park(live, images, chain, true) == size_t{0}, "the longer image restores the exact live boundary");
-        const auto shorter = cache.best(std::vector<int32_t>{1, 2, 3, 8}, images, true);
+        check(cache.covers_park(live, images, chain, read_as(true)) == size_t{0}, "the longer image restores the exact live boundary");
+        const auto shorter = cache.best(std::vector<int32_t>{1, 2, 3, 8}, images, read_as(true));
         check(shorter.tokens == 3 && !shorter.live, "a turn that branches at the live boundary finds the checkpoint");
 
         ConversationCache slots(1 << 20, 4);
@@ -671,7 +671,7 @@ int run_conversation_cache_test() {
         exact.live.imgs = images;
         exact.checkpoints = chain;
         slots.put_slot(std::move(exact), 4);
-        check(!slots.covers_park(live, images, chain, true), "an idle slot image cannot cover a budgeted park");
+        check(!slots.covers_park(live, images, chain, read_as(true)), "an idle slot image cannot cover a budgeted park");
     }
     {
         ConversationCheckpoint older_turn, latest_turn;
@@ -689,25 +689,25 @@ int run_conversation_cache_test() {
             check(cache->put(image({5, 6, 7})), "park an unrelated image next");
             check(cache->put(SavedConversation(superseded)), "park a shorter copy that does not cover the live state");
         }
-        const auto cover = skipped.covers_park(covering.live.ids, {}, covering.checkpoints, true);
+        const auto cover = skipped.covers_park(covering.live.ids, {}, covering.checkpoints, read_as(true));
         check(cover == size_t{0}, "coverage finds the older exact image");
         skipped.note_hit(*cover);
         const uint64_t before = conversation_monotonic_ns();
         uint64_t refresh_start = conversation_monotonic_ns();
         while (refresh_start == before) refresh_start = conversation_monotonic_ns();
-        check(skipped.refresh_park(*cover, covering.live.ids, {}, covering.checkpoints, true) == 1,
+        check(skipped.refresh_park(*cover, covering.live.ids, {}, covering.checkpoints, read_as(true)) == 1,
               "a skipped capture drops other superseded copies");
         const uint64_t refresh_end = conversation_monotonic_ns();
         check(captured.put(SavedConversation(covering)), "recapturing the same conversation");
         for (auto* cache : {&skipped, &captured}) {
-            check(cache->size() == 2 && cache->best(next_prompt, {}, true).index == 1,
+            check(cache->size() == 2 && cache->best(next_prompt, {}, read_as(true)).index == 1,
                   "both paths leave the retained conversation at the back");
             check(cache->put(image({9, 9, 9})) && cache->make_room(0),
                   "make budgeted room after filling the last slot");
-            check(cache->best(other_prompt, {}, true).tokens == 0 && cache->best(next_prompt, {}, true).tokens == 4,
+            check(cache->best(other_prompt, {}, read_as(true)).tokens == 0 && cache->best(next_prompt, {}, read_as(true)).tokens == 4,
                   "both paths evict the unrelated older park, not the covering one");
         }
-        const auto fresh = skipped.take(skipped.best(next_prompt, {}, true).index);
+        const auto fresh = skipped.take(skipped.best(next_prompt, {}, read_as(true)).index);
         check(fresh.parked_at >= refresh_start && fresh.parked_at <= refresh_end &&
               fresh.last_hit == fresh.parked_at && fresh.hits == 1, "a skipped capture refreshes both stamps and keeps hits");
     }
@@ -737,18 +737,18 @@ int run_conversation_cache_test() {
         ConversationCache disabled(0,4), no_slots(1024,0);
         check(!disabled.enabled() && !no_slots.enabled(), "both disable switches");
         check(!disabled.put(image({1,2,3})) && !no_slots.put(image({1,2,3})), "disabled cache stores nothing");
-        check(disabled.best(a,{},true).tokens == 0, "disabled cache has no matches");
+        check(disabled.best(a,{}, read_as(true)).tokens == 0, "disabled cache has no matches");
     }
     {   // an idle slot's conversation: outside the byte budget, at most `keep` of them, the longest parked leaving
         ConversationCache off(0, 4);
         off.put_slot(image({1, 2, 3}), 2);
-        check(off.size() == 1 && off.slot_size() == 1 && off.best(a, {}, true).tokens == 3,
+        check(off.size() == 1 && off.slot_size() == 1 && off.best(a, {}, read_as(true)).tokens == 3,
               "a cache without a budget keeps an idle slot's conversation");
         off.put_slot(image({9, 8, 7}), 2);
         off.put_slot(image({5, 6, 7}), 2);
-        check(off.slot_size() == 2 && off.best(a, {}, true).tokens == 0 && off.best(b, {}, true).tokens == 3,
+        check(off.slot_size() == 2 && off.best(a, {}, read_as(true)).tokens == 0 && off.best(b, {}, read_as(true)).tokens == 3,
               "past `keep` the longest parked one leaves");
-        auto taken = off.take(off.best(b, {}, true).index);
+        auto taken = off.take(off.best(b, {}, read_as(true)).index);
         check(taken.from_slot && off.slot_size() == 1 && off.slot_bytes() == off.bytes(),
               "taking one gives its bytes back");
         check(!off.put(std::move(taken)) && off.size() == 1, "a cache without a budget still parks nothing else");
@@ -759,25 +759,25 @@ int run_conversation_cache_test() {
         ConversationCache off(0, 4);
         const std::vector<int32_t> next{1, 2, 3, 4, 5};
         off.put_slot(image({1, 2, 3}), 1);   // the side request {9, 8} arrives: the conversation leaves the session
-        const auto m = off.best(next, {}, true);
+        const auto m = off.best(next, {}, read_as(true));
         check(m.tokens == 3 && m.live, "the next turn finds the displaced conversation");
         auto back = off.take(m.index);
         off.put_slot(image({9, 8}), 1);   // the side request's own state leaves as the conversation comes back
         check(back.live.ids == std::vector<int32_t>({1, 2, 3}) && off.slot_size() == 1 &&
-              off.best(std::vector<int32_t>{9, 8, 7}, {}, true).tokens == 2, "one image at a time, the newest kept");
+              off.best(std::vector<int32_t>{9, 8, 7}, {}, read_as(true)).tokens == 2, "one image at a time, the newest kept");
         off.put_slot(std::move(back), 1);
-        check(off.slot_size() == 1 && off.best(next, {}, true).tokens == 3 &&
-              off.best(std::vector<int32_t>{9, 8, 7}, {}, true).tokens == 0, "a second park replaces the first");
+        check(off.slot_size() == 1 && off.best(next, {}, read_as(true)).tokens == 3 &&
+              off.best(std::vector<int32_t>{9, 8, 7}, {}, read_as(true)).tokens == 0, "a second park replaces the first");
         const size_t evictions = off.evictions();
         check(off.untiered_tokens() == 3, "the length of the one kept");
         {   // (Lapilli) the conversations a prompt's text is met against: this steering's, without pictures, the last kept first
             ConversationCache kept(1 << 20, 4);
             SavedConversation seen = image({5, 6}), steered = image({7});
             seen.live.imgs = {{1, 42}};
-            steered.cvec = false;
+            steered.cvec = read_as(false);
             check(kept.put(image({1, 2})) && kept.put(std::move(seen)) && kept.put(std::move(steered)) && kept.put(image({3, 4, 5})), "four kept");
             std::vector<size_t> lengths;
-            kept.each_text(true, [&](const std::vector<int32_t>& ids) { lengths.push_back(ids.size()); });
+            kept.each_text(read_as(true), [&](const std::vector<int32_t>& ids) { lengths.push_back(ids.size()); });
             check(lengths == std::vector<size_t>({3, 2}), "two of them are met, the newest first");
         }
         check(off.drop_untiered_park() && off.size() == 0 && off.slot_size() == 0 && off.bytes() == 0 &&
@@ -790,7 +790,7 @@ int run_conversation_cache_test() {
         cache.put_slot(image({9, 8, 7}), 4);
         check(cache.put(image({1, 2, 3})), "a budgeted park fits beside an idle slot's conversation");
         check(cache.put(image({5, 6})) && cache.size() == 2 && cache.slot_size() == 1 &&
-                  cache.best(b, {}, true).tokens == 3 && cache.best(a, {}, true).tokens == 0,
+                  cache.best(b, {}, read_as(true)).tokens == 3 && cache.best(a, {}, read_as(true)).tokens == 0,
               "the budget's evictions leave the idle slot's conversation");
         cache.set_spill(true);
         cache.put_slot(image({4, 4, 4}), 1);
@@ -817,8 +817,8 @@ int run_conversation_cache_test() {
         cache.put_slot(image({7, 8, 9}), 1);
         check(cache.slot_size() == 3, "put_slot(keep=1) with budget keeps 3 distinct conversations within budget");
         cache.put_slot(image({10, 11, 12}), 1);
-        check(cache.slot_size() == 3 && cache.best(std::vector<int32_t>{1, 2, 3, 99}, {}, true).tokens == 0 &&
-                  cache.best(std::vector<int32_t>{4, 5, 6, 99}, {}, true).tokens == 3,
+        check(cache.slot_size() == 3 && cache.best(std::vector<int32_t>{1, 2, 3, 99}, {}, read_as(true)).tokens == 0 &&
+                  cache.best(std::vector<int32_t>{4, 5, 6, 99}, {}, read_as(true)).tokens == 3,
               "put_slot(keep=1) evicts oldest when slot_bytes exceeds budget");
     }
     {   // the longest parked conversation a caller accepts leaves, an idle slot's or a budgeted one alike
@@ -840,7 +840,7 @@ int run_conversation_cache_test() {
         check(third && third->live.ids == std::vector<int32_t>({4, 4, 4, 4}) && cache.slot_size() == 0 &&
                   cache.slot_bytes() == 0, "one that is not accepted is passed over");
         check(!cache.take_oldest(longer) && cache.size() == 1 && cache.bytes() == image({5, 6}).bytes() &&
-                  cache.best(std::vector<int64_t>{5, 6, 7}, {}, true).tokens == 2, "and stays parked");
+                  cache.best(std::vector<int64_t>{5, 6, 7}, {}, read_as(true)).tokens == 2, "and stays parked");
         check(cache.evictions() == 0 && cache.take_spilled().empty(), "taking is no eviction and spills nothing");
     }
     {
@@ -1115,7 +1115,7 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         check(cache.put(padded({1, 2, 3})), "spill-shed: park A");
@@ -1146,7 +1146,7 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         check(cache.put(padded({1, 2, 3})), "RAM-shed: park A");
@@ -1172,7 +1172,7 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         ConversationCache cache(one * 8, 4);
@@ -1181,7 +1181,7 @@ int run_conversation_cache_test() {
         size_t calls = 0;
         size_t shed = cache.evict_until_fits([&] { return ++calls >= 2; });
         check(shed == 1, "slot-shed: the longest-parked slot conversation leaves for a park RAM is short for");
-        check(cache.slot_size() == 1 && cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, true).tokens == 3,
+        check(cache.slot_size() == 1 && cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, read_as(true)).tokens == 3,
               "slot-shed: the newer slot park stays");
         check(cache.evictions() == 1, "slot-shed: the shed counts as an eviction");
 
@@ -1198,7 +1198,7 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(one, 3);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         ConversationCache cache(one * 8, 4);
@@ -1207,7 +1207,7 @@ int run_conversation_cache_test() {
         size_t calls = 0;
         size_t shed = cache.evict_until_fits([&] { return ++calls >= 2; });
         check(shed == 1, "slot-shed: the longest-parked slot conversation leaves for a park RAM is short for");
-        check(cache.slot_size() == 1 && cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, true).tokens == 3,
+        check(cache.slot_size() == 1 && cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, read_as(true)).tokens == 3,
               "slot-shed: the newer slot park stays");
         check(cache.evictions() == 1, "slot-shed: the shed counts as an eviction");
 
@@ -1225,16 +1225,16 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(state_bytes, 7);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         check(cache.put(made({1, 2, 3}, 30 * one)), "value: park the sparse one");
         check(cache.put(made({4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, one)), "value: park the dense one");
         check(cache.make_room(15 * one), "value: room made");
         check(cache.evictions() == 1 && cache.size() == 1, "value: exactly one park left");
-        check(cache.best(std::vector<int32_t>{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99}, {}, true).tokens == 13,
+        check(cache.best(std::vector<int32_t>{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99}, {}, read_as(true)).tokens == 13,
               "value: the dense park survived");
-        check(cache.best(std::vector<int32_t>{1, 2, 3}, {}, true).tokens == 0, "value: the sparse park left");
+        check(cache.best(std::vector<int32_t>{1, 2, 3}, {}, read_as(true)).tokens == 0, "value: the sparse park left");
     }
     {
         // Two parks of equal density: the score tie keeps the deque's front, so the older one leaves.
@@ -1244,13 +1244,13 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(state_bytes, 7);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         check(cache.put(made({1, 2, 3}, 10 * one)), "tie: park the older");
         check(cache.put(made({4, 5, 6}, 10 * one)), "tie: park the newer");
         check(cache.make_room(29 * one), "tie: room made");   // one park's worth of room: only the tie-break evicts
-        check(cache.size() == 1 && cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, true).tokens == 3,
+        check(cache.size() == 1 && cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, read_as(true)).tokens == 3,
               "tie: the older one left");
     }
     {
@@ -1258,8 +1258,8 @@ int run_conversation_cache_test() {
         // 3 tokens in ~5 MiB never taken. An out-of-range note_hit is ignored.
         const size_t one = 1u << 20;
         ConversationCache cache(60 * one, 8, true);
-        SavedConversation a; a.live.ids.assign(100, 1); a.live.state_a.resize(20 * one, 7); a.cvec = true;
-        SavedConversation b; b.live.ids = std::vector<int32_t>{4, 5, 6}; b.live.state_a.resize(5 * one, 7); b.cvec = true;
+        SavedConversation a; a.live.ids.assign(100, 1); a.live.state_a.resize(20 * one, 7); a.cvec = read_as(true);
+        SavedConversation b; b.live.ids = std::vector<int32_t>{4, 5, 6}; b.live.state_a.resize(5 * one, 7); b.cvec = read_as(true);
         check(cache.put(std::move(a)), "hits: park the repeated one");
         check(cache.put(std::move(b)), "hits: park the dense one");
         cache.note_hit(0);
@@ -1268,8 +1268,8 @@ int run_conversation_cache_test() {
         check(cache.make_room(38 * one), "hits: room made");
         check(cache.evictions() == 1 && cache.size() == 1, "hits: exactly one park left");
         std::vector<int32_t> repeated(101, 1); repeated[100] = 2;
-        check(cache.best(repeated, {}, true).tokens == 100, "hits: the repeated park survived");
-        check(cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, true).tokens == 0, "hits: the dense one left");
+        check(cache.best(repeated, {}, read_as(true)).tokens == 100, "hits: the repeated park survived");
+        check(cache.best(std::vector<int32_t>{4, 5, 6, 7}, {}, read_as(true)).tokens == 0, "hits: the dense one left");
     }
     {
         // The value policy picks among slot parks too: once max(keep, slots) is reached, the least valuable park
@@ -1280,7 +1280,7 @@ int run_conversation_cache_test() {
             SavedConversation s;
             s.live.ids = ids;
             s.live.state_a.resize(state_bytes, 7);
-            s.cvec = true;
+            s.cvec = read_as(true);
             return s;
         };
         cache.put_slot(made({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, one), 1);
@@ -1288,9 +1288,9 @@ int run_conversation_cache_test() {
         check(cache.size() == 2, "slot value: both parked");
         cache.put_slot(made({20, 21}, one), 1);
         check(cache.evictions() == 1, "slot value: exactly one shed");
-        check(cache.best(std::vector<int32_t>{17, 18, 19, 20}, {}, true).tokens == 0, "slot value: the sparse slot left");
+        check(cache.best(std::vector<int32_t>{17, 18, 19, 20}, {}, read_as(true)).tokens == 0, "slot value: the sparse slot left");
         std::vector<int32_t> dense{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99};
-        check(cache.best(dense, {}, true).tokens == 16, "slot value: the dense old slot survived");
+        check(cache.best(dense, {}, read_as(true)).tokens == 16, "slot value: the dense old slot survived");
     }
     {   // a parked image's K/V is held against the OS paging it out, to the cap the serving layer set
         g_locked = g_unlocked = 0;
