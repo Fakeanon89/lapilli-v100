@@ -413,6 +413,17 @@ class Adapters:
             raise LoraError(f"lora: {rel} is not inside the adapters folder {self.folder}")
         if not os.path.exists(real):
             raise LoraError(f"lora: no such file: {rel} in {self.folder}", 404)
+        # (Lapilli) what the engine opens of a PEFT adapter, a folder's two files or a .safetensors file's config beside it:
+        # inside the folder too, a link in a PEFT folder led out
+        if os.path.isdir(real):
+            inside = [os.path.join(real, "adapter_model.safetensors"), os.path.join(real, "adapter_config.json")]
+        elif real.lower().endswith(".safetensors"):
+            inside = [os.path.join(os.path.dirname(real), "adapter_config.json")]
+        else:
+            inside = []
+        for f in inside:
+            if os.path.lexists(f) and os.path.commonpath([os.path.realpath(f), base]) != base:
+                raise LoraError(f"lora: {rel}: {os.path.basename(f)} is a link out of the adapters folder {self.folder}")
         return real
 
     def reserve(self, name, path: str) -> Adapter:
