@@ -991,6 +991,8 @@ class Service:
         with self.vram_cv:
             queued = dict(self.settings_queued) if self.settings_queued is not None else None
             state = dict(self.settings_state)
+        if state.get("status") == "pending":
+            state.update(self._settings_waiting())
         return {"supported": bool(ps) and spawn is not None,
                 "context": {"value": ctx, "serving": getattr(self.engine, "max_context", None) if self.loaded() else None,
                             "model_max": native, "default": page.default_context(native),
@@ -1165,7 +1167,15 @@ class Service:
             if self.settings_worker is None:
                 self.settings_worker = threading.Thread(target=self._settings_worker, daemon=True)
                 self.settings_worker.start()
-        return {"status": "pending", **job}
+        return {"status": "pending", **job, **self._settings_waiting()}
+
+    def _settings_waiting(self) -> dict:
+        """(Lapilli, v0.16) What a queued engine settings change waits for, said in the POST's answer and in the GET's state:
+        {"waiting_for": "response"} while a response is written (the restart comes at its end, new requests waiting behind
+        it); {} when none is: the restart starts now. The page says "Waiting for the current response to finish…" only in the
+        first case (it said it at rest too, before the restart). Read at each answer, never kept in the state."""
+        with self.status_lock:
+            return {"waiting_for": "response"} if self.live_reqs or self.status.get("busy") else {}
 
     def _page_adapters(self, block: dict, args: list[str]) -> tuple:
         """(Lapilli, v0.16) The Apply's adapters: the page's (strict: a file gone since the POST is a LoraError), then those

@@ -720,8 +720,10 @@ function dessinerReglagesMoteur() {
   const marque = `${st.status}:${st.at || 0}`;
   let texte = "", fermable = false;
   if (lectureMoteur) texte = tr(`Cannot read the engine settings: ${lectureMoteur}. Trying again…`, `Impossible de lire les réglages du moteur\u00a0: ${lectureMoteur}. Nouvel essai…`);
-  else if (st.status === "pending") texte = tr("Waiting for the current response to finish…", "En attente de la fin de la réponse en cours…");
-  else if (st.status === "applying") {
+  // (v0.16) waiting only while the server says a response holds the change; with none to wait for, the restart starts now: its phrase.
+  // "Waiting for the current response to finish…" showed at rest too, from the Apply to the restart (seen through the real window)
+  else if (st.status === "pending" && st.waiting_for === "response") texte = tr("Waiting for the current response to finish…", "En attente de la fin de la réponse en cours…");
+  else if (st.status === "pending" || st.status === "applying") {
     const l = mesures && mesures.live;
     const pct = l && l.state === "loading" && l.load && l.load.percent != null ? l.load.percent : null;
     texte = tr(`Restarting the engine…${pct != null ? ` ${nf(pct)}%` : ""}`, `Relance du moteur…${pct != null ? ` ${nf(pct)}\u00a0%` : ""}`);
@@ -817,10 +819,10 @@ $("m-appliquer").onclick = async () => {
     const tache = await r.json().catch(() => ({}));
     suiviMoteur = true;
     refusMoteur = "";
-    // (v0.16) the change asked is the state now, as the server answers it ("pending"); the announcement of the change before stays
-    // closed. It reopened here until the next reading of the settings, and the reading of /metrics just after redrew the card with it:
-    // "Applied: 1 LoRA adapter, 1 other model name." again, after "Not applied yet." (seen through the real window)
-    if (reglagesMoteur) reglagesMoteur = {...reglagesMoteur, state: {...(reglagesMoteur.state || {}), status: tache.status || "pending"}};
+    // (v0.16) the change asked is the state now, as the server answers it ("pending", and what it waits for); the announcement of the
+    // change before stays closed. It reopened here until the next reading of the settings, and the reading of /metrics just after
+    // redrew the card with it: "Applied: 1 LoRA adapter, 1 other model name." again, after "Not applied yet." (seen through the real window)
+    if (reglagesMoteur) reglagesMoteur = {...reglagesMoteur, state: {...tache, status: tache.status || "pending"}};
     dessinerReglagesMoteur();
     relever();                                     // the pastille: waiting or loading at once
   } catch (e) {

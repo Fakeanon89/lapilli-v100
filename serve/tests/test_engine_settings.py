@@ -2,6 +2,7 @@
 applied by restarting the engine (and undone when the new settings cannot start), and the HTTP routes."""
 import json
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -206,6 +207,70 @@ class Applied(unittest.TestCase):
         self.assertEqual(code, 400)
         code, _ = self.request("/api/engine-settings", {})
         self.assertEqual(code, 400)
+
+
+class HeldEngine(SpawnEngine):
+    """(v0.16) A response that goes on until the test ends it."""
+
+    def __init__(self, tok, args):
+        super().__init__(tok, args)
+        self.writing, self.ends = threading.Event(), threading.Event()
+
+    def generate(self, *args, **kwargs):
+        self.writing.set()
+        if not self.ends.wait(10):
+            raise AssertionError("the test never let the response end")
+        yield from super().generate(*args, **kwargs)
+
+
+class Waits(unittest.TestCase):
+    """(v0.16) What a queued change waits for, in the POST's answer and in the GET's state: "response" while one is written (the
+    page says "Waiting for the current response to finish…"); nothing when none is, the restart starting at once (the page says
+    the restart). Seen through the real window: "Waiting for the current response to finish…" with no response to wait for."""
+    request, wait_state = Applied.request, Applied.wait_state
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        tok = ByteTokenizer()
+        self.engine = HeldEngine(tok, ["--model", "m.basalt", "--max-context", "32768"])
+        self.svc = Service(self.engine, tok, ChatTemplate.from_file(TEMPLATE))
+        self.svc.page_settings = {"path": str(Path(self.dir.name) / page.FILE), "native_context": 65536,
+                                  "context_source": "default", "vision_source": "default", "vision_available": False}
+        self.httpd = serve(self.svc, port=0)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.engine.ends.set()                                          # a response still held ends
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.dir.cleanup()
+
+    def test_at_rest_nothing_is_waited_for(self):
+        self.engine.ends.set()
+        code, body = self.request("/api/engine-settings", {"context": 65536})
+        self.assertEqual((code, body), (202, {"status": "pending", "context": 65536}))
+        self.assertEqual(self.wait_state("ok", "failed")["status"], "ok")
+        st = self.request("/api/engine-settings")[1]["state"]
+        self.assertEqual((st["status"], "waiting_for" in st), ("ok", False))
+
+    def test_while_a_response_is_written_the_change_waits_for_it(self):
+        got = {}
+        chat = threading.Thread(target=lambda: got.update(answer=self.request(
+            "/v1/chat/completions", {"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 4})))
+        chat.start()
+        self.assertTrue(self.engine.writing.wait(10))
+        code, body = self.request("/api/engine-settings", {"context": 65536})
+        self.assertEqual((code, body), (202, {"status": "pending", "context": 65536, "waiting_for": "response"}))
+        st = self.request("/api/engine-settings")[1]["state"]
+        self.assertEqual((st["status"], st.get("waiting_for"), st["context"]), ("pending", "response", 65536))
+        self.assertEqual(self.engine.starts, [])                        # nothing restarts while it is written
+        self.engine.ends.set()
+        chat.join(10)
+        self.assertEqual(got["answer"][0], 200)
+        self.assertEqual(self.wait_state("ok", "failed")["status"], "ok")
+        st = self.request("/api/engine-settings")[1]["state"]
+        self.assertEqual((st["status"], "waiting_for" in st), ("ok", False))
+        self.assertEqual(self.engine.max_context, 65536)
 
 
 if __name__ == "__main__":
