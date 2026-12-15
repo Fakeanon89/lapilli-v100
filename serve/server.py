@@ -51,7 +51,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
                             exposed_without_key, lan_addresses, origins_of)
 from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
-from serve.api.lora import Adapters, LoraError, parse_alias  # noqa: E402
+from serve.api.lora import Adapters, LoraError, parse_alias, start_room  # noqa: E402
 from serve.service import Service, meminfo_mib  # noqa: E402
 from serve.engine.progress import load_progress                             # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
@@ -345,6 +345,15 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
             if cfg.get("page_settings") is not None:   # (v0.13) the draft window the engine plans: > 0 = a drafter
                 cfg["page_settings"]["drafts_window"] = plan.get("spec")
             cfg["gpu_smi"] = [c.get("smi", -1) for c in plan.get("cards") or []]
+            # (Lapilli) the VRAM the adapters of the start take, read from their files: the engine keeps it
+            # (--lora-vram-mib), the user's number when it holds them; every engine of a pool gets it with the args
+            try:
+                words, said = start_room(Adapters.from_options(a, a.model),
+                                         flag_value(list(file_engine) + list(cli_engine), "--lora-vram-mib"), known)
+            except LoraError as e:
+                raise ModelError(str(e)) from None
+            cfg["args"] += words
+            lines.extend(tagged("lora", s) for s in said)
             if "pool_plans" not in cfg:
                 cfg["args"] += ["--gpu", ",".join(str(i) for i in range(len(plan.get("cards") or [])))]
                 for flag, value in (("--gpu-mode", gpu_text(a.gpu_mode)), ("--gpu-share", gpu_text(a.gpu_share))):

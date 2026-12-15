@@ -50,7 +50,7 @@ class LoraEngine(MockEngine):
         if words[4].endswith("refused"):
             raise ValueError("lora: adapter.gguf is made for qwen35, this model is gemma4")
         if words[4].endswith("big"):                  # src/models/gemma4/lora.cpp's sentence
-            raise ValueError("lora: the adapter needs 934 MiB on the card, 64 are free: start with --lora-vram-mib 934")
+            raise ValueError("lora: the adapter needs 934 MiB on the card, 64 are free: start with a larger --lora-vram-mib")
         return {"number": n, "rank": 8, "tables": 25, "bytes": 3 << 20, "fingerprint": f"{n:016x}",
                 **({"note": "the vision tower's 3 matrices are left out"} if words[3] == "1" else {})}
 
@@ -393,7 +393,7 @@ class Http(unittest.TestCase):
                                  ({"lora_name": "x", "lora_path": "/etc/passwd"}, 400, "not inside the adapters folder"),
                                  ({"lora_name": "x", "lora_path": "gone.gguf"}, 404, "no such file"),
                                  ({"lora_name": "x", "lora_path": "refused"}, 400, "made for qwen35"),
-                                 ({"lora_name": "x", "lora_path": "big"}, 409, "--lora-vram-mib 934"),
+                                 ({"lora_name": "x", "lora_path": "big"}, 409, "start with a larger --lora-vram-mib"),
                                  ({"lora_name": "bad name", "lora_path": "new.gguf"}, 400, "is not a name")):
             with self.subTest(body=body):
                 got, answer = self.call("/v1/load_lora_adapter", body)
@@ -613,7 +613,7 @@ class Pool(unittest.TestCase):
 
         def second_refuses(command, timeout=120.0):
             if command.startswith("LORA LOAD"):
-                raise ValueError("lora: the adapter needs 934 MiB on the card, 64 are free: start with --lora-vram-mib 934")
+                raise ValueError("lora: the adapter needs 934 MiB on the card, 64 are free: start with a larger --lora-vram-mib")
             return real(command, timeout)
         self.engines[1].lora = second_refuses
         code, body = self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})
@@ -666,6 +666,222 @@ class Names(unittest.TestCase):
         rows = [reg.placeholder(reg.slots[0], 0), *reg.alias_placeholders(reg.slots[0], 0)]
         self.assertEqual([(r["id"], r.get("parent"), r.get("root"), r["status"]["value"]) for r in rows],
                          [("m", None, None, "starting"), ("m-lora", "m", "domain", "starting")])
+
+
+def synthetic():
+    """tools/lora/synthetic.py, the writers the engine's reader tests use: adapters as PEFT and llama.cpp write them."""
+    spec = importlib.util.spec_from_file_location("lora_synthetic", ROOT / "tools" / "lora" / "synthetic.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def r8(r):
+    return (r + 7) // 8 * 8
+
+
+def table(rank, k, n):                                   # basalt::lora::table_bytes, written out again
+    return -(-2 * r8(rank) * k // 256) * 256 + -(-2 * n * r8(rank) // 256) * 256
+
+
+# (Gemma 4 module, its GGUF name, rank, k, n) on two layers: q, k and v of ranks 4, 12 and 8 (one stack of 32), gate and
+# up of 16 and 17 (one stack of 40, the widest), down of 24 and the attention's output of 8 (each alone)
+GEMMA4_PAIRS = [(l, mod, gg, r, k, n) for l in (0, 1) for mod, gg, r, k, n in (
+    ("self_attn.q_proj", "attn_q", 4, 64, 128), ("self_attn.k_proj", "attn_k", 12, 64, 64), ("self_attn.v_proj", "attn_v", 8, 64, 64),
+    ("self_attn.o_proj", "attn_output", 8, 128, 64), ("mlp.gate_proj", "ffn_gate", 16, 64, 96), ("mlp.up_proj", "ffn_up", 17, 64, 96),
+    ("mlp.down_proj", "ffn_down", 24, 96, 64))]
+
+
+def write_adapter(folder: Path, form: str, pairs=GEMMA4_PAIRS, arch="gemma4") -> Path:
+    import numpy as np
+    syn = synthetic()
+    rng = np.random.default_rng(7)
+    made = [(l, mod, gg, rng.standard_normal((r, k)).astype(np.float32), rng.standard_normal((n, r)).astype(np.float32))
+            for l, mod, gg, r, k, n in pairs]
+    if form == "gguf":
+        path = folder / "a.gguf"
+        syn.write_gguf(path, arch, 16.0, [(f"blk.{l}.{gg}.weight" if l is not None else f"{gg}.weight", a, b)
+                                          for l, mod, gg, a, b in made])
+    else:
+        path = folder / "peft"
+        syn.write_peft(path, syn.peft_config(8, 16), [(f"model.layers.{l}.{mod}" if l is not None else mod, a, b)
+                                                      for l, mod, gg, a, b in made])
+    return path
+
+
+class Room(unittest.TestCase):
+    """(Lapilli) The VRAM the adapters take on the card, read from their files (serve/api/lora_size.py), kept by the engine
+    (--lora-vram-mib): the start's computed or checked, a hot load held against it."""
+
+    def test_the_count_is_the_engines(self):
+        from serve.api.lora_size import SCRATCH_ROWS, Size, mib, need_bytes, size_of
+        tables = sum(table(r, k, n) for _, _, _, r, k, n in GEMMA4_PAIRS)
+        hr = r8(16) + r8(17)                    # gate and up of a layer: one stack, wider than q, k and v (32) and down (24)
+        with tempfile.TemporaryDirectory() as d:
+            for form in ("gguf", "peft"):
+                with self.subTest(form=form):
+                    self.assertEqual(size_of(write_adapter(Path(d) / form, form) if form == "peft"
+                                             else write_adapter(Path(d), form)), Size(tables, hr))
+            # llama.cpp's fused pair (A stacked, the rank doubled) is two tables on Qwen 3.5, each with the whole A
+            fused = write_adapter(Path(d) / "q", "gguf", [(0, "", "attn_qkv_gate", 16, 64, 96)], arch="qwen35") \
+                if (Path(d) / "q").mkdir() is None else None
+            self.assertEqual(size_of(fused).tables, 2 * -(-2 * 16 * 64 // 256) * 256 + -(-2 * 96 * 16 // 256) * 256 + 256)
+            (Path(d) / "junk.gguf").write_bytes(b"GGUF\x03\x00\x00\x00" + b"\xff" * 16)
+            self.assertIsNone(size_of(Path(d) / "junk.gguf"))
+            self.assertIsNone(size_of(Path(d) / "none.gguf"))
+        self.assertEqual(need_bytes([None]), 0)
+        self.assertEqual(need_bytes([Size(1000, 8), Size(24, 24)]), 1024 + SCRATCH_ROWS * (16 * 24 + 20))
+        self.assertEqual((mib(1 << 20), mib((1 << 20) + 1)), (1, 2))
+
+    def test_the_scratch_rows_are_the_engines(self):
+        from serve.api.lora_size import SCRATCH_ROWS
+        import re
+        text = (ROOT / "include" / "basalt" / "lora" / "adapter.hpp").read_text(encoding="utf-8")
+        m = re.search(r"constexpr\s+int\s+kScratchRows\s*=\s*(\d+)\s*;", text)
+        self.assertIsNotNone(m, "basalt::lora::kScratchRows is gone from include/basalt/lora/adapter.hpp")
+        self.assertEqual(int(m.group(1)), SCRATCH_ROWS)
+
+    def start(self, entry: dict, known=frozenset({"--lora-vram-mib", "--max-context"})):
+        """server.main() over a config of one model with `entry`'s settings, to the end of its checks: (exit code, stderr,
+        the registry's slot). The engine is a stand-in that never starts; the model's engine words are its args."""
+        import io
+        import time as time_mod
+        from unittest import mock
+        from serve import server
+        err, made = io.StringIO(), []
+
+        class Spy(server.Registry):
+            def __init__(self, *a):
+                super().__init__(*a)
+                made.append(self)
+        real_sleep, real_thread, checks = time_mod.sleep, threading.Thread, []
+
+        def thread(*a, **k):
+            th = real_thread(*a, **k)
+            if k.get("name") == "register":
+                checks.append(th)
+            return th
+
+        def sleep(seconds):
+            if threading.current_thread() is not threading.main_thread():
+                return real_sleep(seconds)
+            if made and made[0].done:
+                if checks:
+                    checks[0].join(30)
+                    if made[0].fatal is not None:
+                        return
+                raise KeyboardInterrupt
+            real_sleep(0.01)
+
+        def config(spec, binary):
+            return {"args": ["--model", spec.path, *spec.engine_words], "engine_bin": binary, "log": None,
+                    "tokenizer": {"vocab.json": b"{}", "merges.txt": b"", "token_type.json": b"[]"},
+                    "model_name": spec.alias or Path(spec.path).name}
+        with tempfile.TemporaryDirectory() as d:
+            eng = Path(d) / "eng"
+            eng.write_bytes(b"")
+            (Path(d) / "m.basalt").write_bytes(b"")
+            conf = Path(d) / "c.json"
+            conf.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", **entry}]}))
+            args = ["server", "--config", str(conf), "--engine-bin", str(eng), "--lazy", "--port", "0"]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), \
+                    mock.patch("serve.engine.modelfile.model_config", side_effect=config), \
+                    mock.patch.object(server, "model_plan", side_effect=lambda *a: {"devices": "0", "cards": [{"smi": 0}]}), \
+                    mock.patch.object(server, "flag_refused", side_effect=lambda *a: False), \
+                    mock.patch.object(server, "engine_flags_of", return_value=set(known)), \
+                    mock.patch.object(server, "Registry", Spy), mock.patch.object(server.threading, "Thread", thread), \
+                    mock.patch.object(server.time, "sleep", sleep), \
+                    mock.patch.object(server, "serve", side_effect=lambda *a, **k: mock.MagicMock()):
+                try:
+                    code = server.main()
+                except SystemExit as e:
+                    code = e.code
+        return code, err.getvalue(), made[0].slots[0] if made else None
+
+    def spawned(self, slot) -> list[str]:
+        return slot.svc.engine.spawn[1]
+
+    def test_the_start_keeps_the_room_its_adapters_need(self):
+        from serve.api.lora_size import mib, need_bytes, size_of
+        with tempfile.TemporaryDirectory() as d:
+            path = write_adapter(Path(d), "gguf")
+            need = mib(need_bytes([size_of(path)]))
+            code, err, slot = self.start({"lora": {"domain": str(path)}})
+            self.assertEqual(slot.state, "ready", (code, err, slot.error))
+            words = self.spawned(slot)
+            self.assertEqual(words[words.index("--lora-vram-mib") + 1], str(need))
+            self.assertEqual(words.count("--lora-vram-mib"), 1)
+            # the user's number, when it holds them: theirs alone
+            code, err, slot = self.start({"lora": {"domain": str(path)}, "lora-vram-mib": need + 50})
+            self.assertEqual(slot.state, "ready", (code, err, slot.error))
+            words = self.spawned(slot)
+            self.assertEqual((words.count("--lora-vram-mib"), words[words.index("--lora-vram-mib") + 1]), (1, str(need + 50)))
+            # too small: the start of that model stops, and says the number
+            code, err, slot = self.start({"lora": {"domain": str(path)}, "lora-vram-mib": need - 1})
+            self.assertEqual(slot.state, "failed")
+            self.assertEqual(slot.error, f"lora: the adapters of the start need {need} MiB of VRAM, --lora-vram-mib "
+                                         f"{need - 1} keeps less: give --lora-vram-mib {need} or more")
+            # no adapter: no flag; an engine without the flag: none either (it says it cannot apply adapters when placed); a
+            # file the server cannot read: nothing kept for it (the engine says what it is when it places it)
+            junk = Path(d) / "junk.gguf"
+            junk.write_bytes(b"GGUF")
+            for entry, known in (({}, {"--lora-vram-mib"}), ({"lora": {"domain": str(path)}}, {"--max-context"}),
+                                 ({"lora": {"junk": str(junk)}}, {"--lora-vram-mib"})):
+                with self.subTest(entry=entry, known=known):
+                    code, err, slot = self.start(entry, known)
+                    self.assertEqual(slot.state, "ready", (code, err, slot.error))
+                    self.assertNotIn("--lora-vram-mib", self.spawned(slot))
+
+    def test_a_hot_load_that_does_not_fit_is_refused_with_the_number(self):
+        from serve.api.lora_size import mib, need_bytes, size_of
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "lora"
+            folder.mkdir()
+            path = write_adapter(folder, "gguf")
+            two = mib(need_bytes([size_of(path), size_of(path)]))
+            tok = ByteTokenizer()
+            engine = LoraEngine(tok, "ok", max_context=4096)
+            engine.model_path = str(Path(d) / "m.basalt")
+            svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), model_name="m")
+            svc.lora = Adapters([("domain", str(path), 1.0)], folder=folder)
+            httpd = serve(Router([svc]), port=0)
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+            def load(name):
+                req = urllib.request.Request(base + "/v1/load_lora_adapter", method="POST",
+                                             data=json.dumps({"lora_name": name, "lora_path": "a.gguf"}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        return r.status, json.loads(r.read().decode())
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, json.loads(e.read().decode())
+            try:
+                self.assertGreater(two, 1)
+                for kept in (two - 1, 0):                   # one MiB short of what both need, or none kept: refused
+                    with self.subTest(kept=kept):
+                        engine.spawn = ("basalt", ["--model", "m.basalt", "--lora-vram-mib", str(kept)], None, None, None)
+                        sent = len(engine.commands)
+                        code, body = load("second")
+                        self.assertEqual(code, 409, body)
+                        self.assertEqual(body["error"]["message"],
+                                         f"lora: second does not fit in the {kept} MiB of VRAM kept for adapters (with it "
+                                         f"they need {two}): start the model with --lora-vram-mib {two}")
+                        self.assertEqual(len(engine.commands), sent)            # refused before LORA LOAD
+                # said at once, before the wait for a gap: a model not loaded hears that the room is short, not "load it"
+                engine.alive = lambda: False
+                code, body = load("second")
+                self.assertEqual(code, 409, body)
+                self.assertIn("does not fit in the 0 MiB of VRAM kept for adapters", body["error"]["message"])
+                engine.alive = lambda: True
+                engine.spawn = ("basalt", ["--model", "m.basalt", "--lora-vram-mib", str(two)], None, None, None)
+                code, body = load("second")
+                self.assertEqual(code, 200, body)
+                self.assertTrue(engine.commands[-1].startswith("LORA LOAD 1 0 "))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 class Package(unittest.TestCase):

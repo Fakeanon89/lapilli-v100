@@ -30,7 +30,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
 from serve.engine.process import WakeEvent
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
-from serve.api.lora import CHECK_KEY as LORA_CHECK_KEY, REQUEST_KEY as LORA_KEY, Adapters, LoraError, cannot_apply
+from serve.api.lora import CHECK_KEY as LORA_CHECK_KEY, REQUEST_KEY as LORA_KEY, Adapters, LoraError, cannot_apply, kept_mib
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
@@ -1833,7 +1833,9 @@ def make_handler(target: Service | Router):
                     real = svc.lora.api_path(req.get("lora_path"))
                     if isinstance(lora_name, str) and router.service_for(lora_name) is not None:
                         raise LoraError(f"lora: the name {lora_name} is taken", 409)
-                    a, note = svc.lora_change(lambda engines: svc.lora.load(engines, lora_name, real), replicas)
+                    kept = kept_mib(svc.engine)              # the VRAM the engines keep for adapters: checked now, and at the gap
+                    svc.lora.room_check(lora_name, real, kept)
+                    a, note = svc.lora_change(lambda engines: svc.lora.load(engines, lora_name, real, kept), replicas)
                     return self._json(200, {"status": "ok", "id": a.number, "name": a.name, "rank": a.rank,
                                             **({"note": note} if note else {}),
                                             "message": f"Success: LoRA adapter '{a.name}' added successfully."})

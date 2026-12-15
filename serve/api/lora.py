@@ -15,6 +15,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
+from serve.api.lora_size import Size, mib, need_bytes, size_of
+
 # the engine-side key of a request: the resolved mix, [(number, force), ...] as tuples
 REQUEST_KEY = "_lora"
 # what the request's run checks again before the engine reads the mix (Adapters.recheck): (name asked, ((number, serial), ...))
@@ -170,6 +172,30 @@ def alias_names_of(a) -> list[str]:
     return [parse_alias(t)[0] for t in (getattr(a, "lora_alias", None) or [])]
 
 
+def start_room(adapters: "Adapters | None", given: str | None, known=None) -> tuple[list[str], list[str]]:
+    """The VRAM the adapters of the start take, read from their files (serve/api/lora_size.py): the engine words that keep
+    it (--lora-vram-mib, in MiB) and what the start says. The user's number (`given`) is kept when it holds them, else a
+    LoraError gives the one they need. Nothing for a model without adapters, nor for an engine without the flag (`known`
+    its flags; it then says that it cannot apply adapters when they are placed)."""
+    if adapters is None or not adapters.adapters() or (known is not None and "--lora-vram-mib" not in known):
+        return [], []
+    need = adapters.need_mib()
+    lines = [f"lora: the server could not read the size of {n}: the engine says what it is when it places it"
+             for n in adapters.unread()]
+    if given is not None:
+        try:
+            have = int(given)
+        except ValueError:
+            have = 0
+        if have < need:
+            raise LoraError(f"lora: the adapters of the start need {need} MiB of VRAM, --lora-vram-mib {given} keeps "
+                            f"less: give --lora-vram-mib {need} or more")
+        return [], lines + [f"{have} MiB of VRAM kept for adapters (--lora-vram-mib), {need} for those of the start"]
+    if need == 0:                                       # none read: nothing to keep, the engine says what they are
+        return [], lines
+    return ["--lora-vram-mib", str(need)], lines + [f"{need} MiB of VRAM kept for the adapters of the start (--lora-vram-mib)"]
+
+
 @dataclass
 class Adapter:
     number: int
@@ -183,6 +209,22 @@ class Adapter:
     fingerprint: str | None = None
     note: str | None = None
     serial: int = field(default_factory=lambda: next(_SERIALS))   # this adapter and no other, whatever its number
+    size: Size | None = None         # what it takes on the card, read from its file (serve/api/lora_size.py); None: unread
+    size_read: bool = False
+
+
+def kept_mib(engine) -> int | None:
+    """The VRAM an engine keeps for adapters (its --lora-vram-mib, 0 without one); None for an engine the server did not
+    start with flags (the scripted engine of the tests): nothing to hold a load against."""
+    spawn = getattr(engine, "spawn", None)
+    if not isinstance(spawn, tuple) or len(spawn) < 2 or not isinstance(spawn[1], list):
+        return None
+    words = spawn[1]
+    at = max((i for i, w in enumerate(words) if w == "--lora-vram-mib"), default=None)
+    try:
+        return max(int(words[at + 1]), 0) if at is not None and at + 1 < len(words) else 0
+    except ValueError:
+        return 0
 
 
 class Adapters:
@@ -228,6 +270,38 @@ class Adapters:
     # ---- reading
     def adapters(self) -> list[Adapter]:
         return [a for a in self.slots if a is not None]
+
+    @staticmethod
+    def size(a: Adapter) -> Size | None:
+        """What `a` takes on the card, read from its file once (serve/api/lora_size.py); None when unreadable."""
+        if not a.size_read:
+            a.size, a.size_read = size_of(a.path), True
+        return a.size
+
+    def need_mib(self, extra: Size | None = None, more: bool = False) -> int:
+        """The MiB of VRAM every adapter takes on the card (tables and the scratch they share), with `extra` when `more`:
+        what --lora-vram-mib must keep."""
+        sizes = [self.size(a) for a in self.adapters()] + ([extra] if more else [])
+        return mib(need_bytes(sizes))
+
+    def unread(self) -> list[str]:
+        """The adapters whose size the server could not read (the engine says what they are at LORA LOAD)."""
+        return [a.name for a in self.adapters() if self.size(a) is None]
+
+    def room_check(self, name, path: str, kept: int | None) -> None:
+        """A hot load of `path` against the VRAM the engine keeps for adapters (`kept` MiB, kept_mib; None: no check):
+        LoraError (409) with the number the next start needs when every adapter would not fit."""
+        checked_name(name, "lora_name")
+        if kept is None:
+            return
+        extra = size_of(path)
+        if extra is None:                               # unread: the engine tells what it is
+            return
+        with self.lock:
+            need = self.need_mib(extra, more=True)
+        if need > kept:
+            raise LoraError(f"lora: {name} does not fit in the {kept} MiB of VRAM kept for adapters (with it they need "
+                            f"{need}): start the model with --lora-vram-mib {need}", 409)
 
     def _named(self, name) -> Adapter | None:
         return next((a for a in self.slots if a is not None and a.name == name), None)
@@ -402,11 +476,13 @@ class Adapters:
             text = str(e)
             raise LoraError(text if text.startswith("lora:") else f"lora: {text}", 409 if "in use" in text else 400) from None
 
-    def load(self, engines, name, path: str) -> tuple[Adapter, str | None]:
+    def load(self, engines, name, path: str, kept: int | None = None) -> tuple[Adapter, str | None]:
         """POST /v1/load_lora_adapter, at a gap of every engine of the model (`engines`, None for one not running): placed
-        on each, or on none (the ones that took it drop it again). The adapter and its note. LoraError otherwise."""
+        on each, or on none (the ones that took it drop it again). The adapter and its note. LoraError otherwise, and
+        (409) when it does not fit in the `kept` MiB of VRAM the engines keep for adapters (room_check)."""
         if any(e is None for e in engines):             # the engine's verdict, or no answer: a load is never deferred
             raise LoraError("lora: the model is not loaded: load it first (POST /v1/load), then the adapter", 409)
+        self.room_check(name, path, kept)
         a = self.reserve(name, path)
         took, note = [], None
         try:
