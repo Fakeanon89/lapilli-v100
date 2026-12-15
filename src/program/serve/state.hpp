@@ -320,7 +320,7 @@ public:
     size_t check_pool{};
     uint64_t check_bytes{};
     uint64_t check_clock{};
-    bool cvec_cached{};
+    basalt::core::ReadAs cvec_cached{false, 0};   ///< what the solo session's cells were written with
     std::optional<basalt::core::ConversationCache> conversations;
     /// (Lapilli) One slot and neither tier on: the conversation a request displaces goes to the one place in RAM
     /// (park_untiered).  A start without a slot list is one slot too: a V100 under Windows, a model that has no others.
@@ -356,7 +356,7 @@ public:
     // the RAM the images on their way to the disk hold at one time (conversation_queue_takes)
     uint64_t disk_queue_cap() const { return (uint64_t) o.conversation_cache_disk_queue_mib << 20; }
     uint64_t disk_floor{};
-    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec);
+    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, const basalt::core::ReadAs& cvec);
     int64_t pp_total{};
     int64_t pp_from{};
     int64_t pp_next_check{};
@@ -444,7 +444,7 @@ public:
         bool cached = false;           ///< idle, and its sessions still hold `ids`
         double idle_busy = 0;          ///< the busy clock (busy_now) when it last became idle holding `ids`
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
-        bool cvec = true;              ///< the control vector setting `ids` were read with
+        basalt::core::ReadAs cvec;     ///< what `ids` were read with: the control vector setting, (Lapilli) the adapters
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
@@ -561,7 +561,8 @@ public:
     struct SoloBook {
         std::vector<int32_t> live;
         std::vector<ImgKey> live_imgs;
-        bool live_ok = false, cvec = true;
+        bool live_ok = false;
+        basalt::core::ReadAs cvec;
         std::vector<ConvCheckpoint> checks;
     };
     SoloBook* solo_out{};
@@ -582,7 +583,7 @@ public:
         }
     }
     std::vector<ConvCheckpoint>& solo_checks() { return solo_out != nullptr ? solo_out->checks : checks; }
-    bool solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
+    basalt::core::ReadAs solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
     bool solo_busy{};                    ///< a request reads or decodes in the solo session
     double solo_idle_busy{};             ///< the busy clock when the solo conversation last became idle
     double solo_park_noted = -1;         ///< as BSlot::park_noted

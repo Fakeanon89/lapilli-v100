@@ -81,7 +81,8 @@ bool Request::takes_place() {
     const size_t held = runtime_.live_ok ? runtime_.live.size() : 0;
     const size_t there = incoming ? incoming->live.ids.size() : runtime_.conversations->untiered_tokens();
     return runtime_.place.displaces(ids32.data(), ids32.size(), paused >= Place::kPauseMs,
-                                    {runtime_.live.data(), held, turn > 0 && turn <= held ? turn : held}, there, incoming && !incoming_lent);
+                                    {runtime_.live.data(), held, turn > 0 && turn <= held ? turn : held, runtime_.cvec_cached.mix}, there,
+                                    incoming && !incoming_lent, want_cvec.mix);
 }
 
 Flow Request::restore() {

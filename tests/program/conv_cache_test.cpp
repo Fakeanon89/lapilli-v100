@@ -44,27 +44,31 @@ struct OneSlot {
     struct Chat {
         std::vector<int32_t> ids;
         size_t turn = 0;
+        uint64_t mix = 0;   ///< (Lapilli) the adapters it was written with
     };
     OnePlace place;
     Chat live, ram;
     int copies = 0;
 
-    static bool starts(const Chat& c, const std::vector<int32_t>& prompt) {
-        return c.turn > 0 && c.turn < prompt.size() && std::equal(c.ids.begin(), c.ids.begin() + (std::ptrdiff_t) c.turn, prompt.begin());
+    static bool starts(const Chat& c, const std::vector<int32_t>& prompt, uint64_t mix) {
+        return c.turn > 0 && c.turn < prompt.size() && c.mix == mix &&
+               std::equal(c.ids.begin(), c.ids.begin() + (std::ptrdiff_t) c.turn, prompt.begin());
     }
-    /// A request on `prompt` that writes `reply` tokens, after a pause (`asked`) or not; returns the tokens it read.
-    size_t ask(std::vector<int32_t>& prompt, int reply = 40, bool asked = false) {
+    /// A request on `prompt` that writes `reply` tokens, after a pause (`asked`) or not, (Lapilli) under the adapters `mix`;
+    /// returns the tokens it read.
+    size_t ask(std::vector<int32_t>& prompt, int reply = 40, bool asked = false, uint64_t mix = 0) {
         size_t read = prompt.size();
-        if (starts(live, prompt)) {
+        if (starts(live, prompt, mix)) {
             read -= live.turn;
             place.goes_on();
         } else {
-            const bool returns = starts(ram, prompt);
+            const bool returns = starts(ram, prompt, mix);
             if (returns) read -= ram.turn;
             const size_t there = ram.ids.size();
             Chat back;
             if (returns) std::swap(back, ram);
-            if (place.displaces(prompt.data(), prompt.size(), asked, {live.ids.data(), live.ids.size(), live.turn}, there, returns)) {
+            if (place.displaces(prompt.data(), prompt.size(), asked, {live.ids.data(), live.ids.size(), live.turn, live.mix}, there, returns,
+                                mix)) {
                 ram = live;
                 ++copies;
             }
@@ -72,6 +76,7 @@ struct OneSlot {
         live.turn = prompt.size() - 1;
         for (int i = 0; i < reply; ++i) prompt.push_back((int32_t) (prompt.size() * 31 % 977));
         live.ids = prompt;
+        live.mix = mix;
         return read;
     }
 };
@@ -285,6 +290,23 @@ int run_conv_cache_test() {
         check(s.copies == 0, "one slot: a short conversation is read again, as quick as its copies");
         OnePlace none;
         check(!none.displaces(small.data(), small.size(), true, {nullptr, 0, 0}, 0, false), "one slot: nothing live, nothing to keep");
+    }
+    {
+        // (Lapilli) the same tokens under another mix of adapters are another conversation: once the bets are spent on prompts
+        // that never came back, the last one's tokens asked under an adapter do not count as its return (no bets again, no copy)
+        OneSlot s;
+        std::vector<std::vector<int32_t>> c;
+        for (int i = 0; i < 6; ++i) c.push_back(words(30 + i, 600 + 40 * (size_t) i));
+        for (auto& x : c) s.ask(x);
+        const int spent = s.copies;
+        std::vector<int32_t> other = c[4];
+        say(other, 40, 30);
+        s.ask(other, 40, false, 0x5EEDull);
+        check(spent == 1 + OnePlace::kBets && s.copies == spent, "one slot: a conversation under another mix is not its return");
+        std::vector<int32_t> back = c[4];
+        say(back, 41, 30);
+        s.ask(back);
+        check(s.copies == spent + 1, "one slot: under its own mix it is a return: the bets come back");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

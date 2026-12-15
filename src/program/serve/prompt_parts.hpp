@@ -169,11 +169,11 @@ struct SlotStart {
 };
 
 /// The longest start of the prompt past `floor` tokens that a slot other than `own` holds with the request's control
-/// vector `cvec`: a checkpoint of a slot that decodes or keeps its conversation (the cells below a checkpoint never
-/// change), or with `live_ends` an idle slot's whole conversation. `eligible(slot, ids, imgs)` checks the prompt match
-/// and whether the source can be copied. The first eligible slot wins a tie.
-template <class Slot, class Eligible>
-auto slot_start(const std::vector<Slot>& slots, int own, bool cvec, int64_t floor, bool live_ends, Eligible eligible) {
+/// vector `cvec` ((Lapilli) and its adapters: a core::ReadAs): a checkpoint of a slot that decodes or keeps its conversation
+/// (the cells below a checkpoint never change), or with `live_ends` an idle slot's whole conversation. `eligible(slot, ids,
+/// imgs)` checks the prompt match and whether the source can be copied. The first eligible slot wins a tie.
+template <class Slot, class ReadAs, class Eligible>
+auto slot_start(const std::vector<Slot>& slots, int own, const ReadAs& cvec, int64_t floor, bool live_ends, Eligible eligible) {
     using Checkpoint = typename std::decay_t<decltype(std::declval<const Slot&>().checks)>::value_type;
     SlotStart<Checkpoint> best;
     for (int b = 0; b < (int) slots.size(); ++b) {

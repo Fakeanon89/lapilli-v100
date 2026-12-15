@@ -77,7 +77,7 @@ protected:
     bool bad{};
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
-    bool want_cvec{};
+    basalt::core::ReadAs want_cvec{};   ///< what the cells this request reads and writes are to be written with
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};
@@ -212,7 +212,7 @@ protected:
     virtual bool exact_resume() const { return false; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
-    virtual bool cvec_wanted() const { return req_cvec != 0; }
+    virtual basalt::core::ReadAs cvec_wanted() const { return basalt::core::read_as(req_cvec != 0); }
     /// Switch the loaded vector to `want_cvec` before the prompt is read.
     virtual void set_cvec() {}
     virtual void select_view() {}

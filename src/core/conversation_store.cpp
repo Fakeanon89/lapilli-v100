@@ -128,8 +128,17 @@ struct ReadFd {
     ReadFd& operator=(const ReadFd&) = delete;
 };
 
-uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, bool cvec) {
-    uint64_t h = conversation_store_hash(ids, n * sizeof(int32_t), cvec ? 1 : 2);
+// (Lapilli) The header's cvec word and its pad word hold what the cells were written with: bit 0 of cvec the control vector, as
+// before; the adapters' mix (below 2^63) in its 31 bits above, and the 32 of pad.  A conversation of the model alone keeps the
+// words and the key it had (pad 0); an older engine that reads a mix's file finds its key wrong and drops the file.
+uint32_t cvec_word(const ReadAs& r) { return (r.cvec ? 1u : 0u) | (uint32_t) ((r.mix & 0x7FFFFFFFull) << 1); }
+uint32_t pad_word(const ReadAs& r) { return (uint32_t) ((r.mix >> 31) & 0xFFFFFFFFull); }
+ReadAs read_as_of(uint32_t cvec, uint32_t pad) { return ReadAs{(cvec & 1u) != 0, ((uint64_t) pad << 31) | (uint64_t) (cvec >> 1)}; }
+
+uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, const ReadAs& cvec) {
+    uint64_t seed = cvec.cvec ? 1 : 2;
+    if (cvec.mix != 0) seed = conversation_store_hash(&cvec.mix, sizeof cvec.mix, seed);   // the model alone: the seed of before
+    uint64_t h = conversation_store_hash(ids, n * sizeof(int32_t), seed);
     for (const auto& k : imgs) {
         if (k.start >= (int64_t) n) continue;
         h = conversation_store_hash(&k.start, sizeof k.start, h);
@@ -138,7 +147,7 @@ uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImag
     return h;
 }
 
-uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, bool cvec) {
+uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, const ReadAs& cvec) {
     return key_of(ids.data(), ids.size(), imgs, cvec);
 }
 
@@ -423,7 +432,7 @@ struct ConversationStore::Entry {
     std::string name;                         ///< file name in the directory
     uint64_t key = 0, bytes = 0, used = 0;
     bool mine = true;                         ///< written under this identity (others count for the budget only)
-    bool cvec = true;
+    ReadAs cvec;                              ///< what its cells were written with
     std::vector<int32_t> ids;                 ///< live tokens
     std::vector<ConversationImageKey> imgs;   ///< live pictures
     std::vector<int64_t> checks;              ///< checkpoint lengths, in stored order
@@ -708,7 +717,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                     }
                     ok = end == Read::kDone;
                 }
-                ok = ok && key_of(e->ids, e->imgs, e->head.cvec != 0) == e->head.key;
+                ok = ok && key_of(e->ids, e->imgs, read_as_of(e->head.cvec, e->head.pad)) == e->head.key;
                 for (int64_t c : e->checks) ok = ok && c > 0 && c <= e->head.n_ids;
             }
             if (!ok) {   // fail closed: a file of this identity that does not check out is removed
@@ -720,7 +729,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                 continue;
             }
             e->key = e->head.key;
-            e->cvec = e->head.cvec != 0;
+            e->cvec = read_as_of(e->head.cvec, e->head.pad);
             for (uint64_t k : e->blocks) e->refs.push_back(part_name(identity_, 'b', k));
             for (uint64_t k : e->check_keys) e->refs.push_back(part_name(identity_, 's', k));
         }
@@ -755,7 +764,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
 // ------------------------------------------------------------------------------------------------ matching
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
-                                                 const std::vector<ConversationImageKey>& images, bool cvec) const {
+                                                 const std::vector<ConversationImageKey>& images, const ReadAs& cvec) const {
     Match best;
     if (!open_ || n < 2) return best;
     std::lock_guard<std::mutex> lk(mu_);
@@ -792,7 +801,7 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
 }
 
 bool ConversationStore::holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                              bool cvec) const {
+                              const ReadAs& cvec) const {
     if (!open_) return false;
     const uint64_t key = key_of(ids, images, cvec);
     std::lock_guard<std::mutex> lk(mu_);
@@ -1155,8 +1164,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     std::copy(std::begin(h.geometry), std::end(h.geometry), img.geometry.begin());
     img.layer_lo = h.layer_lo;
     img.layer_hi = h.layer_hi;
-    img.cvec = h.cvec != 0;
-    const bool cvec = h.cvec != 0;
+    img.cvec = read_as_of(h.cvec, h.pad);
+    const ReadAs cvec = img.cvec;
     // a block or state file checks out against the token prefix it belongs to as well as its bytes
     auto open_part = [&](char kind, uint64_t key, int64_t prefix_tokens, int64_t position) -> bool {
         if (!open_file(part_name(identity_, kind, key), kind == 'b' ? kBlockFile : kStateFile, key)) return false;
@@ -1964,7 +1973,8 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
         }
         h.identity = identity_;
         h.key = key;
-        h.cvec = img.cvec ? 1 : 0;
+        h.cvec = cvec_word(img.cvec);
+        h.pad = pad_word(img.cvec);
         std::copy(img.geometry.begin(), img.geometry.end(), h.geometry);
         h.layer_lo = img.layer_lo;
         h.layer_hi = img.layer_hi;
@@ -2077,7 +2087,8 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
     std::copy(img.geometry.begin(), img.geometry.end(), h.geometry);
     h.layer_lo = img.layer_lo;
     h.layer_hi = img.layer_hi;
-    h.cvec = img.cvec ? 1 : 0;
+    h.cvec = cvec_word(img.cvec);
+    h.pad = pad_word(img.cvec);
     h.n_ids = n_ids;
     h.n_imgs = (int64_t) imgs.size();
     h.n_checks = (int64_t) img.checkpoints.size();
