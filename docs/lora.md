@@ -122,8 +122,10 @@ With several models, add `?model=NAME` to the URL; without it, the routes act on
 applies it at 1.0, as in vLLM: `{"model": "style", ...}`. A load or an unload waits for the replies running to end, and the new
 requests wait for it meanwhile. A sleeping model is woken for it; a model that is not loaded takes no adapter (load it first, with
 `POST /v1/load`). A request that was waiting when an adapter it asked for was unloaded or replaced is refused:
-`lora: adapter 2 changed while this request waited: send it again`. Once an adapter is unloaded (or forgotten at a start), a
-request for its name gets a 404 that says so, never the model alone in its place, until a load gives the name back.
+`lora: adapter 2 changed while this request waited: send it again`. A request that asked for an adapter's
+name and was still waiting when it was unloaded is refused too: `lora: the model name style was unloaded while this request waited`. Once an adapter is
+unloaded (or forgotten at a start), a request for its name gets a 404 that says so until a load gives the name back, as long as the server runs (it keeps
+the last 64 such names; with several models, a name that serves nothing is a 404 anyway).
 
 - `lora_path` is a file or a folder **inside the `lora` folder beside the model file**, and nowhere else: no absolute path, no `..`,
   no link that leads out, for a PEFT folder's two files too. The command line and the config file can name any path; the API
