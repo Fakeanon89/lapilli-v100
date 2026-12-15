@@ -1,5 +1,6 @@
 // src/models/hy4flash/model.cpp - loads a Hy4-flash pack: the dense tensors to the main card, the embedding to host memory,
 // the routed experts to RAM.
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -637,6 +638,10 @@ model::Result Hy4Model::attach(const model::LoadRequest&, std::vector<std::uniqu
                 if (d.device == dev_id && eligible(name, d)) max_b = std::max(max_b, d.bytes);
             if (max_b == 0) continue;
             OnDevice here(dev_id);
+            // (Lapilli) not on a V100: its decode windows read Q8_0 blocks through native_mmvq and our hy4_q8x kernel, and the planes'
+            // products (no int8 MMA there) made a window of the JSON task 3.4 ms slower (49.4 to 52.8 ms, -7 to -10 % of its speed); the
+            // prompt path keeps MMQ, as up to v0.15
+            if (basalt::volta::card()) continue;
             void* tmp = nullptr;
             if (cudaMalloc(&tmp, (size_t) max_b) != cudaSuccess) {
                 cudaGetLastError();
