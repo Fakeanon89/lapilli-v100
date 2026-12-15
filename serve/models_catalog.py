@@ -10,7 +10,10 @@ of this list, never an address.
   meta in another key order (the engine reads it by name): its SHA-256 here is the pack this converter makes, the measured
   one with that meta. The Qwen4 with GPTQ experts was measured made from our own conversion of the model, whose sections
   are the Qwen4-35B-A3B pack's but for the experts it replaces, the vision tower's model name and the meta: its SHA-256
-  here is the pack made from the published one.
+  here is the pack made from the published one. The Qwen4 with DFlash 2 is the pack measured, made from Basalt's first upload of
+  the Qwen4-35B-A3B pack (c0bba5d2), whose meta named another license: the converter's proof makes it from the pack of this
+  list, and its size and SHA-256 replace these if they differ.
+* A "copy" step copies the pack of another model as it is, for a step that adds to a pack (--into).
 * A source with an "offset" is its "size" bytes from there in the published file (a section of a newer pack, as its
   header places it; "header.bin" is that header), downloaded and checked as a file of its own.
 * CONVERTER: the converter those SHA-256 were proven with (the files the release ships as tools/convert). A test fails
@@ -169,6 +172,85 @@ MODELS = {
         },
         "settings": {
             "gpu": "0"
+        },
+        "licenses": [
+            "apache-2.0"
+        ]
+    },
+    "qwen4-35b-a3b-dflash2": {
+        "label": "Qwen4-35B-A3B, DFlash 2",
+        "description": "The same model with RadixArk's block drafter, which it starts with: JSON is written much faster than with its own drafter, prose a little slower (measured on a V100). Made here from the Qwen4-35B-A3B pack, which stays the one advised.",
+        "pack": {
+            "name": "Qwen4-35B-A3B-NVFP4-DF2.basalt",
+            "size": 45937518936,
+            "sha256": "38ce559b09dab2acaddc4fa5163f1959c929255925b971b293488295891f6cf7"
+        },
+        "build": {
+            "sources": [
+                {
+                    "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+                    "rev": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+                    "path": "README.md",
+                    "size": 3950,
+                    "sha256": "326c15966794cc99291f2d9236fdd29912b8cea5ef6c1b1098c8bac00447ce13",
+                    "dir": "dflash2"
+                },
+                {
+                    "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+                    "rev": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+                    "path": "config.json",
+                    "size": 2072,
+                    "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f",
+                    "dir": "dflash2"
+                },
+                {
+                    "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+                    "rev": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+                    "path": "model.safetensors",
+                    "size": 790326352,
+                    "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d",
+                    "dir": "dflash2"
+                },
+                {
+                    "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+                    "rev": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+                    "path": "LICENSE",
+                    "size": 11539,
+                    "sha256": "233865af62bb52d7674c43c1478f1744c9022aee9561085296fdfbc7d1b384ea",
+                    "dir": "dflash2"
+                }
+            ],
+            "uses": [
+                "qwen4-35b-a3b"
+            ],
+            "steps": [
+                {
+                    "what": "copy",
+                    "args": [
+                        "{pack:qwen4-35b-a3b}",
+                        "{pack}"
+                    ]
+                },
+                {
+                    "what": "drafter",
+                    "args": [
+                        "--drafter",
+                        "{src:dflash2}",
+                        "--into",
+                        "{pack}",
+                        "--undo-dir",
+                        "{undo}"
+                    ]
+                }
+            ]
+        },
+        "needs": {
+            "gpus": 1,
+            "ram_gib": 0
+        },
+        "settings": {
+            "gpu": "0",
+            "drafter": "dflash2"
         },
         "licenses": [
             "apache-2.0"

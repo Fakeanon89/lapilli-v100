@@ -42,6 +42,7 @@ CAP = 6 << 30                  # Windows: each converter process's working set, 
 BEAT = 0.25                    # the build's watch: the processes capped, the RAM, the cancel, the pack's size
 PACE = 60.0                    # a build's or a check's speed: over its last minute (Pace); its time left: once a minute is measured
 PACE_FIRST = 5.0               # its speed: once it has been measured that long
+COPY_CHUNK = 64 << 20          # (v0.16) a copy step reads the pack it copies in pieces this big: its progress and a stop between two
 WINDOWS = os.name == "nt"
 PROCESS_SET_QUOTA, PROCESS_QUERY_INFORMATION = 0x0100, 0x0400
 
@@ -447,7 +448,10 @@ class PackInstaller(Installer):
             self._set(state="building", stage="build", file=None, speed=None, left_s=None,
                       build={"what": s["what"], "index": i, "count": len(build["steps"]), "done": done, "total": total,
                              "speed": speed, "left_s": left, "started": time.time()})
-            self._convert_step(args, log, pack, total, pace)
+            if s["what"] == "copy":                       # (v0.16) the pack of the model it uses, copied as it is
+                self._copy_step(args, log, pack, total, pace)
+            else:
+                self._convert_step(args, log, pack, total, pace)
         self._set(state="verifying", stage="check", build=None)
         if not pack.is_file() or pack.stat().st_size != spec["pack"]["size"] or self._hash(pack, state="verifying") != spec["pack"]["sha256"]:
             self._drop(pack)
@@ -465,6 +469,43 @@ class PackInstaller(Installer):
         if a.startswith("{src:"):
             return str(work / a[5:-1])
         return a
+
+    def _copy_step(self, args: list[str], log: Path, pack: Path, total: int, pace: Pace) -> None:
+        """(v0.16) `copy {pack:MODEL} {pack}`: the installed pack of the model it uses, copied whole, for a converter step that adds to
+        a pack that exists (convert.py --drafter --into: the Qwen4 with DFlash 2 starts from the Qwen4 pack, which must stay as it is).
+        Read in pieces, its progress as a converter step's; a stop or a failure removes the copy."""
+        src, dst = Path(args[0]), Path(args[1])
+        if dst != pack:
+            raise InstallError(f"A copy step writes the pack being made, not {dst}.")
+        with open(log, "ab") as f:
+            f.write(("\n$ copy " + " ".join(args) + "\n").encode("utf-8", "replace"))
+        done = 0
+        try:
+            with open(src, "rb") as a, open(pack, "wb") as b:
+                while True:
+                    if self.cancel_flag.is_set():
+                        raise Cancelled()
+                    n = self._copy_piece(a, b)
+                    if not n:
+                        break
+                    done += n
+                    speed, left = pace.note(done, total)
+                    with self.lock:
+                        j = self.job.get("build")
+                        if j:
+                            j["done"], j["speed"], j["left_s"] = done, speed, left
+        except BaseException:
+            self._drop(pack)
+            raise
+        if done != src.stat().st_size:
+            self._drop(pack)
+            raise InstallError(f"The copy of {src.name} stopped at {_gb(done)}.")
+
+    @staticmethod
+    def _copy_piece(a, b) -> int:
+        piece = a.read(COPY_CHUNK)
+        b.write(piece)
+        return len(piece)
 
     def _convert_step(self, args: list[str], log: Path, pack: Path, total: int, pace: Pace) -> None:
         cmd = [self.python, "-B", str(self.converter()), *args]
