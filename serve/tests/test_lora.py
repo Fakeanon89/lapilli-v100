@@ -422,14 +422,14 @@ class Http(unittest.TestCase):
         self.assertNotIn("new", {m["id"] for m in self.call("/v1/models")[1]["data"]})
         # (Lapilli) the name an unload took away: a 404 that says so, never the model alone in its place (#456 serves
         # unknown names, and a client set on "new" would read the model's words as its adapter's)
-        n = len(self.engine.commands)
+        n = len(self.engine.requests)                            # what reached the engine to generate (commands: LORA lines only)
         code, body = self.chat("new")
         self.assertEqual(code, 404, body)
         self.assertIn("lora: the adapter new is no longer loaded (unloaded by POST /v1/unload_lora_adapter)",
                       body["error"]["message"])
         code, body = self.chat("new", path="/v1/messages")
         self.assertEqual((code, body["error"]["type"]), (404, "not_found_error"), body)
-        self.assertFalse([c for c in self.engine.commands[n:] if c.startswith("GEN")])
+        self.assertEqual(len(self.engine.requests), n)            # neither of them reached the engine
         code, body = self.chat("never-heard-of")                 # one model: a name never given is still its (#456)
         self.assertEqual((code, body["model"], self.sent()), (200, "m", []))
         self.assertEqual(self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})[0], 200)
