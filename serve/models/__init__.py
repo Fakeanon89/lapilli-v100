@@ -18,6 +18,11 @@ PAGE_CHOICES: dict[str, dict[str, tuple[str, ...]]] = {
     # the same text run after run, 2 to 3.4% slower on two V100s
     "steady": {"qwen4exp": ("off", "on")},
     "table": dict.fromkeys(("qwen4exp", "deepseek41", "hy4flash"), ("direct", "ram")),
+    # (v0.16) the answers written at once (--max-running): one since Basalt 0.7.2, under Linux too. Every family of ours batches (the engine's
+    # max_slots, 16 to 64); the page offers the counts measured on V100s (v016/vitesses/groupes-073b): eight on one card, four for the
+    # Qwen4 family (Qwen4-35B-A3B, Flash-Next), two for the models of two cards and the CPU. More stays the command line's
+    "slots": {**dict.fromkeys(("qwen35", "qwen35moe", "gemma4", "inkling2"), ("1", "2", "4", "8")),
+              "qwen4exp": ("1", "2", "4"), **dict.fromkeys(("deepseek41", "hy4flash"), ("1", "2"))},
 }
 
 

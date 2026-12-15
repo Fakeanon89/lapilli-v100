@@ -281,6 +281,8 @@ def page_settings_for(a, file_engine: list[str], cli_engine: list[str]) -> tuple
         if arch not in c.values:
             continue
         given, want = page.flag_given(file_engine + cli_engine, c.flag), saved.get(key)
+        if key == "slots" and not a.kv_pool:            # (v0.16) --no-kv-pool: slots of the whole context each, set beside it, never by the page
+            given = True
         if given and c.flag not in getattr(a, "advised", ()):
             choices[key] = {"source": "command line"}
             continue

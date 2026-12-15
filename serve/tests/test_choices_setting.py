@@ -63,6 +63,7 @@ class StartOrder(unittest.TestCase):
             with mock.patch("serve.engine.modelfile.ModelFile", return_value=mf), mock.patch.dict(page.CHOICES, {"table": TABLE}), \
                     mock.patch("serve.engine.modelfile.cache_dir", return_value=store):
                 _, ps = server.page_settings_for(a, fe, ce)
+            ps["choices"].pop("slots", None)            # (v0.16) the answers at once, offered to every family: test_slots_setting.py
             return ps, fe, ce
 
     def test_default_adds_nothing(self):

@@ -14,7 +14,10 @@ those). DEFAULT_KEYS, check_default.
 by a restart like the context. Rule "C": the drafts never change an answer, only its speed; off frees the drafter's memory
 for nothing else and writes slower, so on stays the default.
 
-(v0.14) And CHOICES: flags of v0.11 to v0.13 that only some models take, each with the values measured for them on a V100."""
+(v0.14) And CHOICES: flags of v0.11 to v0.13 that only some models take, each with the values measured for them on a V100.
+
+(v0.16) And the answers written at once (CHOICES "slots", --max-running): Basalt serves one at a time by default since 0.7.2, under Linux too;
+the page may ask for 2, 4 or 8, applied by a restart like the others (the server reads the engine's slots again at its start)."""
 from __future__ import annotations
 
 import json
@@ -47,6 +50,7 @@ class Choice(NamedTuple):
     flag: str
     values: dict[str, tuple[str, ...]]
     bare: bool = False             # a flag without a value: "on" gives it, "off" leaves it out
+    unset: str | None = None       # (v0.16) the value that leaves the flag out, the engine's own default (one request at a time)
 
 
 # the models that take each, and their values: serve/models
@@ -56,6 +60,8 @@ CHOICES = {
     # the table read from the model file at each token, locked in RAM instead. Under Linux only: there the engine reads it from the drive
     # itself, where Windows keeps in its file cache what was read
     "table": Choice("--ple-io", {} if os.name == "nt" else PAGE_CHOICES["table"]),
+    # (v0.16) how many answers the engine writes at once: its slots, sized at start (the batch windows), 1 without the flag
+    "slots": Choice("--max-running", PAGE_CHOICES["slots"], unset="1"),
 }
 
 
@@ -79,7 +85,9 @@ def with_choice(args, c: Choice, value: str) -> list[str]:
         i += 2 if w == c.flag and not c.bare else 1
         if w != c.flag and not w.startswith(c.flag + "="):
             out.append(w)
-    return out + ([c.flag] if value == "on" else []) if c.bare else [*out, c.flag, value]
+    if c.bare:
+        return out + ([c.flag] if value == "on" else [])
+    return out if value == c.unset else [*out, c.flag, value]
 
 
 def load(path) -> dict:
