@@ -469,6 +469,30 @@ class SamplingOptions(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(huge)):
                 checked_sampling({"seed": huge})
 
+    def test_the_thinking_close_reaches_the_engine_as_ids_only(self):
+        # (Lapilli) think_close_seq went onto the engine's GEN line as the request spelled it: a line break in it gave the
+        # engine commands of its own (and every answer after it went to the next request)
+        from serve.config import checked_sampling
+        from serve.engine.process import ProcessEngine
+        base = {"thinking_temperature": 0.5, "think_close": 7}
+        checked_sampling({**base, "think_close_seq": "1,22,333"})
+        self.assertIn(" think_close_seq=1,22,333", ProcessEngine.sampling_keys({**base, "think_close_seq": "1,22,333"}))
+        for bad in ("1\nLORA DROP 0\nTRACE", "1\rTRACE", "1,2,3,4,5", "", "a", 7, ["1"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                checked_sampling({**base, "think_close_seq": bad})
+            keys = ProcessEngine.sampling_keys({**base, "think_close_seq": bad})
+            self.assertNotIn("think_close_seq", keys, msg=repr(bad))
+            self.assertNotIn("\n", keys)
+        for bad in (-1, 1.5, "7", True, 2 ** 31):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                checked_sampling({"think_close": bad})
+
+    def test_a_gen_line_is_one_line(self):
+        from serve.engine.process import ProcessEngine
+        with mock.patch.object(ProcessEngine, "projection_key", staticmethod(lambda s: " x=1\nTRACE")):
+            with self.assertRaises(ValueError):
+                ProcessEngine.sampling_keys({"temperature": 0.5})
+
     def test_the_model_file_check_is_the_same(self):
         with self.assertRaisesRegex(SystemExit, "sampling.top_k=-5"):
             sampling_defaults_from_config({"sampling": {"top_k": -5}})

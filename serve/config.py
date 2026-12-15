@@ -519,6 +519,14 @@ def checked_sampling(req: dict) -> None:
     pr = req.get("priority")
     if pr is not None and not (_whole(pr) and -2 ** 31 <= pr < 2 ** 31):
         raise ValueError(f"priority: expected an integer (lower runs first, default 0), not {pr!r}")
+    # (Lapilli) the thinking block's closing tag, which the engine gets on the GEN line: token ids only. A request's own text
+    # went onto that line as it came, and a line break in it gave the engine commands of its own
+    tc = req.get("think_close")
+    if tc is not None and not (_whole(tc) and 0 <= tc < 2 ** 31):
+        raise ValueError(f"think_close: expected a token id, not {tc!r}")
+    seq = req.get("think_close_seq")
+    if seq is not None and not (isinstance(seq, str) and re.fullmatch(r"\d{1,10}(,\d{1,10}){0,3}", seq)):
+        raise ValueError(f"think_close_seq: expected 1 to 4 token ids separated by commas, not {str(seq)[:40]!r}")
     rd = req.get("relaxed_drafting")
     if rd is not None and rd is not False and not (_num(rd) and 0 <= rd <= 1):
         raise ValueError(f"relaxed_drafting: expected false or a number 0..1, not {rd!r}")
