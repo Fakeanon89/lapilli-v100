@@ -177,7 +177,7 @@ bool LoraBook::command(const std::string& line, basalt::model::LoadedModel& mode
     p.tables = (int) f.tables.size();
     for (const basalt::lora::Table& t : f.tables) {
         p.rank = std::max(p.rank, t.rank);
-        p.bytes += (int64_t) ((t.rank + 7) / 8 * 8) * (t.k + t.n) * 2;   // FP16 A and B, the rank padded to 8 (kernels/lora.hpp)
+        p.bytes += (int64_t) basalt::lora::table_bytes(t.rank, t.k, t.n);   // FP16 A and B, the rank padded to 8 (adapter.hpp)
     }
     at[(size_t) n] = p;
     used = true;

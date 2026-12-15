@@ -105,6 +105,19 @@ struct Model {
     int gdn_k_heads = 0, gdn_v_heads = 0, gdn_k_dim = 0, gdn_v_dim = 0;
 };
 
+/// The bytes a placed pair takes on the card: A (its rank padded to 8, k values a row) and B (n rows of the padded rank)
+/// in FP16, each rounded up to 256 bytes. The server sizes --lora-vram-mib with the same count, read from the files
+/// (serve/api/lora.py); a model may take less (it stacks the A of the pairs that read the same rows).
+constexpr uint64_t table_bytes(int64_t rank, int64_t k, int64_t n) {
+    const uint64_t r8 = (uint64_t) (rank + 7) / 8 * 8;
+    return (2 * r8 * (uint64_t) k + 255) / 256 * 256 + (2 * (uint64_t) n * r8 + 255) / 256 * 256;
+}
+
+/// The rows of all the scratches a model keeps for its adapters' kernels, at most: each holds kMixed x hr FP32 values
+/// and a 20-byte mix a row (kernels/lora.hpp). The server counts this many (serve/api/lora.py SCRATCH_ROWS); a model
+/// checks its own rows against it.
+constexpr int kScratchRows = 4096;
+
 /// A pair on a site: B's rows land on rows [row0, row0 + n) of the site's output, A reads all k of its inputs.
 struct Table {
     std::string site;
