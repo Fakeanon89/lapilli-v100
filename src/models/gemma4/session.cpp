@@ -838,6 +838,7 @@ public:
             cudaStreamSynchronize(stream_);
             graphs_.clear();
             direct_.clear();
+            graphs_mask_ = 0;
             ds_.graphs.clear();
             ds_.direct.clear();
         }
@@ -937,6 +938,13 @@ private:
     bool launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {
         lora_mask_ = lora_solo(rows);   // (Lapilli) 0 for the model alone: the window and its key as before
         if (lora_mask_ && !lora_ready(err)) return false;
+        if (lora_mask_ && lora_mask_ != graphs_mask_) {
+            // (Lapilli) one set of adapters' graphs at a time beside the model's own, as the slot counts them (twice its graphs):
+            // each set kept its own, 35 to 40 MiB on a V100, and the 162 sets of 1 to 4 adapters among 8 kept 5.6 GiB where the
+            // slot counts 96 MiB (measured on Gemma 4). A request that changes the set captures its windows again
+            drop_lora_graphs();
+            graphs_mask_ = lora_mask_;
+        }
         const int64_t keys = stage(tokens, rows, pos0, nullptr, lora_mask_ ? row_mix_.data() : nullptr);
         lookups_ += (int64_t) rows * g_.n_used * g_.n_layers;
         const uint64_t key = ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows | ((uint64_t) lora_mask_ << 56);
@@ -1281,6 +1289,7 @@ private:
     Shared* x_ = nullptr;                    // the scratch this session's forward runs on: sh_'s, or its side one
     std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: full layers' bound, head rows, rows ((Lapilli) adapters)
     std::set<uint64_t> direct_;                        // the shapes whose first window has run
+    uint8_t graphs_mask_ = 0;                          // (Lapilli) the adapters whose window graphs graphs_ holds beside the model's own
     // (Lapilli) adapters: this session's mix (set_adapters), the adapters of the window being staged (0: none), the rows'
     // mixes, their pinned staging (a slot of kBatchRows a stage slot) and the model's adapters this session's graphs were made for
     bk::lora::Mix mix_{};
@@ -1308,10 +1317,15 @@ private:
         }
         if (lora_gen_ != m_.lora().generation()) {
             lora_gen_ = m_.lora().generation();
-            for (auto it = graphs_.begin(); it != graphs_.end();) it = (it->first >> 56) != 0 ? graphs_.erase(it) : std::next(it);
-            for (auto it = direct_.begin(); it != direct_.end();) it = (*it >> 56) != 0 ? direct_.erase(it) : std::next(it);
+            drop_lora_graphs();
         }
         return x_->lora.ready(x_->R, m_.lora().hr(), err);
+    }
+    // (Lapilli) the window graphs made with adapters, and the shapes they ran direct (destroying a graph waits for a launch of it)
+    void drop_lora_graphs() {
+        for (auto it = graphs_.begin(); it != graphs_.end();) it = (it->first >> 56) != 0 ? graphs_.erase(it) : std::next(it);
+        for (auto it = direct_.begin(); it != direct_.end();) it = (*it >> 56) != 0 ? direct_.erase(it) : std::next(it);
+        graphs_mask_ = 0;
     }
     const model::BatchView* view_ = nullptr;
     float* logits_ = nullptr;
