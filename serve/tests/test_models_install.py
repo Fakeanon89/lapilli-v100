@@ -122,8 +122,13 @@ def digest(paths):
     return h.digest()
 print("stand-in converter", ascii(" ".join(a)), flush=True)
 if "--into" in a:
+    # (v0.16) --dspark FILE, or --drafter DIR (the Qwen4's DFlash 2: its folder's files); FAIL in a name: refused
+    src = [val("--dspark")] if val("--dspark") else sorted(str(p) for p in Path(val("--drafter")).iterdir())
+    if any("FAIL" in Path(x).name for x in src):
+        print("error: a source the stand-in refuses", flush=True)
+        sys.exit(3)
     with open(val("--into"), "ab") as f:
-        f.write(b"drafter:" + digest([val("--dspark")]))
+        f.write(b"drafter:" + digest(src))
     sys.exit(0)
 srcs = []
 for flag in ("--checkpoint", "--drafter", "--experts-from"):
@@ -176,7 +181,7 @@ class CatalogTest(unittest.TestCase):
     """The real catalog: what the page offers and the server serves must be whole and consistent."""
 
     def test_models_are_whole(self):
-        self.assertEqual(len(C.MODELS), 12)
+        self.assertEqual(len(C.MODELS), 13)
         ap = build_parser()
         for k, m in C.MODELS.items():
             with self.subTest(model=k):
@@ -255,6 +260,17 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(sorted(parts), ["experts.section", "header.bin", "meta.section"])
         self.assertEqual({e["dir"] for e in gp["sources"]}, {"gptq"})
         self.assertEqual(len({(e["repo"], e["rev"], e["path"]) for e in gp["sources"]}), 1)      # one file, three parts of it
+        # (v0.16) the Qwen4 with DFlash 2: the Qwen4 pack copied, then the command that made the pack measured (paquet-df2-qwen4.ps1),
+        # the drafter's folder named dflash2 (its name goes into the pack's meta), its four files; started with that drafter, on one card
+        q2 = C.MODELS["qwen4-35b-a3b-dflash2"]
+        self.assertEqual(q2["build"]["uses"], ["qwen4-35b-a3b"])
+        self.assertEqual(q2["build"]["steps"], [{"what": "copy", "args": ["{pack:qwen4-35b-a3b}", "{pack}"]},
+                                                {"what": "drafter", "args": ["--drafter", "{src:dflash2}", "--into", "{pack}", "--undo-dir", "{undo}"]}])
+        self.assertEqual(sorted(e["path"] for e in q2["build"]["sources"]), ["LICENSE", "README.md", "config.json", "model.safetensors"])
+        self.assertEqual({(e["repo"], e["rev"], e["dir"]) for e in q2["build"]["sources"]},
+                         {("RadixArk/Qwen4-35B-A3B-Dflash2", "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8", "dflash2")})
+        self.assertEqual((q2["settings"], q2["needs"]), ({"gpu": "0", "drafter": "dflash2"}, {"gpus": 1, "ram_gib": 0}))
+        self.assertEqual(q2["pack"]["size"], 45937518936)
         self.assertEqual((parts["header.bin"]["offset"], parts["header.bin"]["size"]), (0, 64 << 10))
         self.assertLess(parts["experts.section"]["offset"] + parts["experts.section"]["size"], parts["meta.section"]["offset"])
         self.assertNotEqual(gp["sources"][0]["rev"], C.MODELS["qwen4-35b-a3b"]["source"]["rev"])   # the newer pack
@@ -542,6 +558,70 @@ class InstallTest(unittest.TestCase):
                          self.catalog["two"]["pack"]["sha256"])
         self.assertTrue((self.folder / "Base.basalt").is_file())
         self.assertFalse((self.folder / ".install").exists())
+
+    def df2(self, drafter: dict) -> bytes:
+        """(v0.16) The Qwen4 with DFlash 2's recipe: the pack of the model it uses copied whole, then convert.py --drafter DIR --into
+        the copy (the base pack itself never changes). Returns the base pack's bytes."""
+        base = blob(500_000, 2)
+        h = hashlib.sha256()
+        for n in sorted(drafter):
+            h.update(n.encode() + b"\0" + drafter[n])
+        pack = base + b"drafter:" + h.digest()
+        self.catalog["df2"] = {
+            "label": "DF2", "description": "", "pack": {"name": "DF2.basalt", "size": len(pack), "sha256": hashlib.sha256(pack).hexdigest()},
+            "build": {"sources": [{**self.served("r/df2", n, b), "dir": "dflash2"} for n, b in drafter.items()],
+                      "uses": ["base"],
+                      "steps": [{"what": "copy", "args": ["{pack:base}", "{pack}"]},
+                                {"what": "drafter", "args": ["--drafter", "{src:dflash2}", "--into", "{pack}", "--undo-dir", "{undo}"]}]},
+            "needs": {"gpus": 1, "ram_gib": 0}, "settings": {"gpu": "0", "drafter": "dflash2"}, "licenses": ["apache-2.0"]}
+        return base
+
+    def served(self, repo, path, data):
+        Files.data[f"{repo}/{'1' * 40}/{path}"] = data
+        return {"repo": repo, "rev": "1" * 40, "path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    def test_a_copy_of_a_pack_it_uses_then_its_drafter(self):
+        base = self.df2({"config.json": blob(700, 21), "model.safetensors": blob(120_000, 22), "README.md": blob(300, 23)})
+        plan = self.folder_obj.installer.plan("df2")
+        self.assertEqual(([u["model"] for u in plan["uses"]], plan["files"], plan["steps"]), (["base"], 4, 6))
+        self.assertEqual(plan["disk"], len(base) + 121_000 + self.catalog["df2"]["pack"]["size"])     # the copy counts
+        self.folder_obj.install("df2", True)
+        j = self.wait()
+        self.assertEqual((j["state"], j["error"]), ("done", None), j)
+        self.assertEqual(self.added, ["base", "df2"])
+        self.assertEqual(hashlib.sha256((self.folder / "DF2.basalt").read_bytes()).hexdigest(), self.catalog["df2"]["pack"]["sha256"])
+        self.assertEqual((self.folder / "Base.basalt").read_bytes(), base)              # the pack it was copied from, as it was
+        self.assertFalse((self.folder / ".install").exists())
+
+    def test_a_drafter_that_fails_leaves_the_pack_it_uses(self):
+        base = self.df2({"config.json": blob(700, 21), "FAIL.safetensors": blob(1000, 24)})
+        self.folder_obj.install("df2", True)
+        j = self.wait()
+        self.assertEqual(j["state"], "failed", j)
+        self.assertIn("The converter stopped (exit code 3)", j["error"])
+        self.assertEqual((self.folder / "Base.basalt").read_bytes(), base)
+        self.assertFalse((self.folder / "DF2.basalt").exists())
+
+    def test_a_stop_during_the_copy_removes_it(self):
+        base = self.df2({"config.json": blob(700, 21), "model.safetensors": blob(1000, 22)})
+        self.folder_obj.install("base", True)
+        self.wait()
+        seen = threading.Event()
+        real = M.PackInstaller._copy_piece
+
+        def slow(installer, a, b):                       # the copy's pieces, one at a time: the stop comes after the first
+            n = real(a, b)
+            seen.set()
+            time.sleep(0.05)
+            return n
+        with mock.patch.object(M, "COPY_CHUNK", 50_000), mock.patch.object(M.PackInstaller, "_copy_piece", slow):
+            self.folder_obj.install("df2", True)
+            self.assertTrue(seen.wait(10))
+            self.folder_obj.cancel()
+            j = self.wait()
+        self.assertEqual(j["state"], "cancelled", j)
+        self.assertEqual((self.folder / "Base.basalt").read_bytes(), base)
+        self.assertEqual([f.name for f in self.folder.iterdir() if f.name.startswith("DF2")], [])
 
     def plus(self) -> bytes:
         """(Lapilli) A model built from three parts of one newer remote pack (its header, experts and meta, as B+ takes

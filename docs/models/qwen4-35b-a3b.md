@@ -157,7 +157,8 @@ On a V100 (Lapilli) the MTP stays the default when the pack has both, and `--dra
 writes structured output 60% faster than the MTP and prose 7% slower, and reads a prompt 1 to 3% slower. One V100, the NVFP4 pack
 with the drafter added, `--kv` default, tokens/s (MTP / DFlash 2): conversation 145 / 147, structured output 185 / 296, prose
 134 / 124. Its projections run as int8 codes made at load (`--exp df2_cols=0`: the pack's own forms, which a V100 does not run).
-The answers are the same with either drafter and with none.
+The answers are the same with either drafter and with none. About > Models builds this pack ("Qwen4-35B-A3B, DFlash 2": the Qwen4-35B-A3B pack
+with the drafter added) and starts it with `--drafter dflash2`; Qwen4-35B-A3B stays the one advised.
 
 ## Speed
 

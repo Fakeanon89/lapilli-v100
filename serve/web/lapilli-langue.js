@@ -82,6 +82,8 @@ const SERVEUR_FR = [
    () => "Le mélange d'experts de Qwen\u00a0: 35\u00a0milliards de paramètres, 3\u00a0milliards actifs, avec réflexion et outils, lecture des images\u00a0; son brouillon écrit plusieurs jetons à la fois. Le paquet tel que Basalt le publie."],
   [/^The same model with its experts calibrated by GPTQ: answers closer to the full-precision model's \(21% less divergence, measured here\), at the same speed\. Built here from the Qwen4-35B-A3B pack and about 18 GB of Basalt's newer pack\.$/,
    () => "Le même modèle avec ses experts calibrés par GPTQ\u00a0: des réponses plus proches de celles du modèle en pleine précision (21\u00a0% d'écart en moins, mesuré ici), à la même vitesse. Construit ici à partir du paquet de Qwen4-35B-A3B et d'environ 18\u00a0Go du paquet plus récent de Basalt."],
+  [/^The same model with RadixArk's block drafter, which it starts with: JSON is written much faster than with its own drafter, prose a little slower \(measured on a V100\)\. Made here from the Qwen4-35B-A3B pack, which stays the one advised\.$/,
+   () => "Le même modèle avec le brouillon par blocs de RadixArk, avec lequel il démarre\u00a0: le JSON s'écrit bien plus vite qu'avec son propre brouillon, la prose un peu moins vite (mesuré sur une V100). Construit ici à partir du paquet de Qwen4-35B-A3B, qui reste le conseillé."],
   [/^Thinking Machines Lab's mixture of experts: 26\.2 billion parameters, 3\.4 billion active, image input\.$/,
    () => "Le mélange d'experts de Thinking Machines Lab\u00a0: 26,2\u00a0milliards de paramètres, 3,4\u00a0milliards actifs, lecture des images."],
   [/^The same model with incoai's block drafter, which writes faster than its own on most texts; made here from the Inkling 2 Mini pack\.$/,
