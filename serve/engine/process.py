@@ -1203,7 +1203,8 @@ class ProcessEngine:
         if _number(tt) and _number(tc) and float(tt) >= 0.0 and int(tc) >= 0:
             keys += f" think_temp={float(tt)!r} think_close={int(tc)}"
             seq = sampling.get("think_close_seq")
-            if seq:
+            # (Lapilli) token ids only (1 to 4, all the engine reads): a line break here sent the engine commands of its own
+            if isinstance(seq, str) and re.fullmatch(r"\d{1,10}(,\d{1,10}){0,3}", seq):
                 keys += f" think_close_seq={seq}"
         seed = sampling.get("seed")
         if _number(seed) and seed == int(seed):
@@ -1249,8 +1250,11 @@ class ProcessEngine:
         rk = f" reply={int(reply)}" if _number(reply) and int(reply) > 0 else ""   # the ids past it are the reply so far
         sf_mode = sampling.get("script_filter")
         sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk") else ""
-        return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
+        out = keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY)) + lora_key(sampling.get(LORA_KEY))
+        if any(c in out for c in "\r\n\x00"):      # (Lapilli) one line, whatever a key holds: never a second command
+            raise ValueError("bad request: a sampling field holds a line break")
+        return out
 
     @staticmethod
     def projection_key(sampling: dict) -> str:

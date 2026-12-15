@@ -83,8 +83,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                              (o.drafter == "dmtp" || (o.drafter.empty() && whole_stack));
         // the pack's plain block drafter where one card runs the whole stack (one card, or beside a peer), the MTP with a
         // layer split or when --drafter mtp asks for it
+        // (Lapilli) a V100 keeps the MTP when the pack has both: there the block drafter writes structured output 60% faster
+        // but prose 7% slower, and reads a prompt 1 to 3% slower (Qwen4-35B-A3B NVFP4, one card); --drafter dflash2
+        // takes it
+        const bool volta_mtp = has_mtp && basalt::volta::card();
         const bool block = !dmtp_on && !srcs.dflash2.empty() && o.gpus.mode != basalt::program::GpuMode::Split &&
-                           (o.drafter == "dflash2" || (o.drafter.empty() && (whole_stack || !has_mtp)));
+                           (o.drafter == "dflash2" || (o.drafter.empty() && !volta_mtp && (whole_stack || !has_mtp)));
         if (o.drafter == "dflash2" && !block)
             return fatal_start_error(o.model + (srcs.dflash2.empty() ? " has no dflash2 section" : ": --drafter dflash2 runs without a layer split"));
         if (o.drafter == "dmtp") {

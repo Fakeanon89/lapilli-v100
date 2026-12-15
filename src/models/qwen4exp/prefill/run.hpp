@@ -98,6 +98,7 @@ struct Prefill::Run::Chunk {
     bool from_routing(int64_t l);
     bool read_half(int64_t l, int half, const core::LayerView& v);
     bool write_half(int64_t l, int half);
+    bool tap_last(int slot);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe_route(int64_t l, const core::LayerView& v);

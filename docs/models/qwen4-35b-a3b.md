@@ -90,7 +90,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 | `--ple-io direct` or `ram` | `direct` (the default) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `q4_0`, `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
-| `--drafter`, `--spec` | `dflash2` (the default on one card and beside a peer) or `mtp`; `--spec` default 8, `0` turns drafting off ([drafting](#drafting)). |
+| `--drafter`, `--spec` | `dflash2` (the default on one card and beside a peer; on a V100 the MTP stays the default) or `mtp`; `--spec` default 8, `0` turns drafting off ([drafting](#drafting)). |
 | `--max-running` | The most requests that run at once, 1 to 64, default 1 (continuous batching: every slot's cells and state come from the KV pool; the batch windows are sized for N). |
 | `gpu`, `gpu-mode`, `gpu-share` | Cards and what they do together: `peer` and `split` as on Flash-Next, and the server's `pool` (one engine per card). One card by default. |
 | `--vision`, `--video-max-tokens` | Images and video ([images and video](#images-and-video)). |
@@ -122,7 +122,7 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
 ## Drafting
 
 On by default (`--spec` default 8; `--spec 0` turns it off): on one card or beside a peer with the pack's DFlash 2 block drafter when it has
-one (below), else, and with a layer split, with its MTP drafter. Greedy output is bitwise the same
+one (below; on a V100 the MTP), else, and with a layer split, with its MTP drafter. Greedy output is bitwise the same
 with drafting on or off. The converter gives the drafter a draft vocabulary (`data/draft-vocab/qwen4-mtp.txt`, the
 `mtp/draft_vocab` section): its draft steps score those tokens' head rows, plus the conversation's own tokens that the list
 lacks, instead of the whole 248,320-row head, from a copy of those rows. A pack converted without it drafts over the whole
@@ -152,6 +152,12 @@ that the conversations used: each draft's anchor, a prompt's latest 768) instead
 listed tokens' rows on the card: the whole codebooks stay in pinned host memory, read for the other tokens (the same
 values, so the same drafts). It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose. It runs on one card (no layer split).
+
+On a V100 (Lapilli) the MTP stays the default when the pack has both, and `--drafter dflash2` takes the block drafter: there it
+writes structured output 60% faster than the MTP and prose 7% slower, and reads a prompt 1 to 3% slower. One V100, the NVFP4 pack
+with the drafter added, `--kv` default, tokens/s (MTP / DFlash 2): conversation 145 / 147, structured output 185 / 296, prose
+134 / 124. Its projections run as int8 codes made at load (`--exp df2_cols=0`: the pack's own forms, which a V100 does not run).
+The answers are the same with either drafter and with none.
 
 ## Speed
 

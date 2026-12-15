@@ -6,6 +6,7 @@
 #include "basalt/core/loader.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -13,6 +14,7 @@
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/kernels/head_topk.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2_checks.hpp"
@@ -21,8 +23,10 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <optional>
+#include <thread>
 #include <vector>
 
 namespace basalt::core {
@@ -64,6 +68,39 @@ float bf16_to_f32(uint16_t h) {
     float f;
     std::memcpy(&f, &u, 4);
     return f;
+}
+
+// (Lapilli) A projection [rows][K] as a V100 reads it (wgemm::Format::Q8Cols: the codes by rows, then a FP16 scale per 32 values by
+// columns): from Q8_0 blocks the same values, from BF16 rows rounded as Q8_0 rounds them.
+std::vector<uint8_t> q8_cols(const uint8_t* src, bool blocks, int64_t rows, int64_t K) {
+    const int64_t ld = wg::q8_cols_ld(rows), nb = K / 32;
+    std::vector<uint8_t> out((size_t) wg::q8_cols_bytes(rows, K), 0);
+    int8_t* const codes = reinterpret_cast<int8_t*>(out.data());
+    uint16_t* const scales = reinterpret_cast<uint16_t*>(out.data() + rows * K);
+    const auto part = [&](int64_t r0, int64_t r1) {
+        for (int64_t r = r0; r < r1; ++r)
+            for (int64_t b = 0; b < nb; ++b) {
+                int8_t* q = codes + r * K + b * 32;
+                if (blocks) {
+                    const uint8_t* s = src + (size_t) (r * nb + b) * 34;
+                    std::memcpy(&scales[b * ld + r], s, 2);
+                    std::memcpy(q, s + 2, 32);
+                    continue;
+                }
+                const uint16_t* s = reinterpret_cast<const uint16_t*>(src) + r * K + b * 32;
+                float v[32], most = 0.0f;
+                for (int i = 0; i < 32; ++i) { v[i] = bf16_to_f32(s[i]); most = std::max(most, std::fabs(v[i])); }
+                const float d = most / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+                for (int i = 0; i < 32; ++i) q[i] = (int8_t) std::lround(v[i] * id);
+                scales[b * ld + r] = kernels::f16_from_f32(d);
+            }
+    };
+    const int64_t n = std::clamp<int64_t>((int64_t) std::thread::hardware_concurrency(), 1, 8);
+    std::vector<std::thread> pool;
+    for (int64_t i = 1; i < n; ++i) pool.emplace_back(part, rows * i / n, rows * (i + 1) / n);
+    part(0, rows / n);
+    for (std::thread& w : pool) w.join();
+    return out;
 }
 
 }  // namespace
@@ -289,6 +326,11 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
             shortlist = false;
         }
     }
+    // (Lapilli) a V100 has no bf16 tensor cores: it reads the projections as int8 codes (q8_cols), made here, and the section stays on
+    // the host but for the selector's codebooks.  The target verifies every draft: their rounding never reaches the text.
+    // --exp df2_cols=0: the section's own forms, on upstream's products emulated
+    bool cols = basalt::volta::card() && basalt::core::exp_flag("df2_cols", 1) != 0;
+    for (const int64_t K : {N, AQ, (int64_t) c_.ff}) cols = cols && K % wg::kQ8ColsK == 0;
     // a span's place on the device: the section's offset less the cut codebooks before it
     auto dev_off = [&](uint64_t off) {
         if (!shortlist) return off;
@@ -299,7 +341,16 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
             if (shortlist && off < c + table_bytes && c < off + bytes) return true;
         return false;
     };
-    {   // the section's bytes to the device, less the cut codebooks
+    if (cols) {
+        // w_ says the drafter is loaded (on()): without a shortlist it holds the selector's codebooks; with one (they stay in
+        // mapped host memory) a token of the device's memory.  Left null, the engine ran without any drafter (a pack with
+        // the draft vocabulary decoded at 96 tokens/s, every draft gone)
+        w_ = (uint8_t*) dev(shortlist ? 16 : 2 * table_bytes, ok);
+        if (!shortlist)
+            ok = ok && cudaMemcpy(w_, pred_data, table_bytes, cudaMemcpyHostToDevice) == cudaSuccess &&
+                 cudaMemcpy(w_ + table_bytes, succ_data, table_bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+        if (!ok) { err = "dflash2: the selector's codebooks do not fit on the device"; return false; }
+    } else {   // the section's bytes to the device, less the cut codebooks
         w_ = (uint8_t*) dev(section.bytes - (shortlist ? 2 * table_bytes : 0), ok);
         const uint64_t from[3] = {0, cut[0] + table_bytes, cut[1] + table_bytes};
         const uint64_t to[3] = {cut[0], cut[1], section.bytes};
@@ -336,6 +387,18 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         uint64_t off = 0;
         std::string type;
         if (!err.empty() || !find_as(name, rows * K, off, type)) return m;
+        if (cols && type != "NVFP4_PLANES") {
+            const std::vector<uint8_t> h = q8_cols(host.data() + off, type == "Q8_0", rows, K);
+            uint8_t* d = (uint8_t*) dev(h.size(), ok);
+            if (!ok || cudaMemcpy(d, h.data(), h.size(), cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "dflash2: out of device memory";
+                return m;
+            }
+            m.w = d;
+            m.fmt = wg::Format::Q8Cols;
+            return m;
+        }
+        if (cols) { err = "dflash2: tensor " + name + " is stored in NVFP4, a form a V100 does not read (--exp df2_cols=0 does, slowly)"; return m; }
         const uint64_t bytes = type == "BF16" ? (uint64_t) (rows * K) * 2
                                : type == "Q8_0" ? (uint64_t) (rows * K) / 32 * 34 : (uint64_t) (rows * K) / 64 * 36;
         uint8_t* w = at(name, off, bytes);
@@ -376,8 +439,8 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     norm_ = f32("norm.weight", N);
     sel_h_ = mat("candidate_selector.hidden_projection.weight", c_.rank, N);
     if (!shortlist) {
-        pred_ = (const uint16_t*) (w_ + pred_off);
-        succ_ = (const uint16_t*) (w_ + succ_off);
+        pred_ = (const uint16_t*) (w_ + (cols ? 0 : pred_off));
+        succ_ = (const uint16_t*) (w_ + (cols ? table_bytes : succ_off));
     } else if (!shortlist_selector(pred_data, succ_data, listed, err)) {
         return false;
     }
