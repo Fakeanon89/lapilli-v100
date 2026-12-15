@@ -270,7 +270,9 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual({(e["repo"], e["rev"], e["dir"]) for e in q2["build"]["sources"]},
                          {("RadixArk/Qwen4-35B-A3B-Dflash2", "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8", "dflash2")})
         self.assertEqual((q2["settings"], q2["needs"]), ({"gpu": "0", "drafter": "dflash2"}, {"gpus": 1, "ram_gib": 0}))
-        self.assertEqual(q2["pack"]["size"], 45937518936)
+        # its SHA-256 is the pack made from the Qwen4 pack of this list (the converter's proof, the same bytes on two builds), not the one
+        # measured, made from Basalt's first upload of it, whose meta named another license
+        self.assertEqual((q2["pack"]["size"], q2["pack"]["sha256"][:16]), (45937527267, "0ce02827e41671f8"))
         self.assertEqual((parts["header.bin"]["offset"], parts["header.bin"]["size"]), (0, 64 << 10))
         self.assertLess(parts["experts.section"]["offset"] + parts["experts.section"]["size"], parts["meta.section"]["offset"])
         self.assertNotEqual(gp["sources"][0]["rev"], C.MODELS["qwen4-35b-a3b"]["source"]["rev"])   # the newer pack

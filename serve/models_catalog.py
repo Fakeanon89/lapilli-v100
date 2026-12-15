@@ -10,9 +10,9 @@ of this list, never an address.
   meta in another key order (the engine reads it by name): its SHA-256 here is the pack this converter makes, the measured
   one with that meta. The Qwen4 with GPTQ experts was measured made from our own conversion of the model, whose sections
   are the Qwen4-35B-A3B pack's but for the experts it replaces, the vision tower's model name and the meta: its SHA-256
-  here is the pack made from the published one. The Qwen4 with DFlash 2 is the pack measured, made from Basalt's first upload of
-  the Qwen4-35B-A3B pack (c0bba5d2), whose meta named another license: the converter's proof makes it from the pack of this
-  list, and its size and SHA-256 replace these if they differ.
+  here is the pack made from the published one. The Qwen4 with DFlash 2 was measured made from Basalt's first upload of the
+  Qwen4-35B-A3B pack (c0bba5d2), whose meta named another license (the same tensors): its SHA-256 here is the pack made from
+  the pack of this list, the same bytes on two builds.
 * A "copy" step copies the pack of another model as it is, for a step that adds to a pack (--into).
 * A source with an "offset" is its "size" bytes from there in the published file (a section of a newer pack, as its
   header places it; "header.bin" is that header), downloaded and checked as a file of its own.
@@ -182,8 +182,8 @@ MODELS = {
         "description": "The same model with RadixArk's block drafter, which it starts with: JSON is written much faster than with its own drafter, prose a little slower (measured on a V100). Made here from the Qwen4-35B-A3B pack, which stays the one advised.",
         "pack": {
             "name": "Qwen4-35B-A3B-NVFP4-DF2.basalt",
-            "size": 45937518936,
-            "sha256": "38ce559b09dab2acaddc4fa5163f1959c929255925b971b293488295891f6cf7"
+            "size": 45937527267,
+            "sha256": "0ce02827e41671f82e07cba829ab01f54c921016b60e912c934644d140fd6c02"
         },
         "build": {
             "sources": [
@@ -885,5 +885,5 @@ LICENSES = {
 CONVERTER = {
     "sha256": "76f65d9f1072a7d577def5f9e3e143fd18413dd1610e25f61d889f15c292fd25",
     "files": 48,
-    "proven": "DaisyRose, Tinfield, the DeepSeek Coder, Inkling 2 Mini with DFlash 2 and Qwen4-35B-A3B GPTQ built by About > Models, byte for byte"
+    "proven": "DaisyRose, Tinfield, the DeepSeek Coder, Inkling 2 Mini with DFlash 2, Qwen4-35B-A3B GPTQ and Qwen4-35B-A3B with DFlash 2 built by About > Models, byte for byte"
 }
