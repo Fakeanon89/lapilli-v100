@@ -323,7 +323,20 @@ void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream
     }
     if (tokens) cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
     cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
+    if (lora_mask_) {   // (Lapilli) the read's mix, a row each, for the adapters' kernels
+        std::fill_n(lora_s_.mix_h, rows, lora_mix_);
+        cudaMemcpyAsync(lora_s_.mix, lora_s_.mix_h, (size_t) rows * sizeof(basalt::kernels::lora::Mix), cudaMemcpyHostToDevice, st);
+    }
     cudaEventRecord(staged_, st);
+}
+
+bool PromptPath::set_lora(const Gemma4Lora& lora, const basalt::kernels::lora::Mix& mix, std::string& err) {
+    lora_ = &lora;
+    lora_mix_ = mix;
+    lora_mask_ = mix.who[0] < 0 ? 0 : lora.mask(&mix, 1);
+    if (lora_mask_ == 0) return true;
+    cudaEventSynchronize(staged_);   // the scratch may move: whatever the last chunk staged is read
+    return lora_s_.ready(kChunk, lora.hr(), err);
 }
 
 void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced) {
@@ -397,6 +410,8 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             fp8::quantize(q_, rows, qd, qd, act_, st);
             fp8::gemm(w.o.w, E, qd, w.o.scale, act_, rows, tmp_, E, fp8::Epilogue::Store, st);
         }
+        // (Lapilli) the read's adapters on the attention's output: B (A q) added to its rows, before the residual
+        if (lora_mask_) lora_->apply_o(l, lora_mask_, basalt::kernels::lora::X::F32, q_, qd, (int) qd, rows, lora_s_, tmp_, E, (int) E, st);
         add_norm(x_, tmp_, w.post_attn, eps, rows, E, st);
         // the MLP
         if (m.mlp_nvfp4()) {

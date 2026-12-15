@@ -10,6 +10,7 @@
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/models/gemma4/kernels.hpp"
+#include "models/gemma4/lora.hpp"   // (Lapilli) adapters
 #include "models/gemma4/pack.hpp"
 #include "models/gemma4/vision_encoder.hpp"   // [vision]
 
@@ -146,8 +147,14 @@ public:
     uint64_t position_bytes() const;
     /// One conversation's window rings, whole (the KV pool maps them as far as the conversation reaches).
     uint64_t rings_bytes() const;
+    /// (Lapilli) Adapters (lora.hpp): the attention's output of every layer, placed and dropped between requests.
+    void lora_model(basalt::lora::Model& out) const override;
+    model::Result lora_load(int number, const basalt::lora::Fitted& fitted, uint64_t fingerprint) override;
+    model::Result lora_drop(int number) override;
+    const Gemma4Lora& lora() const { return lora_; }
 
 private:
+    Gemma4Lora lora_;
     bool mxfp8_experts_ = false;
     // [vision] the image encoder's lender: the prompt path's buffers go back to the driver while pictures are read
     bool lend_room(uint64_t bytes, std::string& err);

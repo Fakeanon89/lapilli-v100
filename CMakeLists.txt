@@ -415,15 +415,21 @@ target_include_directories(gemma4_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc
 target_link_libraries(gemma4_kernels PUBLIC ${_gpu_runtime_target})
 add_library(model_gemma4 STATIC src/models/gemma4/adapter.cpp src/models/gemma4/pack.cpp src/models/gemma4/model.cpp
   src/models/gemma4/prompt.cpp src/models/gemma4/session.cpp src/models/gemma4/vision.cpp src/models/gemma4/vision_encoder.cpp
-  src/models/gemma4/experts.cpp)
+  src/models/gemma4/experts.cpp src/models/gemma4/lora.cpp)
 target_include_directories(model_gemma4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(model_gemma4 PUBLIC model engine_session gemma4_kernels expert_tier tiers kernels kernels_cpu head_index window_gemm prefill_fp8 prefill_fp4 prefill_mxfp8 prefill_q8 core
-  vision_cuda ${_gpu_runtime_target})
+  vision_cuda lora lora_kernels ${_gpu_runtime_target})
 if(BUILD_TESTING)
   add_executable(gemma4_kernels_parity src/models/gemma4/kernels/kernels_parity.cpp)
   target_include_directories(gemma4_kernels_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(gemma4_kernels_parity PRIVATE gemma4_kernels kernels prefill_mxfp8 ${_gpu_runtime_target})
   basalt_gpu_test(NAME gemma4_kernels_parity COMMAND gemma4_kernels_parity)
+  # (Lapilli) Gemma 4's adapters on the attention's output: placed from an adapter's pairs, against FP64 (lora.hpp)
+  add_executable(gemma4_lora_test tests/models/gemma4_lora_test.cpp src/models/gemma4/lora.cpp)
+  target_include_directories(gemma4_lora_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+  target_link_libraries(gemma4_lora_test PRIVATE lora lora_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME gemma4_lora_test COMMAND gemma4_lora_test)
+  set_tests_properties(gemma4_lora_test PROPERTIES SKIP_RETURN_CODE 77)
   # (Lapilli, v0.13) the attention over a cache laid out as the KV pool lays it out: the V100's kernels read it
   add_executable(gemma4_pool_parity src/models/gemma4/kernels/pool_parity.cpp)
   target_link_libraries(gemma4_pool_parity PRIVATE gemma4_kernels kernels prefill_mxfp8 ${_gpu_runtime_target})
