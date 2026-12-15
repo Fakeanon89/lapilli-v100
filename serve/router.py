@@ -245,9 +245,24 @@ class Router:
         """What /v1/models lists: every configured model, loaded or not; while the server registers them, the ones
         not registered yet (or refused) come from the config alone."""
         if self.registry is not None:
-            return [self._row(slot.svc) if slot.state == READY else self.registry.placeholder(slot, self.created)
-                    for slot in list(self.registry.slots)]
-        return [self._row(svc) for svc in self.services]
+            rows = []
+            for slot in list(self.registry.slots):
+                if slot.state == READY:
+                    rows += self._rows(slot.svc)
+                else:
+                    rows += [self.registry.placeholder(slot, self.created), *self.registry.alias_placeholders(slot, self.created)]
+            return rows
+        return [row for svc in self.services for row in self._rows(svc)]
+
+    def _rows(self, svc) -> list[dict]:
+        """A model's row, then (Lapilli) one for each name its adapters give it, as vLLM lists an adapter: the model's row
+        under that name, its `parent` the model, its `root` the adapters it applies."""
+        row = self._row(svc)
+        lora = getattr(svc, "lora", None)
+        if lora is None:
+            return [row]
+        return [row, *({**row, "id": alias, "parent": row["id"], "root": ",".join(adapters)}
+                       for alias, adapters in lora.alias_rows())]
 
     def _row(self, svc) -> dict:
         model = svc.model_entry()

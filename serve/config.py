@@ -26,7 +26,9 @@ ENTRY_OPTIONS = frozenset({"model", "alias"})
 MODEL_OPTIONS = frozenset({
     "gpu", "gpu-mode", "gpu-share", "vision", "vision-exe", "media-cache", "max-running", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
     "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "thinking-max-codeblocks", "answer-room", "temperature", "top-p", "top-k", "min-p",
-    "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
+    "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens",
+    # (Lapilli) LoRA adapters and the names they give the model (serve/api/lora.py); --lora-vram-mib is the engine's
+    "lora", "lora-scaled", "lora-alias", "lora-init-without-apply", "lora-text-only"})
 GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
 
 
@@ -115,10 +117,64 @@ class ConfigFile:
     models: list[ModelEntry]
 
 
+def lora_words(where: str, key, name: str, value, here: Path) -> list[str]:
+    """(Lapilli) A config file's adapters as command-line words, their paths relative to the file:
+    "lora": {"NAME": "FILE"} or {"NAME": {"path": "FILE", "scale": S}}, or a list of "[NAME=]FILE";
+    "lora-scaled": a list of "[NAME=]FILE:SCALE"; "lora-alias": {"ALIAS": {"NAME": S, ...}}, or a list of
+    "ALIAS=NAME[:S][,...]"."""
+    def at(path: str) -> str:
+        return str(here / os.path.expanduser(path))
+
+    def number(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    words: list[str] = []
+    if name == "lora-alias":
+        if isinstance(value, dict):
+            for alias, mix in value.items():
+                if not isinstance(mix, dict) or not mix or not all(isinstance(n, str) and number(s) for n, s in mix.items()):
+                    raise ValueError(f'{where}.{key}: {{"ALIAS": {{"ADAPTER": SCALE, ...}}}}')
+                words += ["--lora-alias", f"{alias}=" + ",".join(f"{n}:{float(s)!r}" for n, s in mix.items())]
+            return words
+        items = value if isinstance(value, list) else [value]
+        if not all(isinstance(x, str) for x in items):
+            raise ValueError(f'{where}.{key}: {{"ALIAS": {{"ADAPTER": SCALE}}}} or a list of "ALIAS=ADAPTER[:SCALE][,...]"')
+        return [w for x in items for w in ("--lora-alias", x)]
+    if name == "lora" and isinstance(value, dict):
+        for n, v in value.items():
+            if isinstance(v, str) and v.strip():
+                words += ["--lora", f"{n}={at(v)}"]
+            elif isinstance(v, dict) and set(v) <= {"path", "scale"} and isinstance(v.get("path"), str) \
+                    and number(v.get("scale", 1.0)):
+                words += ["--lora-scaled", f"{n}={at(v['path'])}:{float(v.get('scale', 1.0))!r}"]
+            else:
+                raise ValueError(f'{where}.{key}: {{"NAME": "FILE"}} or {{"NAME": {{"path": "FILE", "scale": S}}}}')
+        return words
+    items = value if isinstance(value, list) else [value]
+    if not all(isinstance(x, str) and x.strip() for x in items):
+        raise ValueError(f'{where}.{key}: ' + ('a list of "[NAME=]FILE:SCALE"' if name == "lora-scaled"
+                                                 else '{"NAME": "FILE"} or a list of "[NAME=]FILE"'))
+    for x in items:
+        scale = ""
+        if name == "lora-scaled":
+            head, colon, s = x.rpartition(":")
+            if colon:
+                x, scale = head, colon + s
+        n, eq, rest = x.partition("=")
+        if eq and n and "/" not in n and "\\" not in n:
+            x = f"{n}={at(rest)}"
+        else:
+            x = at(x)
+        words += ["--" + name, x + scale]
+    return words
+
+
 def option_words(where: str, key, value, act, here: Path) -> list[str]:
     """The command-line words of one server option from a config file, so every command-line check applies."""
     name = config_name(key)
     flag = "--" + name
+    if name in ("lora", "lora-scaled", "lora-alias"):   # (Lapilli) objects, and paths relative to the file
+        return lora_words(where, key, name, value, here)
     if name == "vision":                               # a mode; booleans are refused
         try:
             return ["--vision", vision_mode(value)]
@@ -671,6 +727,15 @@ def video_tokens(text: str) -> int:
     return n
 
 
+class LoraSpec(argparse._AppendAction):
+    """(Lapilli) --lora and --lora-scaled into one list of (option, value), in the order given: the adapters' numbers."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        items = list(getattr(namespace, self.dest, None) or [])
+        items.append((option_string, values))
+        setattr(namespace, self.dest, items)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
@@ -865,6 +930,20 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"default {key.replace('-', '_')} for requests that leave it out, over the model file's: {text}")
     ap.add_argument("--min-free-vram-mib", type=int, default=None,
                     help="load an unloaded model only when this much VRAM is free, else answer 503")
+    # (Lapilli) LoRA adapters, with llama.cpp's options (serve/api/lora.py, docs/lora.md); --lora-vram-mib goes to the engine
+    ap.add_argument("--lora", dest="lora", action=LoraSpec, default=[], metavar="[NAME=]FILE",
+                    help="a LoRA adapter (a GGUF file or a PEFT folder) loaded beside the model; requests that choose none "
+                         "apply it at 1.0, as llama.cpp's do (repeatable; numbered from 0 in the order given, its name "
+                         "the file's without the extension)")
+    ap.add_argument("--lora-scaled", dest="lora", action=LoraSpec, default=[], metavar="[NAME=]FILE:SCALE",
+                    help="the same at another scale, from -10 to 10 (the last colon starts the scale)")
+    ap.add_argument("--lora-init-without-apply", action="store_true", default=False,
+                    help="load the adapters at scale 0: the model's own name answers without them")
+    ap.add_argument("--lora-alias", action="append", default=[], metavar="NAME=ADAPTER[:SCALE][,...]",
+                    help="another name for the model that answers with these adapters, at these scales (1.0 when left "
+                         "out); the weights are loaded once (repeatable)")
+    ap.add_argument("--lora-text-only", action="store_true", default=False,
+                    help="take an adapter that also changes the vision tower: its text part only")
     ap.add_argument("--reasoning-effort", type=str.lower, choices=("none", "low", "medium", "high", "xhigh", "max"),
                     default=None, help="default reasoning effort for requests that name none (no effort, thinking "
                                        "switch or budget); unset, the model's template decides")

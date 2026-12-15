@@ -51,6 +51,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
                             exposed_without_key, lan_addresses, origins_of)
 from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
+from serve.api.lora import Adapters, LoraError, parse_alias  # noqa: E402
 from serve.service import Service, meminfo_mib  # noqa: E402
 from serve.engine.progress import load_progress                             # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
@@ -546,6 +547,10 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
+    try:                                                # (Lapilli) its LoRA adapters, placed at each start (Service._lora_place)
+        svc.lora = Adapters.from_options(a, a.model)
+    except LoraError as e:
+        raise ModelError(str(e)) from None
     svc.page_settings = cfg.get("page_settings")      # (Lapilli) what the page's Engine settings show and change
     svc.engine_from = cfg.get("engine_from") or {}    # (v0.13) which source gave each engine flag (Service.engine_running)
     # (Lapilli, v0.13) the answers' defaults by origin (Service.apply_answer_defaults): the model file's, the launch's, the
@@ -580,6 +585,10 @@ def check_models(services: list[Service], pools: dict[Service, list[Service]] | 
     for svc in services:
         if seen.setdefault(svc.model, svc) is not svc:
             raise ModelError(f"--config: {svc.model!r} names two models: give each its own alias")
+        lora = getattr(svc, "lora", None)
+        for alias in (lora.alias_names() if lora is not None else []):      # (Lapilli) and the names of its adapters
+            if alias == svc.model or seen.setdefault(alias, svc) is not svc:
+                raise ModelError(f"lora: --lora-alias {alias}: the name is taken by a model, its file or another alias")
         for replica in pools.get(svc, [svc]):
             args = getattr(replica.engine, "spawn", (None, []))[1]
             where = flag_value(args, "--conversation-cache-dir")
@@ -791,6 +800,21 @@ def main() -> int:
     for alias in aliases:
         if aliases.count(alias) > 1:
             fail(f"--config: {alias!r} names two models: give each its own alias")
+    # (Lapilli) the names the adapters give each model (--lora-alias): checked now, each a name of one model only
+    lora_names: list[list[tuple[str, list[str]]]] = []
+    for m, *_ in settings:
+        try:
+            Adapters.from_options(m, None)
+            lora_names.append([(alias, [n for n, s in mix.items() if s != 0.0])
+                               for alias, mix in (parse_alias(x) for x in (m.lora_alias or []))])
+        except LoraError as e:
+            fail(str(e))
+    taken = aliases + [Path(m[0].model).name for m in settings if m[0].model]
+    for names in lora_names:
+        for alias, _ in names:
+            if alias in taken:
+                fail(f"lora: --lora-alias {alias}: the name is taken by a model, its file or another alias")
+            taken.append(alias)
     check_model_cache(a, len(settings))
     if (a.image_url_host or a.image_dir) and not a.mock_engine and all(m[0].vision == "off" for m in settings):
         fail("--image-url-host and --image-dir need --vision (image input is off)")
@@ -849,8 +873,9 @@ def main() -> int:
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
     registry = Registry([(m.alias or (Path(m.model).name if m.model else "basalt"),
                           Path(m.model).name if m.model else "basalt",
-                          int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
-                         for m, _, file_engine, cli_engine in settings])
+                          int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0),
+                          names)
+                         for (m, _, file_engine, cli_engine), names in zip(settings, lora_names)])
     router = Router([], shared=shared, registry=registry)
     router.lenient = not a.config                    # (Lapilli) one model named on the command line: see Router.lenient
     # (Lapilli) a newer Lapilli published? Asked once a day (serve/update_check.py); never with the scripted engine (tests)
