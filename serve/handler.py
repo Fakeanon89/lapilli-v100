@@ -1123,11 +1123,19 @@ def make_handler(target: Service | Router):
                     # (v0.13) the answers' defaults: applied at once, no restart (200); with a context or image input too,
                     # those are queued as before (202)
                     out = shown.set_answer_defaults(req.get("defaults")) if req.get("defaults") is not None else {}
-                    asked = {k: req.get(k) for k in ("context", "vision", "drafts", *CHOICES)}
+                    asked = {k: req.get(k) for k in ("context", "vision", "drafts", "lora", *CHOICES)}
                     if out and all(v is None for v in asked.values()):
                         self._json(200, out)
                         return
-                    self._json(202, {**out, **shown.request_engine_settings(**asked)})
+                    # (v0.16) the LoRA adapters: their names must be free in the whole server, and a refusal keeps its status
+                    taken = {n for x in router.services if x is not shown for n in x.served_names()}
+                    try:
+                        queued = shown.request_engine_settings(**asked, taken=taken)
+                    except LoraError as e:
+                        self._json(e.status, {"error": {"type": "invalid_request_error" if e.status == 400 else "conflict"
+                                                        if e.status == 409 else "not_found_error", "message": str(e)}})
+                        return
+                    self._json(202, {**out, **queued})
                     return
                 if path == "/api/totals-reset":
                     shown = router.shown()

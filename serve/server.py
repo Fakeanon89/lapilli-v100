@@ -51,7 +51,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
                             exposed_without_key, lan_addresses, origins_of)
 from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
-from serve.api.lora import Adapters, LoraError, parse_alias, start_room  # noqa: E402
+from serve.api.lora import FOLDER as LORA_FOLDER, Adapters, LoraError, parse_alias, start_room  # noqa: E402
 from serve.service import Service, meminfo_mib  # noqa: E402
 from serve.engine.progress import load_progress                             # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
@@ -295,11 +295,52 @@ def page_settings_for(a, file_engine: list[str], cli_engine: list[str]) -> tuple
                 cli_engine += page.with_choice([], c, want)
     if "table" in choices:                              # what it takes in RAM: the section that holds it, at most
         choices["table"]["gib"] = round(next((mf.sections[s][1] for s in ("engram", "gguf") if s in mf.sections), 0) / (1 << 30), 1)
+    # (v0.16) the LoRA adapters: any LoRA option on the command line or in --config wins over all the page's (the adapters'
+    # numbers follow the options' order, which the two together would change unseen); the Adapters are made where the
+    # command line's are (start_adapters)
+    lora_given = bool(getattr(a, "lora", None) or getattr(a, "lora_alias", None)
+                      or getattr(a, "lora_init_without_apply", False) is True or getattr(a, "lora_text_only", False) is True)
+    lora = {"source": "command line" if lora_given else "page" if saved.get("lora") is not None else "none",
+            "folder": str(Path(a.model).resolve().parent / LORA_FOLDER), "kept": None if lora_given else saved.get("lora"),
+            "places": saved.get("lora_places"), "pool": gpu_text(getattr(a, "gpu_mode", None)) == "pool", "left_out": []}
     return mode, {"path": str(store), "native_context": native, "context_source": context_source,
                   "arch": arch, "choices": choices,
                   "vision_source": vision_source, "vision_available": has_projector,
                   "drafts_source": drafts_source, "drafts_kept": drafts_kept,
-                  "defaults": saved.get("defaults") or {}}          # (v0.13) the page's kept answer defaults
+                  "defaults": saved.get("defaults") or {},          # (v0.13) the page's kept answer defaults
+                  "lora": lora}
+
+
+def start_adapters(a, ps) -> Adapters | None:
+    """(Lapilli) The adapters a model starts with: its command line's or --config's (--lora, --lora-alias...), else (v0.16) the
+    ones its page keeps (Adapters.from_page: an adapter whose file is gone or no longer in the adapters folder is left out,
+    never the model, and `ps` says what was). LoraError for a bad option of the command line."""
+    lp = (ps or {}).get("lora") or {}
+    if lp.get("source") != "page":
+        return Adapters.from_options(a, a.model)
+    if lp.get("room_refused"):                          # the room the command line keeps holds none of them
+        return None
+    adapters, left = Adapters.from_page(lp.get("kept"), Path(lp["folder"]))
+    lp["left_out"] = left
+    return adapters
+
+
+def drop_taken_page_names(s, others, configured) -> None:
+    """(Lapilli, v0.16) The model names the page's adapters give `s` that another model already has (one of `others`, one of
+    the `configured` names, or its own): left out with a warning, never the model, which check_models would refuse."""
+    lp = (getattr(s, "page_settings", None) or {}).get("lora") or {}
+    if lp.get("source") != "page" or getattr(s, "lora", None) is None:
+        return
+    taken = {n for x in others if x is not s for n in x.served_names()} | set(configured) | {s.model}
+    path = getattr(s.engine, "model_path", None)
+    if isinstance(path, str) and path:
+        taken.add(path.replace("\\", "/").rsplit("/", 1)[-1])
+    for alias in s.lora.alias_names():
+        if alias in taken:
+            why = "another model of this server has the name"
+            s.lora.drop_name(alias, why)
+            lp.setdefault("left_out", []).append({"name": alias, "why": why})
+            print(f"[server] warning: lora: the page's {alias} is left out: {why}", flush=True)
 
 
 def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: list[str], known, plan, page=None) -> dict:
@@ -349,13 +390,24 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
             cfg["gpu_smi"] = [c.get("smi", -1) for c in plan.get("cards") or []]
             # (Lapilli) the VRAM the adapters of the start take, read from their files: the engine keeps it
             # (--lora-vram-mib), the user's number when it holds them; every engine of a pool gets it with the args
+            given = flag_value(list(file_engine) + list(cli_engine), "--lora-vram-mib")
+            lp = (cfg.get("page_settings") or {}).get("lora")
+            if lp is not None:                         # (v0.16) what the page's Apply sizes the room again with
+                lp["room_given"], lp["room_flag"] = given, known is None or "--lora-vram-mib" in known
             try:
-                words, said = start_room(Adapters.from_options(a, a.model),
-                                         flag_value(list(file_engine) + list(cli_engine), "--lora-vram-mib"), known)
+                words, said = start_room(start_adapters(a, cfg.get("page_settings")), given, known)
             except LoraError as e:
-                raise ModelError(str(e)) from None
+                if lp is None or lp.get("source") != "page":
+                    raise ModelError(str(e)) from None
+                # (v0.16) the page's adapters never keep the model from starting: left out, and the page says why
+                lp["room_refused"] = True
+                lp["left_out"] = [{"name": x["name"], "why": str(e).removeprefix("lora: ")}
+                                  for x in (lp.get("kept") or {}).get("adapters") or []]
+                words, said = [], []
             cfg["args"] += words
             lines.extend(tagged("lora", s) for s in said)
+            for x in (lp or {}).get("left_out") or []:
+                lines.append(f"[server] warning: lora: the page's {x['name']} is left out: {x['why']}")
             if "pool_plans" not in cfg:
                 cfg["args"] += ["--gpu", ",".join(str(i) for i in range(len(plan.get("cards") or [])))]
                 for flag, value in (("--gpu-mode", gpu_text(a.gpu_mode)), ("--gpu-share", gpu_text(a.gpu_share))):
@@ -559,7 +611,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
     try:                                                # (Lapilli) its LoRA adapters, placed at each start (Service._lora_place)
-        svc.lora = Adapters.from_options(a, a.model)
+        svc.lora = start_adapters(a, cfg.get("page_settings"))
     except LoraError as e:
         raise ModelError(str(e)) from None
     svc.page_settings = cfg.get("page_settings")      # (Lapilli) what the page's Engine settings show and change
@@ -1034,6 +1086,9 @@ def main() -> int:
             configs = replica_configs(cfg)
             replicas = [build_model(m, c, logs, several or len(configs) > 1, known) for c in configs]
             s = replicas[0]
+            # (Lapilli, v0.16) a model name the page's adapters give it that another model has: left out, not the model
+            drop_taken_page_names(s, router.services, [n for c, *_ in checked if c is not m and c.model
+                                                       for n in (c.alias or Path(c.model).name, Path(c.model).name)])
             check_models([*router.services, s], {**router.pools, s: replicas})
             for replica in replicas[1:]:
                 replica.share_model_state(s)

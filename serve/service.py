@@ -129,6 +129,8 @@ class Service:
     external_sleep = False                              # only an explicit wake may take the GPU back
     lora = None                                         # (Lapilli) the model's adapters (serve/api/lora.py.Adapters), else None
     lora_queued = None                                  # (Lapilli) an adapter load or unload waiting for the first gap
+    lora_strict = False                                 # (v0.16) the page's Apply runs: a refused adapter of the page fails it
+    page_settings = None                                # (v0.16) what the page's Engine settings show and change (the server's)
     boot_error = None                                   # the start-up load's failure, for the requests queued behind it
     start_tries = None                                  # tries of a load other than the start-up's (None: the engine's)
 
@@ -280,6 +282,7 @@ class Service:
         # API waits for the first gap, as a resize: lora_queued holds new requests back meanwhile (_vram_gate)
         self.lora = None
         self.lora_queued = None
+        self.lora_strict = False                        # (v0.16) the page's Apply: a refused adapter of the page fails it
         # (Lapilli) the page's Engine settings (serve/engine/settings.py): queued like a resize, applied by a restart
         self.page_settings: dict | None = None          # set by the server: kept file, the model's length, sources
         self.settings_queued: dict | None = None        # {"context": N, "vision": "on" | "off"} not yet applied
@@ -623,11 +626,34 @@ class Service:
                 self.engine.vram(self.vram_reserve)
             except (ValueError, EngineDied) as e:
                 print(f"[server] warning: VRAM reserve of {self.vram_reserve} MiB not applied ({e})", flush=True)
+        self._note_lora_places()
         self._lora_place()
+
+    def _note_lora_places(self) -> None:
+        """(Lapilli, v0.16) What the engine that just started says of adapters (INFO lora=, -1 when it says nothing of them),
+        kept beside the page's settings: the page knows it while the engine does not run, and after the server restarts."""
+        lp = (self.page_settings or {}).get("lora")
+        info = getattr(self.engine, "info", None)
+        if lp is None or not isinstance(info, dict) or not info:
+            return
+        from serve.api.lora import places_of
+        n = places_of(info)
+        n = -1 if n is None else n
+        if lp.get("places") == n:
+            return
+        lp["places"] = n
+        from serve.engine import settings as page
+        path = (self.page_settings or {}).get("path")
+        if path:
+            try:
+                page.save(path, {**page.load(path), "lora_places": n})
+            except OSError as e:
+                print(f"[server] warning: lora: what the engine says of adapters is not kept ({e})", flush=True)
 
     def _lora_place(self) -> None:
         """(Lapilli) Every adapter onto the engine that just started (caller holds fifo): a refusal ends the engine and the
-        load fails with the engine's sentence, at the start as at a restart."""
+        load fails with the engine's sentence, at the start as at a restart. (v0.16) An adapter of the page's is left out
+        instead, with the names that apply it, except at the page's Apply (lora_strict), which then goes back."""
         if self.lora is None or not self.lora.adapters():
             return
         try:
@@ -635,6 +661,13 @@ class Service:
                 try:
                     note = self.lora.place_one(self.engine, a)
                 except LoraError as e:
+                    if a.page and not self.lora_strict:
+                        left = self.lora.leave_out(a, str(e))
+                        lp = (self.page_settings or {}).get("lora")
+                        if lp is not None:
+                            lp["left_out"] = [x for x in lp.get("left_out") or [] if x["name"] not in {y["name"] for y in left}] + left
+                        print(f"[server] warning: lora: the page's {a.name} is left out: {left[0]['why']}", flush=True)
+                        continue
                     if not a.from_api:
                         raise
                     # (Lapilli) an adapter POST /v1/load_lora_adapter added, whose file the engine no longer takes (gone,
@@ -973,7 +1006,93 @@ class Service:
                        "choices": list(page.CHOICES[k].values[ps.get("arch")]), **v} for k, v in (ps.get("choices") or {}).items()},
                 "loaded": self.loaded(), "queued": queued, "state": state,
                 # (v0.13) the answers' defaults, changed without a restart (set_answer_defaults); what the engine runs with
-                "defaults": self.answer_defaults() if ps.get("path") else None, "running": self.engine_running()}
+                "defaults": self.answer_defaults() if ps.get("path") else None, "running": self.engine_running(),
+                "lora": self.page_lora_view()}                  # (v0.16) the LoRA adapters
+
+    def page_lora_view(self) -> dict | None:
+        """(Lapilli, v0.16) GET /api/engine-settings "lora": whether this model takes adapters (its engine's word: INFO lora=,
+        kept from its last start while it does not run; None before its first), why not, whether the page may change them
+        (`locked`: the command line's or a pool's), the adapters folder and its files, each judged once here
+        (serve/api/lora.py folder_entries), the page's kept adapters, and what serves now: each adapter placed (rank and
+        VRAM as the engine said), the names they give the model, the VRAM the engine sets aside for them, and what the last
+        start left out. None for a model whose page has no such settings."""
+        from serve.api.lora import (LOCKED_COMMAND_LINE, LOCKED_POOL, cannot_apply, folder_entries, kept_mib,
+                                    places_of)
+        ps = self.page_settings or {}
+        lp = ps.get("lora")
+        if lp is None:
+            return None
+        info = getattr(self.engine, "info", None) if self.loaded() else None
+        if isinstance(info, dict) and info:
+            places = places_of(info)
+            places = -1 if places is None else places
+        else:
+            places = lp.get("places")
+        available = None if places is None else places > 0
+        why_not = None if available is not False else cannot_apply({} if places == -1 else {"lora": places})
+        locked = LOCKED_COMMAND_LINE if lp.get("source") == "command line" else LOCKED_POOL if lp.get("pool") else None
+        lora = self.lora
+        return {"available": available, "why_not": why_not, "source": lp.get("source"), "locked": locked,
+                "folder": lp.get("folder"),
+                "files": folder_entries(lp["folder"], ps.get("arch")) if available and lp.get("folder") and not locked else [],
+                "kept": lp.get("kept"),
+                "serving": {"adapters": lora.page_view() if lora is not None else [],
+                            "names": [{"name": n, "adapters": ads} for n, ads in lora.alias_rows()] if lora is not None else [],
+                            "set_aside_mib": kept_mib(self.engine) if self.loaded() else None,
+                            "left_out": list(lp.get("left_out") or [])}}
+
+    def check_page_lora(self, value, taken=()) -> dict:
+        """(Lapilli, v0.16) The page's adapters as POST /api/engine-settings sends them, checked before the restart: the shape
+        and the options' rules (check_page), each file inside the adapters folder (api_path, the API's own rule and
+        sentences) and not one the engine refuses for certain (refused_file), the names free (`taken`: the other models'
+        names; this model's own, its file's and those POST /v1/load_lora_adapter gave), 8 adapters at most with the API's,
+        and the room the command line keeps (--lora-vram-mib). The kept form; LoraError (400, 404, 409) says why not."""
+        from pathlib import Path as P
+        from serve.api.lora import (LOCKED_COMMAND_LINE, LOCKED_POOL, MOST_LOADED, Adapters, check_page, mib,
+                                    need_bytes, refused_file, size_of)
+        ps = self.page_settings or {}
+        lp = ps.get("lora")
+        if lp is None or getattr(self.engine, "spawn", None) is None:
+            raise LoraError("lora: this server cannot change its adapters from the page")
+        if lp.get("source") == "command line":
+            raise LoraError(f"lora: {LOCKED_COMMAND_LINE}")
+        if lp.get("pool"):
+            raise LoraError(f"lora: {LOCKED_POOL}")
+        view = self.page_lora_view()
+        if view["available"] is None:
+            raise LoraError("lora: what this model takes is known once it has loaded: load it first")
+        if view["available"] is False:
+            raise LoraError(view["why_not"])
+        block = check_page(value)
+        probe = Adapters([], folder=P(lp["folder"]))
+        api = [a for a in (self.lora.adapters() if self.lora is not None else []) if a.from_api]
+        reals = []
+        for item in block["adapters"]:
+            real = probe.api_path(item["file"])          # 404 for a file that is not there, 400 for one outside the folder
+            why = refused_file(real, ps.get("arch"))
+            if why is not None:
+                raise LoraError(why)
+            if any(x.name == item["name"] for x in api):
+                raise LoraError(f"lora: the name {item['name']} is taken", 409)
+            reals.append(real)
+        if len(reals) + len(api) > MOST_LOADED:
+            raise LoraError(f"lora: {len(reals) + len(api)} adapters with those the API loaded, the most is {MOST_LOADED}")
+        own = {n for n in self.served_names() if n not in (self.lora.alias_names() if self.lora is not None else [])}
+        api_names = {x.name for x in api}
+        for alias in block["names"]:
+            if alias in taken or alias in own or alias in api_names:
+                raise LoraError(f"lora: the name {alias} is taken", 409)
+        given = lp.get("room_given")
+        if given is not None and reals:
+            need = mib(need_bytes([size_of(r) for r in reals] + [Adapters.size(x) for x in api]))
+            try:
+                have = int(given)
+            except ValueError:
+                have = 0
+            if have < need:
+                raise LoraError(f"lora: these adapters need {need} MiB of VRAM, --lora-vram-mib {given} keeps less: give "
+                                f"--lora-vram-mib {need} or more on the command line")
+        return block
 
     def _draft_window(self) -> int | None:
         """The draft window the engine runs: its own INFO spec= once loaded, else the plan's at start."""
@@ -990,7 +1109,7 @@ class Service:
         w = ps.get("drafts_window")
         return (isinstance(w, int) and w > 0) or ps.get("drafts_kept") == "off" or (self._draft_window() or 0) > 0
 
-    def request_engine_settings(self, context=None, vision=None, drafts=None, **choices) -> dict:
+    def request_engine_settings(self, context=None, vision=None, drafts=None, lora=None, taken=(), **choices) -> dict:
         """POST /api/engine-settings: queue a new context and/or image input. Applied by restarting the engine once
         the running requests have finished (new ones wait meanwhile, as for a resize), kept for the next start; a
         context the cards cannot hold goes back to the previous settings and says why. ValueError: refused."""
@@ -1036,6 +1155,8 @@ class Service:
             if free is not None and free < known["gib"] + TABLE_ROOM_GIB:
                 raise ValueError(f"the table takes up to {known['gib']:.0f} GB of RAM, and {free:.0f} GB are free")
             job[k] = value
+        if lora is not None:                             # (v0.16) the LoRA adapters: their own checks (check_page_lora)
+            job["lora"] = self.check_page_lora(lora, taken)
         if not job:
             raise ValueError("nothing to change: give context, vision and/or drafts")
         with self.vram_cv:
@@ -1045,6 +1166,39 @@ class Service:
                 self.settings_worker = threading.Thread(target=self._settings_worker, daemon=True)
                 self.settings_worker.start()
         return {"status": "pending", **job}
+
+    def _page_adapters(self, block: dict, args: list[str]) -> tuple:
+        """(Lapilli, v0.16) The Apply's adapters: the page's (strict: a file gone since the POST is a LoraError), then those
+        POST /v1/load_lora_adapter loaded, as at any start; a name the page no longer gives answers a 404 that says so, never
+        the model alone; and the engine's arguments with the room they take (--lora-vram-mib, start_room's count), unless
+        the command line keeps its own. (Adapters or None, arguments)."""
+        from pathlib import Path as P
+        from serve.api.lora import Adapters, start_room
+        lp = self.page_settings["lora"]
+        old = self.lora
+        new, _ = Adapters.from_page(block, P(lp["folder"]), strict=True)
+        api = [a for a in (old.adapters() if old is not None else []) if a.from_api]
+        removed = (set(old.alias_names()) if old is not None else set()) - set(block.get("names") or {}) - {a.name for a in api}
+        if new is None and (api or removed or (old is not None and old.gone)):
+            new = Adapters([], text_only=block.get("without_image_part") is True, folder=P(lp["folder"]))
+        if new is not None:
+            for a in api:
+                new.adopt(a)
+            if old is not None:
+                new.gone.update(old.gone)
+            new.left.update({n: "the page no longer gives this name" for n in removed})
+        if lp.get("room_given") is None and lp.get("room_flag", True):
+            out, i = [], 0
+            while i < len(args):
+                w = args[i]
+                if w == "--lora-vram-mib":
+                    i += 2
+                    continue
+                if not w.startswith("--lora-vram-mib="):
+                    out.append(w)
+                i += 1
+            args = out + start_room(new, None)[0]
+        return new, args
 
     def _settings_worker(self) -> None:
         """Apply the queued settings at the first gap: the running requests finish, new ones wait (`_vram_gate`)."""
@@ -1108,8 +1262,18 @@ class Service:
             for k in page.CHOICES:
                 if k in job:
                     args = page.with_choice(args, page.CHOICES[k], job[k])
+            old_lora = new_lora = self.lora
+            if "lora" in job:                            # (v0.16) the page's adapters, then the API's, and their room
+                try:
+                    new_lora, args = self._page_adapters(job["lora"], args)
+                except LoraError as e:                   # a file gone since the POST: nothing restarted, nothing kept
+                    print(f"[server] warning: engine settings not applied ({e})", flush=True)
+                    self.settings_state = {"status": "failed", "error": str(e), "restored": True, "at": int(time.time()), **job}
+                    done = True
+                    return dict(self.settings_state)
             was_loaded = self.loaded()
-            what = ", ".join(f"{k} {v}" for k, v in job.items())
+            what = ", ".join(f"{k} {v}" if k != "lora" else
+                             f"lora {len(v['adapters'])} adapters and {len(v['names'])} model names" for k, v in job.items())
             print(f"[server] engine settings: {what}" + (" (restarting the engine)" if was_loaded else
                                                          " (applied when the model loads)"), flush=True)
             if was_loaded:
@@ -1117,16 +1281,19 @@ class Service:
             eng.spawn = (old_spawn[0], args) + tuple(old_spawn[2:])
             if "vision" in job:
                 self._set_engine_vision(job["vision"] == "on")
+            self.lora = new_lora
             failure = None
             if was_loaded:
                 tries = self.start_tries
                 self.start_tries = 1                     # a context that does not fit is said at once, not three times
+                self.lora_strict = "lora" in job         # (v0.16) an adapter the engine refuses fails the Apply
                 try:
                     self.ensure_loaded()
                 except Exception as e:                   # EngineStartError, GpuBusy, EngineDied: back to what ran
                     failure = e
                 finally:
                     self.start_tries = tries
+                    self.lora_strict = False
             if failure is not None:
                 why = str(failure).strip() or type(failure).__name__
                 print(f"[server] warning: engine settings not applied ({why}): back to the previous ones", flush=True)
@@ -1137,6 +1304,7 @@ class Service:
                 eng.spawn = old_spawn
                 if "vision" in job:
                     self._set_engine_vision(old_vision is not None, old_vision)
+                self.lora = old_lora                     # (v0.16) the adapters that ran, with their names
                 again = None                             # the previous settings' own failure, if they fail too
                 try:
                     self.ensure_loaded()
@@ -1168,6 +1336,9 @@ class Service:
                 if k in job:
                     kept[k] = job[k]
                     ps["choices"][k]["source"] = "page"
+            if "lora" in job:                            # (v0.16) kept for the next start, the page's from now on
+                kept["lora"] = job["lora"]
+                ps["lora"].update(kept=job["lora"], source="page", left_out=[])
             note = None
             try:
                 page.save(ps["path"], kept)

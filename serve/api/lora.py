@@ -8,11 +8,14 @@ The engine gets the mix as ` lora=n:force,...` on the request's GEN line (src/pr
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import os
 import re
+import struct
 import threading
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePath
 
 from serve.api.lora_size import Size, mib, need_bytes, size_of
@@ -205,6 +208,7 @@ class Adapter:
     scale: float                     # the scale for everyone: --lora 1.0, --lora-scaled, 0 with --lora-init-without-apply
     text_only: bool = False
     from_api: bool = False           # loaded by POST /v1/load_lora_adapter: its name is a model name too (vLLM)
+    page: bool = False               # (v0.16) kept by the page (Engine settings): left out at a start that refuses it
     rank: int | None = None
     bytes: int | None = None
     fingerprint: str | None = None
@@ -241,6 +245,7 @@ class Adapters:
         self.folder = folder
         self.aliases: dict[str, dict[str, float]] = {}
         self.gone: dict[str, str] = {}   # a name POST /v1/load_lora_adapter gave, taken away since: why (gone_reason)
+        self.left: dict[str, str] = {}   # (v0.16) a model name of the page's that serves nothing: why (gone_reason)
         for alias, mix in (aliases or {}).items():
             for name in mix:
                 if self._named(name) is None:
@@ -268,6 +273,40 @@ class Adapters:
         folder = Path(model_path).resolve().parent / FOLDER if model_path else None
         return cls(specs, aliases, getattr(a, "lora_init_without_apply", False) is True,
                    getattr(a, "lora_text_only", False) is True, folder)
+
+    @classmethod
+    def from_page(cls, block, folder: Path, strict: bool = False) -> tuple["Adapters | None", list[dict]]:
+        """(Lapilli, v0.16) The adapters the page keeps for a model (check_page's form), their files taken in its adapters folder
+        and nowhere else (api_path): (the Adapters, or None when the page keeps none; what was left out, [{"name", "why"}]).
+        An adapter whose file is gone or no longer inside the folder is left out, and so is a model name that applies it,
+        which then answers a 404 that says why (gone_reason): a setting of the page never keeps the model from starting.
+        `strict` (the page's Apply): LoraError instead."""
+        block = block if isinstance(block, dict) else {}
+        probe = cls([], folder=folder)
+        specs, lost, left = [], set(), []
+        for item in block.get("adapters") or []:
+            try:
+                specs.append((item["name"], probe.api_path(item["file"]), float(item["scale"])))
+            except LoraError as e:
+                if strict:
+                    raise
+                lost.add(item["name"])
+                left.append({"name": item["name"], "why": str(e).removeprefix("lora: ")})
+        aliases: dict[str, dict[str, float]] = {}
+        for alias, mix in (block.get("names") or {}).items():
+            gone = [n for n, scale in mix.items() if n in lost and scale != 0.0]
+            if gone:
+                left.append({"name": alias, "why": f"it applies {gone[0]}, which was left out"})
+                continue
+            aliases[alias] = {n: float(scale) for n, scale in mix.items() if n not in lost}
+        if not specs and not aliases and not left:
+            return None, left
+        out = cls(specs, aliases, block.get("model_alone") is True, block.get("without_image_part") is True, folder)
+        for a in out.adapters():
+            a.page = True
+        names = block.get("names") or {}
+        out.left.update({x["name"]: x["why"] for x in left if x["name"] in names})
+        return out, left
 
     # ---- reading
     def adapters(self) -> list[Adapter]:
@@ -327,6 +366,15 @@ class Adapters:
                      "rank": a.rank, "vram_mib": None if a.bytes is None else math.ceil(a.bytes / 2 ** 20),
                      "aliases": [alias for alias, mix in self.aliases.items() if mix.get(a.name, 0.0) != 0.0]}
                     for a in self.adapters()]
+
+    def page_view(self) -> list[dict]:
+        """(Lapilli, v0.16) The page's LoRA block, of each adapter placed: its name, its file's name, its scale for everyone,
+        its rank and VRAM as the engine said at LORA LOAD (None before), and where it comes from (the page, the API or the
+        command line)."""
+        with self.lock:
+            return [{"name": a.name, "file": re.split(r"[/\\]", a.path.rstrip("/\\") or a.path)[-1], "scale": a.scale,
+                     "rank": a.rank, "vram_mib": None if a.bytes is None else math.ceil(a.bytes / 2 ** 20),
+                     "from": "api" if a.from_api else "page" if a.page else "command line"} for a in self.adapters()]
 
     def _entry_list(self, items, what: str) -> dict[int, float]:
         """llama.cpp's list [{"id": N | "name": S, "scale": F}] as {number: scale}; LoraError otherwise."""
@@ -463,10 +511,54 @@ class Adapters:
                     while len(self.gone) > GONE_KEPT:
                         del self.gone[next(iter(self.gone))]
 
+    def leave_out(self, a: Adapter, why: str) -> list[dict]:
+        """(Lapilli, v0.16) An adapter of the page's that the engine refused at a start other than the page's Apply (its file
+        changed, or no longer fits): forgotten, with the model names that apply it, which then answer a 404 that says why.
+        What was left out, [{"name", "why"}]: the model starts without them."""
+        why = why.removeprefix("lora: ")
+        out = [{"name": a.name, "why": why}]
+        with self.lock:
+            if self.slots[a.number] is a:
+                self.slots[a.number] = None
+            for alias, mix in list(self.aliases.items()):
+                if mix.get(a.name, 0.0) != 0.0:
+                    del self.aliases[alias]
+                    self.left[alias] = f"it applies {a.name}, which was left out"
+                    out.append({"name": alias, "why": self.left[alias]})
+                else:
+                    mix.pop(a.name, None)
+        return out
+
+    def drop_name(self, name: str, why: str) -> None:
+        """(Lapilli, v0.16) A model name of the page's that the start cannot give (another model has it): it serves nothing
+        for this model, and says why."""
+        with self.lock:
+            self.aliases.pop(name, None)
+            self.left[name] = why
+
+    def adopt(self, a: Adapter) -> Adapter:
+        """(Lapilli, v0.16) An adapter POST /v1/load_lora_adapter added, carried over to the adapters a page's Apply makes: the
+        lowest free number, its scale for everyone, its name still a model name that applies it at 1.0; placed after the
+        page's at the start that follows. LoraError (409) without room or with its name taken (the Apply's checks say so
+        before)."""
+        with self.lock:
+            if self._named(a.name) is not None or a.name in self.aliases:
+                raise LoraError(f"lora: the name {a.name} is taken", 409)
+            free = next((i for i, x in enumerate(self.slots) if x is None), None)
+            if free is None:
+                raise LoraError(f"lora: {MOST_LOADED} adapters are loaded, the most: unload one first", 409)
+            b = Adapter(free, a.name, a.path, a.scale, self.text_only, from_api=True)
+            self.slots[free] = b
+            self.aliases[a.name] = {a.name: 1.0}
+            return b
+
     def gone_reason(self, name) -> str | None:
         """The 404's sentence for a name an adapter gave the model and no longer does, else None."""
         with self.lock:   # a name loaded again serves again (a load that fails keeps it gone)
+            left = self.left.get(name) if isinstance(name, str) and name not in self.aliases else None
             why = self.gone.get(name) if isinstance(name, str) and name not in self.aliases else None
+        if left is not None:              # (v0.16) a name of the page's: never the model alone in its place either
+            return f"lora: the model name {name} is not served ({left}): see About, Engine settings, LoRA adapters"
         return None if why is None else (f"lora: the adapter {name} is no longer loaded ({why}): load it again with "
                                          "POST /v1/load_lora_adapter")
 
@@ -558,3 +650,232 @@ class Adapters:
         if errors:
             raise errors[0]
         return a
+
+
+# ---- (Lapilli, v0.16) the page's adapters: About, Engine settings, LoRA adapters (serve/engine/settings.py "lora"), kept per
+# model file and applied by a restart like the card's other settings. Their files are taken in the adapters folder beside the
+# model and nowhere else, as POST /v1/load_lora_adapter's (api_path): the page is a web page, and a path of its own would make
+# the engine read any file of the machine. The command line and the config file still name any path.
+PAGE_KEYS = ("adapters", "model_alone", "without_image_part", "names")
+# src/lora/read.cpp pickle_name: the names the engine refuses as pickle files (which can run code)
+PICKLE_NAMES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle")
+LIST_MOST = 256                       # the entries of an adapters folder the page lists, at most
+LOCKED_COMMAND_LINE = "the adapters are set on the server's command line or in its config file (--lora): change it there"
+LOCKED_POOL = "the adapters of a model on several engines (--gpu-mode pool) are set on its command line"
+_JUDGED: dict[tuple, dict] = {}       # a file's verdict by (path, size, time, family): the page reads the folder often
+_JUDGED_LOCK = threading.Lock()
+
+
+def check_page(value) -> dict:
+    """The page's adapters as kept: {"adapters": [{"name", "file", "scale"}], "model_alone", "without_image_part",
+    "names": {NAME: {ADAPTER: SCALE}}}, by the rules of the options (8 at most, 4 applied at once, names, scales from -10 to
+    10). `file` is a file or folder inside the adapters folder (api_path checks it where the folder is known). LoraError
+    says why not."""
+    if not isinstance(value, dict):
+        raise LoraError('lora: send an object: {"adapters": [...], "names": {...}}')
+    extra = sorted(set(value) - set(PAGE_KEYS))
+    if extra:
+        raise LoraError(f"lora: unexpected key {extra[0]!r}")
+    adapters, names = value.get("adapters", []), value.get("names", {})
+    model_alone, without = value.get("model_alone", False), value.get("without_image_part", False)
+    if not isinstance(model_alone, bool) or not isinstance(without, bool):
+        raise LoraError('lora: "model_alone" and "without_image_part" are true or false')
+    if not isinstance(adapters, list):
+        raise LoraError('lora: "adapters": a list of {"name", "file", "scale"}')
+    out: list[dict] = []
+    for item in adapters:
+        if not isinstance(item, dict) or set(item) - {"name", "file", "scale"} or "name" not in item or "file" not in item:
+            raise LoraError('lora: each adapter is {"name", "file", "scale"}')
+        name = checked_name(item["name"], "the adapter name")
+        file = item["file"]
+        if not isinstance(file, str) or not file.strip():
+            raise LoraError(f"lora: {name}: the name of a file or folder in the adapters folder")
+        if any(a["name"] == name for a in out):
+            raise LoraError(f"lora: two adapters are named {name}: give each its own")
+        out.append({"name": name, "file": file, "scale": checked_force(item.get("scale", 1.0), name)})
+    if len(out) > MOST_LOADED:
+        raise LoraError(f"lora: {len(out)} adapters, the most is {MOST_LOADED}")
+    if not model_alone and sum(1 for a in out if a["scale"] != 0.0) > MOST_MIXED:
+        raise LoraError(f"lora: at most {MOST_MIXED} adapters apply at once: give some a scale of 0, or keep the model alone for "
+                        "the requests that choose no adapter")
+    if not isinstance(names, dict):
+        raise LoraError('lora: "names": {"NAME": {"ADAPTER": SCALE}}')
+    known = {a["name"] for a in out}
+    kept: dict[str, dict[str, float]] = {}
+    for alias, mix in names.items():
+        checked_name(alias, "the model name")
+        if not isinstance(mix, dict) or not mix:
+            raise LoraError(f"lora: the model name {alias} applies no adapter")
+        m: dict[str, float] = {}
+        for n, scale in mix.items():
+            if n not in known:
+                raise LoraError(f"lora: the model name {alias} applies {n}, which the list does not load")
+            m[n] = checked_force(scale, f"{n} in the model name {alias}")
+        if sum(1 for v in m.values() if v != 0.0) > MOST_MIXED:
+            raise LoraError(f"lora: the model name {alias}: at most {MOST_MIXED} adapters in one mix")
+        kept[alias] = m
+    return {"adapters": out, "model_alone": model_alone, "without_image_part": without, "names": kept}
+
+
+@lru_cache(maxsize=1)
+def _families() -> dict:
+    """data/lora/names.json's families ({} when it cannot be read): the archs of each, as the engine reads them."""
+    from serve.api.lora_size import NAMES
+    try:
+        families = json.loads(NAMES.read_text(encoding="utf-8"))["families"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return families if isinstance(families, dict) else {}
+
+
+def family_of(arch) -> str | None:
+    """The model family of a pack's architecture, as data/lora/names.json names them (the engine's `family`), else None."""
+    families = _families()
+    if not isinstance(arch, str):
+        return None
+    if arch in families:
+        return arch
+    return next((k for k, f in families.items() if arch in (f.get("archs") or [])), None)
+
+
+def _shown(raw: bytes) -> str:
+    """src/lora/common.cpp shown(): a name taken from a file, printable ASCII kept, every other byte as \\xNN, 160 at most."""
+    out = ""
+    for c in raw:
+        if len(out) >= 160:
+            break
+        out += chr(c) if 0x20 <= c < 0x7F else f"\\x{c:02x}"
+    return out + "..." if len(out) >= 160 else out
+
+
+def _gguf_texts(path: Path, keys: tuple[str, ...]) -> dict[str, bytes]:
+    """The string values of `keys` in a GGUF file's header, as bytes ({} for a file whose header cannot be read)."""
+    from serve.api.lora_size import _STRING, _Reader, _Short, _skip_value
+    out: dict[str, bytes] = {}
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            r = _Reader(f, size)
+            if r.take(4) != b"GGUF" or r.u32() < 2:
+                return {}
+            r.u64()                                      # the tensors: their infos follow the values
+            n_kv = r.u64()
+            if n_kv > 1 << 20:
+                return {}
+            for _ in range(n_kv):
+                key, t = r.string(), r.u32()
+                if key in keys and t == _STRING:
+                    n = r.u64()
+                    if n > 1 << 20:
+                        return {}
+                    out[key] = r.take(n)
+                else:
+                    _skip_value(r, t)
+    except (OSError, _Short, ValueError, struct.error, RecursionError, MemoryError):
+        return {}
+    return out
+
+
+def refused_file(path, arch) -> str | None:
+    """What the engine refuses of an adapter's file when it is certain from its name or its GGUF header, in the engine's own
+    sentences (src/lora/read.cpp, src/lora/gguf.cpp): a pickle file, a GGUF that is not a LoRA adapter, or one made for
+    another model family. None otherwise: the engine says the rest when it places it, and a header this cannot read is the
+    engine's to judge, never refused here."""
+    p = Path(path)
+    name = p.name
+    try:
+        with open(p, "rb") as f:
+            magic = f.read(4) if p.is_file() else b""
+    except OSError:
+        magic = b""
+    if magic != b"GGUF":
+        if p.is_file() and name.lower().endswith(PICKLE_NAMES):
+            return f"lora: {name} is a pickle file, which can run code: use safetensors or GGUF"
+        return None
+    t = _gguf_texts(p, ("general.type", "adapter.type", "general.architecture"))
+    if not t:
+        return None
+    if "general.type" not in t:
+        return f"lora: {name} is not an adapter: it has no general.type"
+    if t["general.type"] != b"adapter":
+        return f"lora: {name} is a {_shown(t['general.type'])}, not an adapter (general.type)"
+    if t.get("adapter.type") != b"lora":
+        kind = _shown(t["adapter.type"]) if "adapter.type" in t else "missing"
+        return f"lora: {name} is not a LoRA adapter (adapter.type {kind})"
+    family = family_of(arch)
+    if family is None:
+        return None
+    if "general.architecture" not in t:
+        return f"lora: {name} does not say which model it is made for (general.architecture)"
+    entry = _families().get(family)
+    archs = (entry.get("archs") if isinstance(entry, dict) else None) or [family]
+    made = t["general.architecture"].decode("utf-8", "replace")
+    if made not in archs:
+        return f"lora: {name} is made for {_shown(t['general.architecture'])}, this model is {family}"
+    return None
+
+
+def _judge(path: Path, kind: str, arch) -> dict:
+    """One entry of the adapters folder, judged once for its size and time: {"mib", "rank", "refused"}."""
+    from serve.api.lora_size import _gguf_pairs, _peft_pairs, _Short, mib, size_of
+    try:
+        st = (path / "adapter_model.safetensors" if path.is_dir() else path).stat()
+        key = (str(path), st.st_size, st.st_mtime_ns, arch, kind)
+    except OSError:
+        return {"mib": None, "rank": None, "refused": None}
+    with _JUDGED_LOCK:
+        hit = _JUDGED.get(key)
+    if hit is not None:
+        return dict(hit)
+    if kind == "pickle":
+        out = {"mib": None, "rank": None, "refused": refused_file(path, arch)}
+    else:
+        refused = refused_file(path, arch) if kind == "gguf" else None
+        size = None if refused else size_of(path)
+        try:
+            pairs = _gguf_pairs(path)[1] if kind == "gguf" else _peft_pairs(path)
+        except (OSError, _Short, ValueError, UnicodeDecodeError, struct.error, TypeError, RecursionError, MemoryError):
+            pairs = []
+        out = {"mib": None if size is None else mib(size.tables), "rank": max((r for _, r, _, _ in pairs), default=None),
+               "refused": refused}
+    with _JUDGED_LOCK:
+        if len(_JUDGED) >= 4 * LIST_MOST:
+            _JUDGED.clear()
+        _JUDGED[key] = dict(out)
+    return out
+
+
+def folder_entries(folder, arch) -> list[dict]:
+    """The adapters folder's entries the page offers, by name: GGUF files, PEFT folders (adapter_model.safetensors beside
+    adapter_config.json), a .safetensors file with its adapter_config.json beside it, and the pickle files, refused. Each
+    {"file", "kind", "mib", "rank", "refused"}, judged here once (by size and time): the page shows what this says. [] for a
+    folder that is not there."""
+    base = Path(folder)
+    try:
+        items = sorted(base.iterdir(), key=lambda x: (x.name.lower(), x.name))
+    except OSError:
+        return []
+    config_beside = (base / "adapter_config.json").is_file()
+    out = []
+    for p in items:
+        name = p.name
+        if name.startswith("."):
+            continue
+        if p.is_dir():
+            if not ((p / "adapter_model.safetensors").is_file() and (p / "adapter_config.json").is_file()):
+                continue
+            kind = "peft"
+        elif not p.is_file():
+            continue
+        elif name.lower().endswith(".gguf"):
+            kind = "gguf"
+        elif name.lower().endswith(".safetensors") and config_beside:
+            kind = "peft"
+        elif name.lower().endswith(PICKLE_NAMES):
+            kind = "pickle"
+        else:
+            continue
+        out.append({"file": name, "kind": kind, **_judge(p, kind, arch)})
+        if len(out) >= LIST_MOST:
+            break
+    return out

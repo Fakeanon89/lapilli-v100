@@ -17,7 +17,12 @@ for nothing else and writes slower, so on stays the default.
 (v0.14) And CHOICES: flags of v0.11 to v0.13 that only some models take, each with the values measured for them on a V100.
 
 (v0.16) And the answers written at once (CHOICES "slots", --max-running): Basalt serves one at a time by default since 0.7.2, under Linux too;
-the page may ask for 2, 4 or 8, applied by a restart like the others (the server reads the engine's slots again at its start)."""
+the page may ask for 2, 4 or 8, applied by a restart like the others (the server reads the engine's slots again at its start).
+
+(v0.16) And the LoRA adapters (serve/api/lora.py check_page: their names, files in the adapters folder beside the model, scales, and
+the other model names they give it), applied by a restart like the others; any LoRA option on the command line or in --config wins
+over them all. With them, what the engine said of adapters at its last start ("lora_places", INFO lora=; -1 for an engine that says
+nothing of them), so the page knows it while the engine does not run."""
 from __future__ import annotations
 
 import json
@@ -109,6 +114,15 @@ def load(path) -> dict:
     for k in CHOICES:                          # (v0.14) whether this model takes the value is the reader's to see: the list may change
         if isinstance(data.get(k), str):
             out[k] = data[k]
+    if isinstance(data.get("lora"), dict):     # (v0.16) by the options' rules; a block it cannot accept is dropped whole
+        from serve.api.lora import check_page
+        try:
+            out["lora"] = check_page(data["lora"])
+        except ValueError:
+            pass
+    n = data.get("lora_places")
+    if isinstance(n, int) and not isinstance(n, bool) and n >= -1:
+        out["lora_places"] = n
     d = data.get("defaults")
     if isinstance(d, dict):                    # (v0.13) each by its rule; one it does not know or cannot accept is dropped
         kept = {}
@@ -149,8 +163,8 @@ def save(path, data: dict) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps({k: data[k] for k in ("max_context", "vision", "drafts", *CHOICES, "defaults") if data.get(k) not in (None, {})},
-                              indent=1) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps({k: data[k] for k in ("max_context", "vision", "drafts", *CHOICES, "defaults", "lora", "lora_places")
+                               if data.get(k) not in (None, {})}, indent=1) + "\n", encoding="utf-8")
     os.replace(tmp, p)
 
 
