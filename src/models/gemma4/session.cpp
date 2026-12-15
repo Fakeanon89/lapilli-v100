@@ -23,6 +23,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/log.hpp"
+#include "basalt/lora/adapter.hpp"   // (Lapilli) kScratchRows
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/models/gemma4/kernels.hpp"
 #include "basalt/program/expert_spill.hpp"
@@ -54,6 +55,8 @@ namespace wg = basalt::kernels::wgemm;
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 // with the KV pool: the device memory a slot's own graphs take while it runs, counted in the pool's budget
 constexpr uint64_t kSessionGraphs = 48ull << 20;
+// (Lapilli) the adapters' scratches (a prompt chunk's rows, a batch window's, a side window's): within what the server counts
+static_assert(kChunk + kBatchRows + kRows <= basalt::lora::kScratchRows, "the adapters' scratches outgrow the server's count");
 
 // The forward scratch every session of the model shares (one call at a time: each call syncs its stream before it
 // returns, and a batch window syncs every session's stream before it starts) for R rows, and the batch windows' graphs.
@@ -254,8 +257,9 @@ public:
             }
         }
         logits_ = (float*) (pooled ? carve(logit_bytes) : alloc(logit_bytes, ok));
-        if (pooled) {   // what a running slot takes from the pool at least, its window graphs counted in it
-            pooled_.set_unmapped(kSessionGraphs);
+        if (pooled) {   // what a running slot takes from the pool at least, its window graphs counted in it ((Lapilli) twice
+                        // when the start kept room for adapters: the graphs of windows with adapters stand beside the others)
+            pooled_.set_unmapped(m_.lora_room() ? 2 * kSessionGraphs : kSessionGraphs);
             m_.set_least(pooled_.least_backing());
         }
         if (const DrafterWeights* dw = m_.drafter()) {
@@ -1032,6 +1036,10 @@ private:
                 }
                 wg::gemm(c, x.act, rows, x.ws, stream_);
             }
+            if (lora_mask_) {   // (Lapilli) the rows' adapters on q, k and v (on a layer whose values are its keys, k's is both)
+                const LoraOut o[3] = {{x.q, qd, (int) qd}, {x.k, kd, (int) kd}, {x.v, kd, (int) kd}};
+                m_.lora().apply(l, LoraGroup::Qkv, lora_mask_, bk::lora::X::BF16, x.act, E, E, rows, x.lora, o, s.one ? 2 : 3, stream_);
+            }
             Prep p;
             p.q = x.q, p.k = x.k, p.v = x.v, p.ldq = qd, p.ldk = kd, p.ldv = kd;
             p.pos = pos;
@@ -1049,8 +1057,10 @@ private:
             a.act = x.act;
             attn_rows(a, qd, rows);
             product(w.o, x.tmp, E, rows);
-            // (Lapilli) the rows' adapters on the attention's output: B (A x) added to the product's rows, before the residual
-            if (lora_mask_) m_.lora().apply_o(l, lora_mask_, bk::lora::X::BF16, x.act, qd, (int) qd, rows, x.lora, x.tmp, E, E, stream_);
+            if (lora_mask_) {   // (Lapilli) the rows' adapters on the attention's output: B (A x) added to its rows, before the residual
+                const LoraOut o{x.tmp, E, E};
+                m_.lora().apply(l, LoraGroup::O, lora_mask_, bk::lora::X::BF16, x.act, qd, (int) qd, rows, x.lora, &o, 1, stream_);
+            }
             // the MLP
             add_norm(x.x, x.tmp, w.post_attn, g_.rms_eps, rows, E, stream_);
             wg::norm_pack(x.x, w.ffn_norm, g_.rms_eps, E, rows, x.act, nullptr, stream_);
@@ -1063,8 +1073,16 @@ private:
                 c.n = 2;
                 wg::gemm(c, x.act, rows, x.ws, stream_);
             }
+            if (lora_mask_) {   // (Lapilli) on gate and up, before the GELU
+                const LoraOut o[2] = {{x.g, F, g_.n_ff}, {x.u, F, g_.n_ff}};
+                m_.lora().apply(l, LoraGroup::GateUp, lora_mask_, bk::lora::X::BF16, x.act, E, E, rows, x.lora, o, 2, stream_);
+            }
             gelu_pack(x.g, x.u, rows, g_.n_ff, F, F, x.act, stream_);
             product(w.down, x.mlp, E, rows);
+            if (lora_mask_) {   // (Lapilli) on down, from the GELU's rows the product read
+                const LoraOut o{x.mlp, E, E};
+                m_.lora().apply(l, LoraGroup::Down, lora_mask_, bk::lora::X::BF16, x.act, F, g_.n_ff, rows, x.lora, &o, 1, stream_);
+            }
             FfnEnd fe;
             fe.x = x.x, fe.mlp = x.mlp, fe.n_post = w.post_ffw, fe.scalar = w.scalar, fe.eps = g_.rms_eps;
             if (g_.moe()) {   // the router reads the residual unweighted-normed; the experts its pre_ffw2 norm

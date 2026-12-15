@@ -152,9 +152,12 @@ public:
     model::Result lora_load(int number, const basalt::lora::Fitted& fitted, uint64_t fingerprint) override;
     model::Result lora_drop(int number) override;
     const Gemma4Lora& lora() const { return lora_; }
+    /// Whether the start kept room for adapters (--lora-vram-mib): a running slot then keeps room for their windows' graphs.
+    bool lora_room() const { return lora_room_; }
 
 private:
     Gemma4Lora lora_;
+    bool lora_room_ = false;
     bool mxfp8_experts_ = false;
     // [vision] the image encoder's lender: the prompt path's buffers go back to the driver while pictures are read
     bool lend_room(uint64_t bytes, std::string& err);
