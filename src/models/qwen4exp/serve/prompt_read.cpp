@@ -537,7 +537,11 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
         // the rest go over in blocks through one pinned buffer, cut at the same group boundaries as one call would use.
         bool bounced = false;
         if (rt_.multi_gpu && rt_.mtp_on && !rt_.stages.empty()) {
-            static constexpr int64_t kBounceRows = 2048;   // a multiple of the prefill group (kVerifySegMaxT at most)
+            // a multiple of the prefill group (kVerifySegMaxT at most).  (Lapilli) 256 rows, the drafter's own relay block: the copy off the
+            // last stage and the drafter's upload overlap finely (two V100s, Qwen4-35B-A3B, NVFP4, int8 K/V, tokens/s of a read of 4,096 /
+            // 16,384 / 32,768 tokens: 2,048 rows 4,962 / 6,610 / 7,017; 1,024 5,089 / 6,701 / 7,135; 512 5,148 / 6,790 / 7,170; 256 5,180 /
+            // 6,815 / 7,190; 128 and 64 the same as 256 within 0.2%; v0.15 5,025 / 6,540 / 6,899)
+            static constexpr int64_t kBounceRows = 256;
             static_assert(kBounceRows % basalt::kernels::kVerifySegMaxT == 0, "a block holds whole prefill groups");
             // the bounced prefill runs the drafter's prefill graphs too: the base table, as below
             const bool ok = drafter_prefill_at_base(rt_.vis_sel_off_,
@@ -549,7 +553,8 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
                     const int64_t r0 = basalt::core::split_bounce_first_row(rt_.mtp.first_needed(), p0, T, G);
                     if (r0 > 0 && !rt_.mtp.prefill(R_rows_in, nxt.data(), r0, p0, ce)) return false;   // never dereferenced, as on main
                     const int64_t blk = kBounceRows / G * G;
-                    const size_t cap = (size_t) (kBounceRows * HCN) * sizeof(float);
+                    // (Lapilli) two halves: the next block comes off the last stage while the drafter's card takes this one (below)
+                    const size_t half = (size_t) (blk * HCN) * sizeof(float), cap = 2 * half;
                     if (cap > rt_.rows_host_bytes_) {
                         if (rt_.rows_host_ != nullptr) cudaFreeHost(rt_.rows_host_);
                         rt_.rows_host_ = nullptr;
@@ -561,20 +566,71 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
                         }
                         rt_.rows_host_bytes_ = cap;
                     }
-                    // one bounce buffer serves every block: reusing rows_host_ relies on prefill_cur's cudaStreamSynchronize(cs_),
-                    // which ends each block's prefill before the next block's copy writes the buffer
-                    for (int64_t off = r0; off < T; off += blk) {
-                        const int64_t n = std::min<int64_t>(blk, T - off);
-                        const size_t nbytes = (size_t) (n * HCN) * sizeof(float);
-                        {
-                            const basalt::core::OnDevice on(rt_.stages.back()->dev);
-                            if (cudaMemcpy(rt_.rows_host_, R_rows_in + (size_t) (off * HCN), nbytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+                    // (Lapilli) The bounce's two legs overlap, as the driver's staged copy of v0.15 overlapped them: block k+1 comes off
+                    // the last stage's card (on its own link: the slow one, x4, on our second V100) on a stream of its own while the
+                    // drafter's card takes block k (its upload from the other half, its graphs).  Up to 0.7.3 they ran one after the other:
+                    // a 16,384-token read on two V100s took 1.6% longer than v0.15's, and with these blocks it takes 4% less.  The same rows in the same order: the drafter's
+                    // cells keep their bits.  A half is written again only after the prefill that read it returned (prefill_cur ends
+                    // with its stream synchronised), and nothing leaves this block with a copy still running into rows_host_.
+                    auto& last = *rt_.stages.back();
+                    char* const host = static_cast<char*>(rt_.rows_host_);
+                    struct Copies {
+                        int dev;
+                        cudaStream_t s = nullptr;   // its own stream on the last stage's card: nothing else of the read waits behind it
+                        cudaEvent_t ev[2] = {nullptr, nullptr};
+                        bool live[2] = {false, false};
+                        ~Copies() {
+                            const basalt::core::OnDevice on(dev);
+                            for (int i = 0; i < 2; ++i) {
+                                if (live[i]) (void) cudaEventSynchronize(ev[i]);
+                                if (ev[i] != nullptr) (void) cudaEventDestroy(ev[i]);
+                            }
+                            if (s != nullptr) (void) cudaStreamDestroy(s);
+                        }
+                    } cp{last.dev};
+                    {
+                        const basalt::core::OnDevice on(last.dev);
+                        if (cudaStreamCreateWithFlags(&cp.s, cudaStreamNonBlocking) != cudaSuccess) {
+                            (void) cudaGetLastError();
+                            cp.s = nullptr;
+                            ce = "mtp prefill: no stream for the relayed rows";
+                            return false;
+                        }
+                        for (cudaEvent_t& e : cp.ev)
+                            if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
                                 (void) cudaGetLastError();
-                                ce = "mtp prefill: copying the rows off the last stage failed";
+                                e = nullptr;
+                                ce = "mtp prefill: no event for the relayed rows";
                                 return false;
                             }
+                    }
+                    const auto off_stage = [&](int64_t off, int b) {   // block `off`'s rows into half b, on the copies' stream
+                        const basalt::core::OnDevice on(last.dev);
+                        const size_t nbytes = (size_t) (std::min<int64_t>(blk, T - off) * HCN) * sizeof(float);
+                        if (cudaMemcpyAsync(host + (size_t) b * half, R_rows_in + (size_t) (off * HCN), nbytes, cudaMemcpyDeviceToHost,
+                                            cp.s) != cudaSuccess ||
+                            cudaEventRecord(cp.ev[b], cp.s) != cudaSuccess) {
+                            (void) cudaGetLastError();
+                            ce = "mtp prefill: copying the rows off the last stage failed";
+                            return false;
                         }
-                        if (!rt_.mtp.prefill(static_cast<const float*>(rt_.rows_host_), nxt.data() + off, n, p0 + off, ce)) return false;
+                        cp.live[b] = true;
+                        return true;
+                    };
+                    if (r0 < T && !off_stage(r0, 0)) return false;
+                    for (int64_t off = r0, k = 0; off < T; off += blk, ++k) {
+                        const int b = (int) (k & 1);
+                        const int64_t n = std::min<int64_t>(blk, T - off);
+                        const cudaError_t w = cudaEventSynchronize(cp.ev[b]);
+                        cp.live[b] = false;
+                        if (w != cudaSuccess) {
+                            (void) cudaGetLastError();
+                            ce = "mtp prefill: copying the rows off the last stage failed";
+                            return false;
+                        }
+                        if (off + blk < T && !off_stage(off + blk, b ^ 1)) return false;   // the next block, while the drafter takes this one
+                        if (!rt_.mtp.prefill(reinterpret_cast<const float*>(host + (size_t) b * half), nxt.data() + off, n, p0 + off, ce))
+                            return false;
                     }
                     return true;
                 });
