@@ -55,6 +55,8 @@ protected:
     int64_t reply_drawn() const { return req_reply > 0 && req_reply < n ? n - req_reply : 0; }
     std::string req_grammar_text{};   // grammar=<compact ASCII JSON, spaces as \u0020>: the request's grammar (--grammar on)
     int req_cvec{};
+    std::string req_lora_text{};   ///< (Lapilli) lora=n:force,...: the adapters this request runs with
+    LoraMix req_lora = lora_none();
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
@@ -211,10 +213,12 @@ protected:
     /// (Lapilli) --exact-resume: the turn checkpoint moves onto that grid; off, it stays on the prompt's last token.
     virtual bool exact_resume() const { return false; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
-    /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
-    virtual basalt::core::ReadAs cvec_wanted() const { return basalt::core::read_as(req_cvec != 0); }
-    /// Switch the loaded vector to `want_cvec` before the prompt is read.
-    virtual void set_cvec() {}
+    /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent); (Lapilli)
+    /// `lora=`: the adapters it runs with, as the key of their files and forces.
+    virtual basalt::core::ReadAs cvec_wanted() const { return {req_cvec != 0, runtime_.lora.key(req_lora)}; }
+    /// Switch the loaded vector to `want_cvec`, and (Lapilli) the session's adapters to the request's, before the prompt is
+    /// read; false (the reason in runtime_.err) when the session refuses the adapters.
+    virtual bool set_cvec() { return true; }
     virtual void select_view() {}
     virtual bool slot_draft_in(int) { return true; }
     virtual void drop_stale_reuse() {}

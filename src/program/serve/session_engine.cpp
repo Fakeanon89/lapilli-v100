@@ -15,6 +15,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/core/trace.hpp"
 #include "basalt/model/batch_driver.hpp"
+#include "basalt/lora/adapter.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/conv_cache.hpp"
@@ -201,7 +202,13 @@ public:
         std::printf("INFO logit_bias=%lld context=%lld spec=%d mtp_max=%d lookup=%d%s engine=" BASALT_VERSION "\n",
                     (long long) n_vocab, (long long) o.max_context, o.spec, o.mtp_max_t, lookup_on() ? o.suffix_draft : 0,
                     slots.c_str());
+        // (Lapilli) adapters (lora_book.hpp): how many the engine holds at once, 0 when the model takes none; an engine of
+        // before says nothing, and the server tells the two apart
+        basalt::lora::Model lm;
+        model_.lora_model(lm);
+        std::printf("INFO lora=%d\n", lm.sites.empty() ? 0 : basalt::kernels::lora::kAdapters);
     }
+    basalt::model::LoadedModel* loaded_model() override { return &model_; }
     bool prompt_window_ready() {
         if (halted() || !batch_on()) return false;
         std::lock_guard<std::mutex> lk(in_mu);
@@ -1766,7 +1773,21 @@ private:
         rt_.session().kv_room_take();
         return true;
     }
-    void set_cvec() override { rt_.session().set_control_vector(want_cvec.cvec); }
+    bool set_cvec() override {
+        rt_.session().set_control_vector(want_cvec.cvec);
+        if (!runtime_.lora.used) return true;   // (Lapilli) no adapter was ever placed: the sessions never heard of them
+        const int b = rt_.active_slot();
+        if (!runtime_.bs.empty()) {
+            if (runtime_.lora_slot_mix.size() < runtime_.bs.size()) runtime_.lora_slot_mix.resize(runtime_.bs.size(), lora_none());
+            if (b >= 0 && (size_t) b < runtime_.lora_slot_mix.size()) runtime_.lora_slot_mix[(size_t) b] = req_lora;
+        }
+        runtime_.lora_solo_mix = req_lora;
+        if (const basalt::model::Result r = rt_.session().set_adapters(req_lora); !r.ok()) {
+            runtime_.err = r.message.rfind("lora: ", 0) == 0 ? r.message : "lora: " + r.message;
+            return false;
+        }
+        return true;
+    }
     bool checkpoint_mount(const ConvCheckpoint& c) override {
         const basalt::model::Result r = rt_.restore_running_from(c.state_a, (int64_t) c.ids.size());
         if (!r.ok()) runtime_.err = r.message;

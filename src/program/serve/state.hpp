@@ -6,6 +6,7 @@
 #include "batch_plan.hpp"
 #include "console_stats.hpp"
 #include "decode_gaps.hpp"
+#include "lora_book.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_prefault.hpp"
@@ -321,6 +322,19 @@ public:
     uint64_t check_bytes{};
     uint64_t check_clock{};
     basalt::core::ReadAs cvec_cached{false, 0};   ///< what the solo session's cells were written with
+    /// (Lapilli) The adapters LORA LOAD placed (lora_book.hpp), and the mix each running request set on its session: the
+    /// solo path's, then slot by slot.  A drop waits until no running request's mix holds the adapter.
+    LoraBook lora;
+    LoraMix lora_solo_mix = lora_none();
+    std::vector<LoraMix> lora_slot_mix;
+    bool lora_in_use(int number) const {
+        if (solo_busy && lora_uses(lora_solo_mix, number)) return true;
+        for (size_t b = 0; b < bs.size() && b < lora_slot_mix.size(); ++b)
+            if (bs[b].active && lora_uses(lora_slot_mix[b], number)) return true;
+        return false;
+    }
+    /// (Lapilli) The model the sessions belong to, for the adapters' commands; null where there is none.
+    virtual basalt::model::LoadedModel* loaded_model() { return nullptr; }
     std::optional<basalt::core::ConversationCache> conversations;
     /// (Lapilli) One slot and neither tier on: the conversation a request displaces goes to the one place in RAM
     /// (park_untiered).  A start without a slot list is one slot too: a V100 under Windows, a model that has no others.
@@ -397,7 +411,7 @@ public:
         int64_t held = 0;    ///< the tokens it holds
         bool turn = false;   ///< the prompt keeps the latest turn, even if the client omitted the reply's thinking
     };
-    std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media) const;
+    std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media, uint64_t mix = 0) const;
     /// Holds a prompt and returns its handle.
     uint64_t hold_prompt(HeldPrompt&& p);
     /// PROMPTI [img] <id,id,...>, from the input thread: held and answered.
