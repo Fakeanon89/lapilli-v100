@@ -1045,6 +1045,10 @@ set_target_properties(kernels_tile PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_A
 target_include_directories(kernels_tile PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kernels_tile PUBLIC core ${_gpu_runtime_target})
 target_link_libraries(kernels PUBLIC core artifact kernels_tile)
+# (Lapilli) the LoRA kernels: adapters' B (A x) added to a product's output rows, a mix of adapters a row (no model calls them yet)
+add_library(lora_kernels STATIC src/kernels/cuda/lora.cu)
+target_include_directories(lora_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(lora_kernels PUBLIC ${_gpu_runtime_target} warnings)
 # (Lapilli, V100) the index a drafter's picks come from, built once at load through cuBLAS
 add_library(head_index STATIC src/kernels/head_index_build.cpp src/kernels/head_recent.cpp)
 target_include_directories(head_index PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
@@ -1563,6 +1567,12 @@ target_include_directories(route_tail_skip_parity PRIVATE ${_gpu_include_directo
 target_link_libraries(route_tail_skip_parity PRIVATE kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME route_tail_skip_parity COMMAND route_tail_skip_parity)
 set_tests_properties(route_tail_skip_parity PROPERTIES SKIP_RETURN_CODE 77)
+# (Lapilli) the LoRA kernels against FP64, and a row's bits alone and in windows of 2 to 300 rows (GPU, synthetic, no model;
+# --bench times them at Gemma 4's o, rank 8, and at large ranks)
+add_executable(lora_parity tests/kernels/lora_parity.cpp)
+target_link_libraries(lora_parity PRIVATE lora_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME lora_parity COMMAND lora_parity)
+set_tests_properties(lora_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 if(BASALT_BUILD_BENCH)
   add_executable(dense_window_bench tests/kernels/dense_window_bench.cpp)
   target_link_libraries(dense_window_bench PRIVATE kernels mmq ${_gpu_runtime_target})
