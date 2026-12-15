@@ -258,6 +258,8 @@ struct Options {
     bool quality_mod_set = false;
     unsigned long long seed = 0;         // --seed N: the sampling seed of every decode request (0: the engine seeds from the clock)
     int depth_decode = 0;                // --depth-decode N: tokens written after each -p prompt (0: one, the prefill alone)
+    std::string lora;                    // (Lapilli) --lora FILE: an adapter the engine places after its start (LORA LOAD 0)
+    std::string lora_scale = "1";        // (Lapilli) --lora-scale F: every request runs it at F (0: loaded, requests without it)
 };
 
 void usage(const std::string& engine) {
@@ -293,6 +295,8 @@ void usage(const std::string& engine) {
         "  --seed N           sampling seed (N >= 1) sent with every decode request, so the sampled fixtures\n"
         "                     (conv, prose) give the same text on every run; without it each request is seeded\n"
         "                     from the clock\n"
+        "  --lora FILE        a LoRA adapter (GGUF, or a PEFT folder) the engine places once started; every request\n"
+        "                     then runs it at --lora-scale F (default 1; 0: the adapter placed, the requests without it)\n"
         "\n"
         "community row\n"
         "  --community        the fixed preset \"community-1\" for the public benchmark table: the three decode\n"
@@ -434,6 +438,13 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
             o.quality_boot = std::atoi(next("--quality-boot").c_str());
             o.quality_mod_set = true;
         }
+        else if (a == "--lora") o.lora = next("--lora");   // (Lapilli) adapters
+        else if (a == "--lora-scale") {
+            o.lora_scale = next("--lora-scale");
+            char* end = nullptr;
+            const float f = std::strtof(o.lora_scale.c_str(), &end);
+            if (end == o.lora_scale.c_str() || *end != '\0' || !(f >= -10.0f && f <= 10.0f)) { err = "--lora-scale needs a number from -10 to 10"; return false; }
+        }
         else if (a == "--depth-decode") {
             const std::string v = next("--depth-decode");
             if (!all_digits(v.c_str()) || std::atoi(v.c_str()) < 1) { err = "--depth-decode needs an integer >= 1"; return false; }
@@ -544,6 +555,12 @@ constexpr size_t kDecodeCount = std::size(kDecode);
 constexpr long long kPrefillBase = 16384;   // the base body's depth in tokens
 constexpr long long kCommunityPrefillShort = 16384, kCommunityPrefillLong = 65536;   // the community preset's depths
 constexpr long long kPrefillBaseDecode = 32;
+
+// (Lapilli) the GEN key of --lora: adapter 0 at --lora-scale (nothing without --lora, or at 0)
+std::string lora_key(const Options& o) {
+    if (o.lora.empty() || std::strtof(o.lora_scale.c_str(), nullptr) == 0.0f) return {};
+    return " lora=0:" + o.lora_scale;
+}
 
 std::string sampling_keys(double temperature, unsigned long long seed) {
     std::string k;
@@ -1090,6 +1107,14 @@ int main(int argc, char** argv) {
             basalt::log::error("basalt-bench", "%s (engine log: %s)", err.c_str(), log_path.c_str());
             return 1;
         }
+        if (!o.lora.empty()) {   // (Lapilli) the adapter, placed once the engine is up; its requests name it with lora=
+            std::vector<std::string> reply;
+            if (!eng.command("LORA LOAD 0 0 " + o.lora, "LORA ", reply, err)) {
+                basalt::log::error("basalt-bench", "%s (engine log: %s)", err.c_str(), log_path.c_str());
+                return 1;
+            }
+            basalt::log::info("basalt-bench", "adapter %s: %s", o.lora.c_str(), reply.empty() ? "" : reply.back().c_str());
+        }
         {   // fixtures of another tokenizer would fail at the first request with ids past the vocabulary
             int64_t max_id = -1;
             for (const auto& v : decode_ids)
@@ -1164,7 +1189,7 @@ int main(int argc, char** argv) {
                 Result r;
                 r.name = kDecode[i].name;
                 r.run = run;
-                std::string keys = sampling_keys(kDecode[i].temperature, o.seed);
+                std::string keys = sampling_keys(kDecode[i].temperature, o.seed) + lora_key(o);
                 if (kDecode[i].grammar != nullptr) {
                     keys += " grammar=";
                     keys += kDecode[i].grammar;
@@ -1201,7 +1226,7 @@ int main(int argc, char** argv) {
                 r.run = run;
                 r.depth = depth;
                 const bool write = o.depth_decode > 0 && depth != kPrefillBase;
-                std::string keys = write ? sampling_keys(0.0, o.seed) : std::string(" top_p=0.95 top_k=20");
+                std::string keys = (write ? sampling_keys(0.0, o.seed) : std::string(" top_p=0.95 top_k=20")) + lora_key(o);
                 if (write && eng.info.count("eos_ids") && !eng.info["eos_ids"].empty()) {   // all N tokens: the ends banned
                     std::string bias;
                     for (const auto& id : split(eng.info["eos_ids"], ',')) bias += (bias.empty() ? "" : ",") + id + ":-100";
