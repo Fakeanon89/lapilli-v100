@@ -360,6 +360,8 @@ brouillon choisit dans un index de tout le vocabulaire qui connaît les jetons d
   [lien
   direct](https://huggingface.co/jesdga/Gemma-4-Basalt/resolve/aec7c37c4ed2c0066d56d8597aa064f0114c81e6/Gemma-4-26B-A4B-it-NVFP4-F8.basalt)
 - **Il faut** : une V100 de 32 Go
+- **Adaptateurs LoRA** : GGUF ou PEFT, avec les options et le champ de requête de llama.cpp, un second nom pour le modèle
+  avec son adaptateur : [docs/lora.md](docs/lora.md) (en anglais)
 
 ```bat
 hf download jesdga/Gemma-4-Basalt Gemma-4-26B-A4B-it-NVFP4-F8.basalt --revision aec7c37c4ed2c0066d56d8597aa064f0114c81e6 --local-dir models

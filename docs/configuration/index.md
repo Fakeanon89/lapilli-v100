@@ -243,7 +243,8 @@ A split or a peer's prompt stage keeps it on every card: each stage applies the 
 ## Adapters
 
 LoRA adapters beside the model, chosen by each request (llama.cpp's `lora` field) or by a model name of their own: [LoRA
-adapters](../lora.md). Gemma 4 only, on the attention's output. In a config file, paths are relative to the file.
+adapters](../lora.md). Gemma 4 only, on every matrix of a layer but its experts (q, k, v and the attention's output; gate, up
+and down of the dense MLP). In a config file, paths are relative to the file.
 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
@@ -252,4 +253,4 @@ adapters](../lora.md). Gemma 4 only, on the attention's output. In a config file
 | `lora-init-without-apply` | model entry | switch | off | Load the adapters at scale 0: the model's own name answers without them. |
 | `lora-alias` | model entry | `NAME=ADAPTER[:SCALE][,...]`, repeatable; in a file also `{"NAME": {"ADAPTER": SCALE}}` | none | Another model name that answers with these adapters (1.0 when no scale is given). One copy of the weights. |
 | `lora-text-only` | model entry | switch | off | Take an adapter that also changes the vision tower, for its text part alone. |
-| `lora-vram-mib` | engine | MiB | 0 | VRAM the first card keeps free for the adapters: a large one needs it, at the start or loaded later by `POST /v1/load_lora_adapter` (its refusal says how much). |
+| `lora-vram-mib` | engine | MiB | what the adapters of the start take | VRAM the first card keeps for the adapters. The server works it out from their files when you give none; give more to load adapters later by `POST /v1/load_lora_adapter` (one that does not fit is refused with the number to give). A number too small for the adapters of the start stops the model's start. |

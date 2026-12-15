@@ -11,10 +11,16 @@ Back to the [README](../README.md). Every option in one table: [configuration](c
 
 ## What this version takes
 
-- **Gemma 4**, on the output of each layer's attention: `attn_output` in a GGUF adapter, `o_proj` in a PEFT one. An adapter that
-  changes another matrix is refused, and the refusal names it:
-  `lora: blk.0.attn_q.weight is not a matrix of this model that an adapter can change`.
-  Other models refuse adapters: `lora: this model takes no adapters: Lapilli applies them to Gemma 4 for now`.
+- **Gemma 4**, on every matrix of a layer but its experts: the attention's q, k, v and output, and the gate, up and down of its
+  dense MLP (`attn_q`, `attn_k`, `attn_v`, `attn_output`, `ffn_gate`, `ffn_up`, `ffn_down` in a GGUF adapter; `q_proj`,
+  `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` in a PEFT one).
+  - On the layers whose values are their keys there is no v, as in llama.cpp: the pair on k changes the keys and the values,
+    and a pair on v is refused there.
+  - The routed experts are refused, and so is their router (`ffn_gate_inp`):
+    `lora: this adapter changes the routed experts (ffn_down_exps, 30 layers): not supported on this model yet`.
+  - The drafter's layer takes no adapter: its drafts are checked by the model with the adapter, so the words are the same,
+    only fewer drafts may be kept.
+- Other models refuse adapters: `lora: this model takes no adapters: Lapilli applies them to Gemma 4 for now`.
 - **Two formats, as they come**: a GGUF adapter (llama.cpp's `convert_lora_to_gguf.py` writes them), or a PEFT folder
   (`adapter_config.json` beside `adapter_model.safetensors`, what Hugging Face's PEFT saves). rsLoRA is taken.
 - **Never a pickle file** (`.bin`, `.pt`, `.ckpt`): they can run code. Use the safetensors or GGUF form of the adapter.
@@ -42,7 +48,7 @@ adapter. Both are listed by `GET /v1/models`, and a reply names the model as the
 | `--lora-init-without-apply` | Loads the adapters at scale 0: the model's own name answers without them. |
 | `--lora-alias NAME=ADAPTER[:SCALE][,...]` | Another name for the model, which answers with these adapters at these scales (1.0 when left out). Repeatable. |
 | `--lora-text-only` | Takes an adapter that also changes the vision tower, for its text part alone. |
-| `--lora-vram-mib N` | VRAM the first card keeps free for the adapters (an engine flag). A small adapter fits in the room the card keeps anyway; a large one, at the start or loaded later by the API, needs this, and its refusal says how much. |
+| `--lora-vram-mib N` | VRAM the first card keeps for the adapters (an engine flag). The server works it out itself for the adapters of the start; give it to keep more, for adapters you will load later by the API. |
 
 - Adapters are numbered from 0, in the order of the options. Their name is `NAME`, else the file's name without `.gguf` or
   `.safetensors`, else the folder's name. Two adapters with one name are refused.
@@ -51,6 +57,12 @@ adapter. Both are listed by `GET /v1/models`, and a reply names the model as the
 - When the engine starts, and each time it starts again, the server loads every adapter into it. A refusal stops the start, with
   the engine's sentence: `lora: adapter.gguf is made for qwen35, this model is gemma4`. An engine older than adapters says
   `lora: this engine cannot apply adapters`.
+- **The VRAM they take.** Before the engine starts, the server reads the size of each adapter in its file (its tables in 16
+  bits, and the scratch they share) and has the engine keep that much on the first card (`--lora-vram-mib`; with it, each
+  running slot also keeps room for the graphs of its windows with adapters). The start says
+  how much: `[server] lora     4 MiB of VRAM kept for the adapters of the start (--lora-vram-mib)`. A number you give is kept
+  as it is; one too small for the adapters of the start stops the model's start:
+  `lora: the adapters of the start need 4 MiB of VRAM, --lora-vram-mib 2 keeps less: give --lora-vram-mib 4 or more`.
 
 ## In a config file
 
@@ -112,10 +124,14 @@ requests wait for it meanwhile. A sleeping model is woken for it; a model that i
 
 - `lora_path` is a file or a folder **inside the `lora` folder beside the model file**, and nowhere else: no absolute path, no `..`,
   no link that leads out. The command line and the config file can name any path; the API cannot. Nothing is downloaded.
-- 404: no such file, or no adapter of that name. 409: 8 adapters are loaded already, the name is taken, the card has no room
-  for it (`lora: the adapter needs 934 MiB on the card, 64 are free: start with --lora-vram-mib 934`), the model is not
-  loaded, an alias of `--lora-alias` applies the adapter you unload, or the replies running did not end within 5 minutes. A
-  file the engine refuses is a 400, with its sentence.
+- **Room.** A load must fit in the VRAM the engine keeps for adapters (`--lora-vram-mib`: by default what the adapters of the
+  start take, so none is left for another). One that does not fit is refused at once, with the number to start with next time:
+  `lora: style does not fit in the 4 MiB of VRAM kept for adapters (with it they need 7): start the model with --lora-vram-mib 7`.
+  To load adapters while the server runs, start it with `--lora-vram-mib` large enough for them all.
+- 404: no such file, or no adapter of that name. 409: 8 adapters are loaded already, the name is taken, the adapter does not fit
+  in the VRAM kept for adapters (the sentence above) or the card itself has no room left for it, the model is not loaded, an
+  alias of `--lora-alias` applies the adapter you unload, or the replies running did not end within 5 minutes. A file the
+  engine refuses is a 400, with its sentence.
 - With `--gpu-mode pool`, the adapters belong to the model: each card's engine holds them all, and a load reaches every
   engine at one gap, or none of them.
 - These routes are protected as `/v1/load` is: they need the API key when the server has one, and refuse a request from another
