@@ -1701,6 +1701,8 @@ basalt_embed_manifest(community_row_test)
 basalt_cpu_test(NAME community_row_test COMMAND community_row_test)
 set_tests_properties(community_row_test PROPERTIES TIMEOUT 60)
 if(Python3_Interpreter_FOUND)
+  # data/lora/names.json says what the converters' tables say (tools/lora/names.py reads their syntax trees)
+  basalt_cpu_test(NAME lora_names_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/lora/names.py --check)
   if(BASALT_MODEL_QWEN4EXP)
   basalt_gpu_test(NAME generate_prompt_test
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/generate_prompt_test.py
