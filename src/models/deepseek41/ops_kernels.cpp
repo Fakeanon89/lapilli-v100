@@ -921,6 +921,16 @@ public:
                   (card_ == 0 && m_.pack().vision.bytes ? kVisionRoom : 0);
         r.beside_homes = prefillp::workspace_bytes(d, prefillp::kShortChunk) + prefillp::kShortMargin;
         r.modules = mod_room;
+        // (Lapilli v0.16) Basalt 0.7.3 (5e3506f9e) opens the fetch scratch once the slots are placed, from the room beside
+        // them; up to v0.15 it was held before any of them was sized. A short prompt lends the copies, and its workspaces land
+        // in the memory that stayed free beside them only with that room kept: without it the tier takes one slot more, and
+        // they land in memory the lent copies just gave back, which the driver clears before handing it out again (on a V100
+        // under Windows, +0.6 s on a 265-token read). Counted in every room the tier sizes against (the copies, the homes, the
+        // slots beside the prompt workspaces planned at the start and taken back after a prompt), as up to v0.15.
+        const uint64_t scratch = t->fetch_scratch_bytes();
+        r.copies += scratch;
+        r.homes += scratch;
+        r.beside_homes += scratch;
         // the tier is opened once, in the start's plan, which reads its experts in the start's pass
         core::LoadPlan* reads = m_.planning();
         if (reads == nullptr) {

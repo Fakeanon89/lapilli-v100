@@ -210,6 +210,10 @@ public:
     /// Once the experts have landed: the RAM tier pinned, the main card's copies seeded, and the slots beside the base arena
     /// planned once (an exact --expert-cache that does not fit stops the start here) and opened.
     bool attach(std::string& err);
+    /// (Lapilli) The bytes attach() opens the fetch scratch with at most, beside the slots once they are placed: two banks of
+    /// `fetch_scratch` of the largest aligned layer blob (0 without a fetch scratch). A model whose prompt needs that room kept
+    /// beside its slots counts it in its Reserve (deepseek41).
+    uint64_t fetch_scratch_bytes() const;
 
     /// The tier's size is planned once, at the start (`attach`); nothing reads the free VRAM afterwards. A prompt
     /// borrows slots inside that total and gives the same number back.
@@ -607,6 +611,7 @@ private:
     float route_prior_ = 0.0f;
     bool open_route(std::string& err);
     void open_fetch_scratch(bool after_reclaim = false);
+    static uint64_t fetch_scratch_bank(int fetch_scratch, uint64_t max_blob);   ///< one bank: fetch_scratch blobs, 256-aligned
     void close_fetch_scratch();
     int fetch_impl(int layer, Lookup& lk, const Use* use, const int* start);
     bool held(int layer, int e) const;

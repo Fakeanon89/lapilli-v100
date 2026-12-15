@@ -830,6 +830,17 @@ bool ExpertTier::attach(std::string& err) {
 // keeps free_floor_ + 192 MiB untouched; after reclaim() (modules already resident), keeps free_floor_ + 64 MiB.
 // Double-buffered (2 banks + 2 events) when each bank can hold at least 4 max-size blobs; falls back to 1 bank (or off)
 // rather than activating a tiny bank that would starve wide-window fetches.
+uint64_t ExpertTier::fetch_scratch_bank(int fetch_scratch, uint64_t max_blob) {
+    return ((uint64_t) std::max(fetch_scratch, 0) * max_blob) & ~uint64_t(255u);
+}
+
+uint64_t ExpertTier::fetch_scratch_bytes() const {
+    if (s_.fetch_scratch <= 0) return 0;
+    uint64_t max_blob = 0;   // as open() measures it for fetch_scratch_max_blob_
+    for (int l = 0; l < s_.n_layers; ++l) max_blob = std::max<uint64_t>(max_blob, (s_.layers[(size_t) l].blob_bytes + 255) / 256 * 256);
+    return 2 * fetch_scratch_bank(s_.fetch_scratch, max_blob);
+}
+
 void ExpertTier::open_fetch_scratch(bool after_reclaim) {
     if (s_.fetch_scratch <= 0 || fetch_scratch_max_blob_ == 0 || fetch_scratch_ != nullptr) return;
     uint64_t free_b = 0, total_b = 0;
@@ -840,7 +851,7 @@ void ExpertTier::open_fetch_scratch(bool after_reclaim) {
     if (free_b <= keep) return;
     const uint64_t avail = free_b - keep;
     const uint64_t max_blob = fetch_scratch_max_blob_;
-    const uint64_t want_bank = ((uint64_t) s_.fetch_scratch * max_blob) & ~uint64_t(255u);
+    const uint64_t want_bank = fetch_scratch_bank(s_.fetch_scratch, max_blob);
     if (want_bank < max_blob) return;
     const uint64_t min_bank = std::min<uint64_t>(want_bank, uint64_t{4} * max_blob);
     int banks = 0;
