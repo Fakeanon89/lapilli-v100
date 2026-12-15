@@ -228,6 +228,8 @@ void usage() {
                  "                       included); unset, each model leaves its own spare. A model\n"
                  "                       raises a value below the floor it needs (128 MiB; 256 on Windows and WSL2)\n"
                  "                       and the start log says so\n"
+                 "  --lora-vram-mib N    VRAM the primary GPU also leaves free for the LoRA adapters the server places\n"
+                 "                       later: 0 by default, where a small adapter fits in the card's spare\n"
                  "  --peer-exclusive     with --resident-experts: experts on the peer are held only there, not\n"
                  "                       also in RAM (less RAM).  The peer is filled from the file; swaps move\n"
                  "                       peer-held experts between the GPUs and RAM through host memory.  Auto when not set\n"

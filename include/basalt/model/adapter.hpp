@@ -116,6 +116,7 @@ struct LoadRequest {
     bool prompt_skip = true;          ///< a prompt's far rows may stop at the layer a model says is the last they matter to
     int vram_reserve_mib = 0;         ///< VRAM the main card leaves free beyond what the model needs (0: none)
     bool vram_reserve_given = false;  ///< --vram-reserve-mib passed on the command line (honour even below a model's default floor)
+    int lora_vram_mib = 0;            ///< (Lapilli) VRAM the main card also leaves free for adapters placed later (0: none)
     int spec = 0;                     ///< rows a decode window may hold (0 or 1: one)
     bool draft = false;               ///< run the drafter the pack carries, if any
     int drafter_device = -1;          ///< diagnostic: the CUDA device it runs on (-1: the main card)
