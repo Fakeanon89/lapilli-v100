@@ -799,6 +799,13 @@ target_link_libraries(basalt-dequant PRIVATE artifact)
 basalt_embed_manifest(basalt-dequant)
 # this file is nothing but the CLI entry point, and its inherited guard spells that as a "selftest"
 target_compile_definitions(basalt-dequant PRIVATE DEQUANT_SELFTEST)
+
+# ---- LoRA adapters: a GGUF or PEFT adapter read, checked and fitted to a model's matrices (host only; the names of
+# data/lora/names.json, which tools/lora/names.py takes from the converters)
+add_library(lora STATIC src/lora/common.cpp src/lora/safetensors.cpp src/lora/names.cpp src/lora/peft.cpp src/lora/gguf.cpp
+                        src/lora/read.cpp src/lora/fit.cpp src/lora/pack.cpp)
+target_include_directories(lora PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(lora PUBLIC artifact platform warnings)
 if(BUILD_TESTING)
   # the reader refuses a duplicate tensor name at open, naming it (a synthetic GGUF: no model, no GPU)
   add_executable(gguf_reader_test tests/artifact/gguf_reader_test.cpp)
@@ -1796,6 +1803,17 @@ if(NOT _iq_python STREQUAL "")
   set_tests_properties(iq_parity_fixtures PROPERTIES FIXTURES_SETUP iq_fixture_data SKIP_RETURN_CODE 3)
   basalt_gpu_test(NAME iq_parity COMMAND iq_parity ${CMAKE_CURRENT_BINARY_DIR}/iq_fixture)
   set_tests_properties(iq_parity PROPERTIES FIXTURES_REQUIRED iq_fixture_data SKIP_RETURN_CODE 3)
+  # the LoRA readers and their fit on synthetic adapters (tools/lora/synthetic.py writes them into the build folder): the
+  # same adapter as PEFT and as GGUF, every refusal, files cut short and changed (no GPU, no download)
+  basalt_cpu_test(NAME lora_fixtures
+           COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tools/lora/synthetic.py --out ${CMAKE_CURRENT_BINARY_DIR}/lora_fixture)
+  set_tests_properties(lora_fixtures PROPERTIES FIXTURES_SETUP lora_fixture_data)
+  add_executable(lora_reader_test tests/lora/lora_reader_test.cpp)
+  target_link_libraries(lora_reader_test PRIVATE lora)
+  basalt_embed_manifest(lora_reader_test)
+  basalt_cpu_test(NAME lora_reader_test COMMAND lora_reader_test ${CMAKE_CURRENT_BINARY_DIR}/lora_fixture
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/lora/names.json)
+  set_tests_properties(lora_reader_test PROPERTIES FIXTURES_REQUIRED lora_fixture_data TIMEOUT 300)
   # the converter's own tests (the checkpoint repack, the pack sections, the requantizers): plain unittest, host only
   basalt_cpu_test(NAME convert_tests COMMAND ${_iq_python} -m unittest discover -s tools/convert -p "test_*.py"
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
