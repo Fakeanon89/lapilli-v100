@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include <algorithm>
@@ -40,9 +41,11 @@ static int hs_plan(size_t rb, int type, int V, int N, int T, int dev0, int dev1)
 // The two-stage head's split on a slower peer: each card screens its rows' top six bits at its own bandwidth, and the
 // peer's share also pays its input's and its list's trips over the host, so it takes a little less than its bandwidth's
 // share.  CUDA0's rows (0: no split).
+// (Lapilli) Two V100s are equals, and split it too: the exact split sends the peer's logits over the host (4 bytes a row and column, both
+// ways), which cost more than the rows it spared CUDA0.
 static int hs_plan_two(int V, int dev0, int dev1) {
     const double bw0 = card_bandwidth(dev0), bw1 = card_bandwidth(dev1);
-    if (bw0 <= 0.0 || bw1 <= 0.0 || bw1 >= bw0) return 0;
+    if (bw0 <= 0.0 || bw1 <= 0.0 || (basalt::volta::card() ? bw1 > bw0 : bw1 >= bw0)) return 0;
     constexpr double screen_row = 2080.0, hand_off = 20e-6;   // the bytes a row's screen reads; the trips and the list
     const double c0 = screen_row / bw0, c1 = screen_row / bw1;
     const double r1 = ((double) V * c0 - hand_off) / (c0 + c1);   // r1 c1 + hand_off = (V - r1) c0
