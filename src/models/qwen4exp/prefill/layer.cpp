@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "tap.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -36,6 +37,29 @@ bool Prefill::Run::Chunk::from_routing(int64_t l) {
     if (!moe(l, v) || !copy_ahead_lanes(l + 1) || !write_half(l, 1)) return false;
     if (basalt::kernels::cvec().covers(l))   // --control-vector-scaled
         basalt::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
+    const int slot = owner.df_taps_ != nullptr ? last_layer_tap_slot(l, g.n_layers, owner.df_layers_) : -1;
+    return slot < 0 || tap_last(slot);
+}
+
+// ---- (Lapilli) the block drafter's tap of the model's last layer: no layer after it reads its rows (read_half takes the other taps), so
+// the mix the final norm reads, by the output_hc matrices, over the chunk's last rows
+bool Prefill::Run::Chunk::tap_last(int slot) {
+    const TapRows tr = tap_rows();
+    if (tr.n <= 0) return true;
+    const core::WeightRef *wn = m.wt->find("output_hc_norm.weight"), *wd = m.wt->find("output_hc_down.weight"), *wu = m.wt->find("output_hc_up.weight");
+    if (!wn || !wn->data || !wd || !wu || wu->kind != core::WeightKind::Bf16InF32 || !wu->data || wu->ne1 != D || wu->ne0 != LR) {
+        err = "prefill: the drafter's tap of the last layer needs the output_hc matrices on this card";
+        return false;
+    }
+    const float* const R = m.R + (T - tr.n) * D;
+    const bool f16 = xn_as_f16(m.gemm);
+    gr_norm_rs(R, (const float*) wn->data, EPS, m.grs, m.xn16, tr.n, m.cs, nullptr, f16);
+    if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, tr.n, "output_hc_down.weight", err, 0, f16)) return false;
+    const bool img = mix_as_f16(m.gemm, tr.n);
+    gr_silu(m.lo, m.lo16, tr.n, m.cs, nullptr, img);
+    up_mix(m.gemm, (const uint16_t*) wu->data, m.lo16, m.gated, R, m.grs, (const float*) wn->data, m.mixed, m.mixed_bf, m.mixed_h, tr.n, m.cs, img);
+    cudaMemcpy2DAsync(owner.df_taps_ + (size_t) (tr.row0 * owner.df_ld_ + slot * N), (size_t) owner.df_ld_ * sizeof(float), m.mixed,
+                      (size_t) N * sizeof(float), (size_t) N * sizeof(float), (size_t) tr.n, cudaMemcpyDeviceToDevice, m.cs);
     return true;
 }
 
