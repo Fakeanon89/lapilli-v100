@@ -278,6 +278,11 @@ function resumeMoteur(o, capitale = true) {          // what a change was; witho
   if (o.steady) morceaux.push(tr(`same text every time ${o.steady}`, `même texte à chaque fois ${o.steady === "on" ? "activé" : "désactivé"}`));
   if (o.slots) morceaux.push(o.slots === "1" ? tr("one request at a time", "une demande à la fois") : tr(`${nf(+o.slots)} requests at once`, `${nf(+o.slots)} demandes à la fois`));
   if (o.table) morceaux.push(o.table === "ram" ? tr("the model's table in RAM", "table du modèle en RAM") : tr("the model's table read from the drive", "table du modèle lue sur le disque"));
+  if (o.lora) {                                        // (v0.16) the LoRA adapters: how many, and the other names they give
+    const n = (o.lora.adapters || []).length, k = Object.keys(o.lora.names || {}).length;
+    morceaux.push(n ? trN(n, `${n} LoRA adapter`, `${n} LoRA adapters`, `${n} adaptateur LoRA`, `${n} adaptateurs LoRA`) : tr("no LoRA adapter", "aucun adaptateur LoRA"));
+    if (k) morceaux.push(trN(k, `${k} other model name`, `${k} other model names`, `${k} autre nom du modèle`, `${k} autres noms du modèle`));
+  }
   const t = morceaux.join(", ");
   return capitale ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 }
@@ -314,6 +319,296 @@ const CHOIX_MOTEUR = {
 // (v0.16) the choices shown as a radio group (the others are switches), and the group of each
 const GROUPES_MOTEUR = {cache: "m-cache", slots: "m-places"};
 const ramLibre = () => { const h = (mesures && mesures.hardware) || {}; return h.ram_total && h.ram_used != null ? (h.ram_total - h.ram_used) / 1073741824 : null; };
+// ------------------------------------------------------------------ (v0.16) LoRA adapters, in Engine settings
+// The model's adapters as the server keeps them for it (GET/POST api/engine-settings "lora", serve/api/lora.py): each a name, a file of
+// the adapters folder beside the model (the server lists it and judges each file once: one it refuses comes disabled, with its reason)
+// and a scale; what the requests that choose none get; the other model names. Applied by a restart like the card's other settings:
+// the same button, the same state line. What serves now and what the last start left out are the server's words.
+// The edited block, in the page's own form (names as a list: a JSON object would put a name made of digits first); sent in the
+// server's (versServeur)
+const LORA_VIDE = {adapters: [], model_alone: false, without_image_part: false, names: []};
+const loraDepuis = (k) => !k ? {...LORA_VIDE} : {
+  adapters: (k.adapters || []).map((a) => ({name: a.name, file: a.file, scale: a.scale})),
+  model_alone: !!k.model_alone, without_image_part: !!k.without_image_part,
+  names: Object.entries(k.names || {}).map(([name, mix]) => ({name, mix: Object.entries(mix || {}).map(([adapter, scale]) => ({adapter, scale}))}))};
+const loraVers = (b) => ({adapters: b.adapters.map((a) => ({name: a.name, file: a.file, scale: a.scale})), model_alone: b.model_alone,
+  without_image_part: b.without_image_part, names: Object.fromEntries(b.names.map((n) => [n.name, Object.fromEntries(n.mix.map((x) => [x.adapter, x.scale]))]))});
+const cleLora = (b) => JSON.stringify(loraVers(b));
+const copieLora = (b) => JSON.parse(JSON.stringify(b));
+// a file's name without .gguf or .safetensors, a folder's name: the server's own default (serve/api/lora.py default_name)
+const nomParDefaut = (f) => String(f || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop().replace(/\.(gguf|safetensors)$/i, "");
+const sansLora = (t) => String(t || "").replace(/^lora: /, "");
+// the server's judgment in the page's language: the two sentences of serve/api/lora.py cannot_apply (another one as the server wrote it)
+const PHRASES_LORA = {"lora: this model takes no adapters: Lapilli applies them to Gemma 4 for now":
+                        ["this model takes no adapters: Lapilli applies them to Gemma 4 for now", "ce modèle ne prend pas d'adaptateurs\u00a0: Lapilli les applique à Gemma 4 pour l'instant"],
+                      "lora: this engine cannot apply adapters": ["this engine cannot apply adapters", "ce moteur ne sait pas appliquer d'adaptateurs"]};
+const pourquoiPasLora = (t) => (PHRASES_LORA[t] ? tr(...PHRASES_LORA[t]) : sansLora(t));
+let loraOuvertPose = false;                            // the block opens once by itself, for a model that has adapters
+// the block as the user edits it (a copy of what the server keeps, until Apply)
+function loraVoulu(L) {
+  return (choixMoteur && choixMoteur.lora) || loraDepuis(L && L.kept);
+}
+function loraChange(L) {
+  return !!(L && L.available && !L.locked && choixMoteur && choixMoteur.lora && cleLora(choixMoteur.lora) !== cleLora(loraDepuis(L.kept)));
+}
+function loraChoisir(maj) {                             // one edit: the whole block, as nouveauChoix keeps the other choices
+  nouveauChoix({lora: maj});
+}
+// a name not taken by another adapter of the list
+function nomLibre(base, pris) {
+  let n = base || "lora", i = 2;
+  while (pris.includes(n)) n = `${base}-${i++}`;
+  return n;
+}
+function loraFichiers(L) {
+  return (L && L.files) || [];
+}
+// a long name in a list (which cannot go to the line): its start to a dash, then "…", then its end from a dash; the whole name in its title
+function nomCourt(n, max = 30) {
+  n = String(n || "");
+  if (n.length <= max) return n;
+  const tete = n.slice(0, Math.floor(max / 2)), queue = n.slice(-Math.floor(max / 2));
+  const t = tete.lastIndexOf("-") > 3 ? tete.slice(0, tete.lastIndexOf("-") + 1) : tete;
+  const q = queue.indexOf("-") >= 0 && queue.indexOf("-") < queue.length - 4 ? queue.slice(queue.indexOf("-")) : queue;
+  return `${t}…${q}`;
+}
+function texteFichier(f) {                             // a file of the folder as the list shows it
+  if (f.refused) return sansLora(f.refused);
+  return f.kind === "peft" ? tr(`${nomCourt(f.file)} (PEFT folder)`, `${nomCourt(f.file)} (dossier PEFT)`) : nomCourt(f.file);
+}
+function infosAdaptateur(a, L, m) {                    // what is known of an adapter of the list: its size and rank, served or not
+  const b = loraVoulu(L);                              // "The model alone": every scale for everyone is 0, the names give theirs
+  const sert = ((L.serving || {}).adapters || []).find((x) => x.from === "page" && x.name === a.name && x.file === a.file &&
+    (b.model_alone ? +x.scale === 0 : +x.scale === +a.scale));
+  const f = loraFichiers(L).find((x) => x.file === a.file && !x.refused);
+  const mo = sert && sert.vram_mib != null ? sert.vram_mib : f ? f.mib : null, rang = sert && sert.rank != null ? sert.rank : f ? f.rank : null;
+  // "applied at the next start" only for a file the folder offers: one gone or refused is not (the left-out line says why)
+  return [mo != null ? tr(`${nf(mo)}\u00a0MB`, `${nf(mo)}\u00a0Mo`) : null, rang != null ? tr(`rank\u00a0${nf(rang)}`, `rang\u00a0${nf(rang)}`) : null,
+          sert && m.loaded ? tr("serving", "en service") : f ? tr("applied at the next start", "appliqué au prochain départ") : null].filter((x) => x != null);
+}
+// the rows of the adapters, then those of the other names: rebuilt when their shape changes (a row more or less, the folder's files,
+// the language, a change under way), otherwise only their values and their lines are set (a field being typed in keeps its caret)
+function dessinerLora(L, occupe) {
+  const ligne = $("m-lora-ligne"), d = $("m-lora");
+  if (!L) { ligne.hidden = d.hidden = true; return; }
+  if (L.available !== true) {                           // a model that takes none, or not known yet: one line, no fields
+    d.hidden = true;
+    ligne.hidden = false;
+    ligne.textContent = L.available === false ? tr(`LoRA adapters: ${sansPoint(pourquoiPasLora(L.why_not))}.`, `Adaptateurs LoRA\u00a0: ${sansPoint(pourquoiPasLora(L.why_not))}.`)
+      : tr("LoRA adapters: known once the model has loaded.", "Adaptateurs LoRA\u00a0: connus une fois le modèle chargé.");
+    return;
+  }
+  ligne.hidden = true;
+  d.hidden = false;
+  const m = reglagesMoteur || {}, b = loraVoulu(L), fixe = !!L.locked, gele = fixe || occupe;
+  const serving = L.serving || {};
+  if (!loraOuvertPose) {                                // open by itself once, when the model has adapters; then as the user leaves it
+    loraOuvertPose = true;
+    d.open = !!(b.adapters.length || (serving.adapters || []).length || (serving.left_out || []).length);
+  }
+  // the folder, and the files it offers
+  const fichiers = loraFichiers(L), offerts = fichiers.filter((f) => !f.refused);
+  const dossier = $("m-lora-dossier");
+  dossier.hidden = fixe;
+  const chemin = `<span class="lora__chemin">${esc(L.folder || "")}</span>`;
+  dossier.innerHTML = offerts.length
+    ? tr(`From the folder ${chemin}: a GGUF file, or a PEFT folder.`, `Depuis le dossier ${chemin}\u00a0: un fichier GGUF, ou un dossier PEFT.`)
+    : tr(`No adapter in ${chemin} yet: put a GGUF file or a PEFT folder there, then open this card again.`,
+         `Aucun adaptateur dans ${chemin} pour l'instant\u00a0: mets-y un fichier GGUF ou un dossier PEFT, puis rouvre cette carte.`);
+  const verrou = $("m-lora-verrou");
+  verrou.hidden = !fixe;
+  if (fixe) {
+    if (/gpu-mode pool/.test(L.locked)) phraseDrapeaux(verrou, tr("A model on several engines (", "Un modèle sur plusieurs moteurs ("), "--gpu-mode", tr(" pool) takes its adapters from the command line.", " pool) prend ses adaptateurs de la ligne de commande."));
+    else phraseDrapeaux(verrou, tr("Set on the server's command line or in its config file (", "Ce réglage vient de la ligne de commande ou du fichier de config du serveur ("), "--lora", tr("): change it there.", ")\u00a0: change-le là-bas."));
+  }
+  // the adapters
+  const liste = $("m-lora-liste"), lang = document.documentElement.lang;
+  const cleA = JSON.stringify([fixe ? 0 : b.adapters.length, fichiers.map((f) => [f.file, f.kind, f.refused]), b.adapters.map((a) => a.file), lang, gele]);
+  if (liste.dataset.cle !== cleA) {
+    liste.innerHTML = fixe ? "" : b.adapters.map((a, i) => {
+      const options = [...fichiers];
+      if (a.file && !fichiers.some((f) => f.file === a.file)) options.unshift({file: a.file, kind: "gguf"});   // kept, gone from the folder since
+      return `<div class="lora__ligne" data-i="${i}">` +
+        `<label class="lora__champ"><span class="petit doux">${esc(tr("Adapter name", "Nom de l'adaptateur"))}</span>` +
+        `<input class="entree lora__nom" type="text" maxlength="64" spellcheck="false" autocomplete="off"${gele ? " disabled" : ""}></label>` +
+        `<label class="lora__champ"><span class="petit doux">${esc(tr("File", "Fichier"))}</span><select class="entree lora__fichier"${gele ? " disabled" : ""}>` +
+        options.map((f) => `<option value="${esc(f.file)}" title="${esc(f.file)}"${f.refused ? " disabled" : ""}>${esc(texteFichier(f))}</option>`).join("") + `</select></label>` +
+        `<label class="lora__champ lora__champ--echelle"><span class="petit doux">${esc(tr("Scale", "Échelle"))}</span>` +
+        `<input class="entree lora__echelle" type="number" min="-10" max="10" step="0.1" inputmode="decimal"${gele ? " disabled" : ""}></label>` +
+        `<button class="btn btn--icone btn--mini lora__retirer" type="button" aria-label="${esc(tr("Remove this adapter", "Retirer cet adaptateur"))}" title="${esc(tr("Remove this adapter", "Retirer cet adaptateur"))}"${gele ? " disabled" : ""}>${ic("croix")}</button>` +
+        `<div class="petit doux morceaux--propres lora__infos"></div><p class="petit lora__laisse" hidden></p></div>`;   // a div: .apropos p would undo the pieces' margin
+    }).join("");
+    liste.dataset.cle = cleA;
+  }
+  liste.classList.toggle("lora__liste--seul", !!b.model_alone);   // "The model alone": the list's scales do not apply, their fields go
+  $("m-lora-echelle-note").hidden = !!b.model_alone;
+  const laisses = serving.left_out || [];
+  [...liste.children].forEach((r) => {
+    const a = b.adapters[+r.dataset.i];
+    if (!a) return;
+    const nom = r.querySelector(".lora__nom"), ech = r.querySelector(".lora__echelle"), sel = r.querySelector(".lora__fichier");
+    if (document.activeElement !== nom) nom.value = a.name;
+    if (document.activeElement !== ech) ech.value = a.scale == null || a.scale === "" ? "" : String(a.scale);
+    sel.value = a.file;
+    sel.title = a.file;
+    const infos = infosAdaptateur(a, L, m), ri = r.querySelector(".lora__infos");
+    ri.innerHTML = morceaux(infos);
+    ri.hidden = !infos.length;
+    const l = laisses.find((x) => x.name === a.name), p = r.querySelector(".lora__laisse");
+    p.hidden = !l;
+    p.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(l.why)}.`) : "";
+  });
+  $("m-lora-plus-ligne").hidden = fixe;
+  $("m-lora-plus").disabled = gele || b.adapters.length >= 8 || !offerts.length;
+  // what the requests that choose none get, the image part: with at least one adapter
+  const avec = !fixe && b.adapters.length > 0;
+  $("m-lora-choix-champ").hidden = $("m-lora-images-ligne").hidden = $("m-lora-noms-champ").hidden = !avec;
+  for (const bt of $("m-lora-choix").children) {
+    const coche = (bt.dataset.v === "seul") === !!b.model_alone;
+    bt.setAttribute("aria-checked", String(coche));
+    bt.tabIndex = coche ? 0 : -1;
+    bt.disabled = gele;
+  }
+  $("m-lora-choix-note").textContent = b.model_alone
+    ? tr("“The model alone” loads them all the same: other model names and a request's lora field apply them.", "«\u00a0Le modèle seul\u00a0» les charge quand même\u00a0: les autres noms du modèle et le champ lora d'une requête les appliquent.") : "";
+  const bi = $("m-lora-images");
+  bi.setAttribute("aria-checked", String(!!b.without_image_part));
+  bi.disabled = gele;
+  // the other model names: each answers with one adapter or more (4 at most), at their scales
+  const noms = $("m-lora-noms"), adaptateurs = b.adapters.map((a) => a.name);
+  const cleN = JSON.stringify([b.names.map((n) => n.mix.length), adaptateurs, lang, gele]);
+  if (noms.dataset.cle !== cleN) {
+    noms.innerHTML = b.names.map((n, i) => `<div class="lora__ligne lora__ligne--nom" data-n="${i}">` +
+      `<div class="lora__nomtete"><input class="entree lora__alias" type="text" maxlength="64" spellcheck="false" autocomplete="off" aria-label="${esc(tr("Other model name", "Autre nom du modèle"))}"${gele ? " disabled" : ""}>` +
+      `<span class="petit doux">${esc(tr("answers with", "répond avec"))}</span>` +
+      `<button class="btn btn--icone btn--mini lora__retirer-nom" type="button" aria-label="${esc(tr("Remove this name", "Retirer ce nom"))}" title="${esc(tr("Remove this name", "Retirer ce nom"))}"${gele ? " disabled" : ""}>${ic("croix")}</button></div>` +
+      n.mix.map((x, j) => `<div class="lora__paire" data-j="${j}"><select class="entree lora__paire-adaptateur" aria-label="${esc(tr("Adapter", "Adaptateur"))}"${gele ? " disabled" : ""}>` +
+        adaptateurs.map((a) => `<option value="${esc(a)}" title="${esc(a)}">${esc(nomCourt(a))}</option>`).join("") + `</select>` +
+        `<input class="entree lora__echelle lora__paire-echelle" type="number" min="-10" max="10" step="0.1" inputmode="decimal" aria-label="${esc(tr("Scale", "Échelle"))}"${gele ? " disabled" : ""}>` +
+        (n.mix.length > 1 ? `<button class="btn btn--icone btn--mini lora__retirer-paire" type="button" aria-label="${esc(tr("Remove this adapter from the name", "Retirer cet adaptateur du nom"))}" title="${esc(tr("Remove this adapter from the name", "Retirer cet adaptateur du nom"))}"${gele ? " disabled" : ""}>${ic("croix")}</button>` : `<span class="lora__vide"></span>`) +
+        `</div>`).join("") +
+      (n.mix.length < 4 && adaptateurs.length > n.mix.length ? `<button class="btn btn--doux btn--petit lora__paire-plus" type="button"${gele ? " disabled" : ""}>${ic("plus", "ic ic--p")}<span>${esc(tr("Another adapter", "Un autre adaptateur"))}</span></button>` : "") +
+      `<p class="petit lora__laisse" hidden></p></div>`).join("");
+    noms.dataset.cle = cleN;
+  }
+  [...noms.children].forEach((r) => {
+    const n = b.names[+r.dataset.n];
+    if (!n) return;
+    const alias = r.querySelector(".lora__alias");
+    if (document.activeElement !== alias) alias.value = n.name;
+    const l = laisses.find((x) => x.name === n.name), pl = r.querySelector(".lora__laisse");
+    pl.hidden = !l;
+    pl.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(l.why)}.`) : "";
+    [...r.querySelectorAll(".lora__paire")].forEach((pr) => {
+      const x = n.mix[+pr.dataset.j];
+      pr.querySelector(".lora__paire-adaptateur").value = x.adapter;
+      const e = pr.querySelector(".lora__paire-echelle");
+      if (document.activeElement !== e) e.value = x.scale == null || x.scale === "" ? "" : String(x.scale);
+    });
+  });
+  $("m-lora-nom-plus").disabled = gele || !adaptateurs.length;
+  // what serves now: the server's words (the engine's rank and size), the names, the VRAM set aside; what the last start left out
+  const sert = $("m-lora-sert"), ads = serving.adapters || [], nomsS = serving.names || [];
+  const morceauxS = ads.map((a, i) => {
+    const quoi = a.from === "api" ? tr(`${a.name}, added through the API until the server stops`, `${a.name}, ajouté par l'API jusqu'à l'arrêt du serveur`)
+      : a.rank != null && a.vram_mib != null ? tr(`${a.name} (rank\u00a0${nf(a.rank)}, ${nf(a.vram_mib)}\u00a0MB)`, `${a.name} (rang\u00a0${nf(a.rank)}, ${nf(a.vram_mib)}\u00a0Mo)`) : a.name;
+    return i === 0 ? tr(`Serving: ${quoi}`, `En service\u00a0: ${quoi}`) : quoi;
+  });
+  if (nomsS.length) morceauxS.push(tr(`names: ${nomsS.map((n) => n.name).join(", ")}`, `noms\u00a0: ${nomsS.map((n) => n.name).join(", ")}`));
+  if (ads.length && serving.set_aside_mib) morceauxS.push(tr(`${nf(serving.set_aside_mib)}\u00a0MB of VRAM set aside for adapters`, `${nf(serving.set_aside_mib)}\u00a0Mo de VRAM réservés aux adaptateurs`));
+  sert.hidden = !(ads.length && m.loaded);
+  if (!sert.hidden) sert.innerHTML = morceauxS.filter(Boolean).map((x) => `<span class="morceau morceau--long">${esc(x)}</span>`).join("");
+}
+// the edits: each one a new block in choixMoteur.lora (the state line says "Not applied yet."); the rows are read back by their number
+function loraEdite(fn) {
+  const L = reglagesMoteur && reglagesMoteur.lora;
+  if (!L) return;
+  const b = copieLora(loraVoulu(L));
+  fn(b, L);
+  loraChoisir(b);
+}
+const echelleLue = (el) => (el.value.trim() === "" || !Number.isFinite(el.valueAsNumber) ? null : el.valueAsNumber);
+$("m-lora-plus").onclick = () => loraEdite((b, L) => {
+  const f = loraFichiers(L).find((x) => !x.refused && !b.adapters.some((a) => a.file === x.file)) || loraFichiers(L).find((x) => !x.refused);
+  if (!f) return;
+  b.adapters.push({name: nomLibre(nomParDefaut(f.file), b.adapters.map((a) => a.name)), file: f.file, scale: 1});
+});
+$("m-lora-nom-plus").onclick = () => loraEdite((b) => {
+  if (!b.adapters.length) return;
+  const modele = ((mesures || {}).engine || {}).model || (santeLue ? sante.model : null) || "lora";
+  b.names.push({name: nomLibre(`${modele}-lora`, b.names.map((n) => n.name)), mix: [{adapter: b.adapters[0].name, scale: 1}]});
+});
+$("m-lora-images").onclick = () => loraEdite((b) => { b.without_image_part = !b.without_image_part; });
+for (const bt of $("m-lora-choix").children) bt.onclick = () => loraEdite((b) => { b.model_alone = bt.dataset.v === "seul"; });
+$("m-lora-choix").onkeydown = (e) => {                 // the radio group's arrows, as the card's others
+  if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+  e.preventDefault();
+  const autre = [...$("m-lora-choix").children].find((x) => x.getAttribute("aria-checked") !== "true");
+  if (autre && !autre.disabled) { autre.click(); autre.focus(); }
+};
+$("m-lora-liste").addEventListener("input", (e) => {
+  const r = e.target.closest(".lora__ligne");
+  if (!r || !e.target.matches(".lora__nom, .lora__echelle")) return;   // a list's choice: on "change" (its "input" comes first)
+  loraEdite((b) => {
+    const a = b.adapters[+r.dataset.i];
+    if (!a) return;
+    if (e.target.classList.contains("lora__nom")) {      // the names that apply it follow its new name
+      const ancien = a.name;
+      a.name = e.target.value.trim();
+      for (const n of b.names) for (const x of n.mix) if (x.adapter === ancien) x.adapter = a.name;
+    } else if (e.target.classList.contains("lora__echelle")) a.scale = echelleLue(e.target);
+  });
+});
+$("m-lora-liste").addEventListener("change", (e) => {
+  const r = e.target.closest(".lora__ligne");
+  if (!r || !e.target.classList.contains("lora__fichier")) return;
+  loraEdite((b) => {
+    const a = b.adapters[+r.dataset.i];
+    if (!a) return;
+    const ancien = a.name;
+    if (a.name === nomParDefaut(a.file)) {               // a name the page gave follows the file; one the user typed stays
+      a.name = nomLibre(nomParDefaut(e.target.value), b.adapters.filter((x) => x !== a).map((x) => x.name));
+      for (const n of b.names) for (const x of n.mix) if (x.adapter === ancien) x.adapter = a.name;
+    }
+    a.file = e.target.value;
+  });
+});
+$("m-lora-liste").addEventListener("click", (e) => {
+  const bt = e.target.closest(".lora__retirer");
+  if (!bt) return;
+  const r = bt.closest(".lora__ligne");
+  loraEdite((b) => {
+    const [a] = b.adapters.splice(+r.dataset.i, 1);
+    for (const n of b.names) n.mix = n.mix.filter((x) => x.adapter !== a.name);
+    b.names = b.names.filter((n) => n.mix.length);
+  });
+});
+$("m-lora-noms").addEventListener("input", (e) => {
+  const r = e.target.closest(".lora__ligne--nom");
+  if (!r || !e.target.matches(".lora__alias, .lora__paire-echelle")) return;
+  loraEdite((b) => {
+    const n = b.names[+r.dataset.n];
+    if (!n) return;
+    if (e.target.classList.contains("lora__alias")) n.name = e.target.value.trim();
+    else if (e.target.classList.contains("lora__paire-echelle")) n.mix[+e.target.closest(".lora__paire").dataset.j].scale = echelleLue(e.target);
+  });
+});
+$("m-lora-noms").addEventListener("change", (e) => {
+  if (!e.target.classList.contains("lora__paire-adaptateur")) return;
+  const r = e.target.closest(".lora__ligne--nom");
+  loraEdite((b) => { b.names[+r.dataset.n].mix[+e.target.closest(".lora__paire").dataset.j].adapter = e.target.value; });
+});
+$("m-lora-noms").addEventListener("click", (e) => {
+  const r = e.target.closest(".lora__ligne--nom");
+  if (!r) return;
+  if (e.target.closest(".lora__retirer-nom")) loraEdite((b) => { b.names.splice(+r.dataset.n, 1); });
+  else if (e.target.closest(".lora__retirer-paire")) loraEdite((b) => { b.names[+r.dataset.n].mix.splice(+e.target.closest(".lora__paire").dataset.j, 1); });
+  else if (e.target.closest(".lora__paire-plus")) loraEdite((b) => {
+    const n = b.names[+r.dataset.n], libre = b.adapters.find((a) => !n.mix.some((x) => x.adapter === a.name));
+    if (libre && n.mix.length < 4) n.mix.push({adapter: libre.name, scale: 1});
+  });
+});
+
 // (v0.13) where an engine flag comes from, as /api/engine-settings "running" says it
 const ORIGINES = {config: ["config file", "fichier de config"], "command line": ["command line", "ligne de commande"],
                   page: ["set here", "réglé ici"], default: ["default", "par défaut"], engine: ["engine's choice", "choix du moteur"],
@@ -417,8 +712,9 @@ function dessinerReglagesMoteur() {
     else $(q.note).textContent = q.dire(o);
     autre = autre || (!fixe && voulu[k] !== o.value);
   }
+  dessinerLora(m.lora, occupeM);                       // (v0.16) the LoRA adapters
   const change = autre || (voulu.context !== c.value && !parLigne) || (voulu.vision !== v.value && v.available && v.source !== "command line") ||
-    (voulu.drafts !== b.value && brouillonLibre);
+    (voulu.drafts !== b.value && brouillonLibre) || loraChange(m.lora);
   $("m-appliquer").disabled = !change || occupeM;
   // the state line: a reading problem, the change in progress, its result (closable), a refusal, or a choice not applied yet
   const marque = `${st.status}:${st.at || 0}`;
@@ -440,12 +736,23 @@ function dessinerReglagesMoteur() {
   } else if (change) texte = tr("Not applied yet.", "Pas encore appliqué.");
   const genre = !fermable ? "" : refusMoteur || st.status === "failed" ? "echec" : "ok";
   const boite = $("m-etat-boite");
-  $("m-etat").textContent = texte;
+  motsEntiers($("m-etat"), texte);
   boite.hidden = !texte;
   if (genre) boite.dataset.genre = genre; else delete boite.dataset.genre;
   $("m-etat-ic").toggleAttribute("hidden", !genre);     // an <svg> has no .hidden property: the attribute itself
   $("m-etat-ic").querySelector("use").setAttribute("href", `web/lapilli-icons.svg#i-${genre === "echec" ? "erreur" : "succes"}`);
   $("m-etat-fermer").hidden = !fermable;
+}
+// (v0.16) a sentence whose hyphenated words (a model's name, a flag) go to the next line whole instead of being cut at a hyphen; a word
+// longer than the line still wraps inside itself (seen on a phone: "the name gemma-4-26b-" then "a4b is taken.")
+function motsEntiers(el, texte) {
+  el.replaceChildren(...String(texte || "").split(/( +)/).filter((m) => m !== "").map((m) => {
+    if (!/\S-|-\S/.test(m)) return document.createTextNode(m);     // a hyphen inside or at the edge of a word (a flag's "--" too)
+    const s = document.createElement("span");
+    s.className = "mot-entier";
+    s.textContent = m;
+    return s;
+  }));
 }
 // a sentence whose command-line flags keep their two hyphens: they go in a monospace span (the text font joins "--")
 function phraseDrapeaux(el, ...morceaux) {
@@ -501,6 +808,7 @@ $("m-appliquer").onclick = async () => {
   if (choixMoteur && choixMoteur.vision && choixMoteur.vision !== v.value) corps.vision = choixMoteur.vision;
   if (choixMoteur && choixMoteur.drafts && choixMoteur.drafts !== b.value) corps.drafts = choixMoteur.drafts;
   for (const k of Object.keys(CHOIX_MOTEUR)) if (choixMoteur && choixMoteur[k] && m[k] && choixMoteur[k] !== m[k].value) corps[k] = choixMoteur[k];
+  if (loraChange(m.lora)) corps.lora = loraVers(choixMoteur.lora);   // (v0.16) the LoRA adapters, whole
   if (!Object.keys(corps).length) return;
   $("m-appliquer").disabled = true;
   try {

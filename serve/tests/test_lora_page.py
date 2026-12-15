@@ -391,6 +391,20 @@ class Applied(Route, unittest.TestCase):
         self.refused(block(names={"other": {"hotdogs": 1.0}}), 409, "lora: the name other is taken")
 
 
+class PageSentences(unittest.TestCase):
+    """The page shows the server's two reasons for "no adapters" in its own language: it finds them by their exact words, so
+    those words are read here from the producer itself (cannot_apply), never copied (v0.16, the page's LoRA adapters)."""
+
+    def test_the_page_knows_each_reason_cannot_apply_gives(self):
+        from serve.api.lora import cannot_apply
+        page_js = (Path(__file__).resolve().parents[1] / "web" / "lapilli.js").read_text(encoding="utf-8")
+        reasons = {cannot_apply({}), cannot_apply({"lora": "0"}), cannot_apply({"lora": 0})}
+        self.assertEqual(len(reasons), 2, reasons)
+        for why in reasons:
+            self.assertTrue(json.dumps(why) + ":" in page_js, f"the page no longer recognises: {why}")   # not the whole page in the message
+        self.assertIsNone(cannot_apply({"lora": "8"}))
+
+
 class KeptFile(unittest.TestCase):
     def test_round_trip(self):
         with tempfile.TemporaryDirectory() as d:

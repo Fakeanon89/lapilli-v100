@@ -543,6 +543,42 @@
           <button class="bascule" id="m-fixe" type="button" role="switch" aria-checked="false" aria-label="Same text every time" data-fr-aria-label="Même texte à chaque fois"></button></div>
         <div class="bascule-ligne" id="m-table-ligne" hidden><span data-fr-texte="Table du modèle en RAM">The model's table in RAM<br><span class="doux petit" id="m-table-note"></span></span>
           <button class="bascule" id="m-table" type="button" role="switch" aria-checked="false" aria-label="The model's table in RAM" data-fr-aria-label="Table du modèle en RAM"></button></div>
+        <!-- (v0.16) the LoRA adapters (--lora, --lora-alias...): kept by the server for this model and applied by a restart, like the
+             settings above (the same button, the same state line); their files from the lora folder beside the model only. A model
+             that takes none, or not known yet: one line, no fields (lapilli.js dessinerLora) -->
+        <p class="doux petit" id="m-lora-ligne" hidden></p>
+        <details class="avance lora" id="m-lora" hidden>
+          <summary><span data-fr="Adaptateurs LoRA">LoRA adapters</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
+          <div class="avance__corps lora__corps">
+            <p class="doux petit" data-fr="De petits fichiers qui changent la façon de répondre de ce modèle, sans toucher à ses poids&#160;: jusqu'à 8, et une requête en mélange jusqu'à 4.">Small files that change how this model answers, without changing its weights: up to 8, and a request mixes up to 4.</p>
+            <p class="doux petit lora__dossier" id="m-lora-dossier"></p>
+            <p class="doux petit" id="m-lora-verrou" hidden></p>
+            <div class="lora__liste" id="m-lora-liste"></div>
+            <div class="lora__ajout" id="m-lora-plus-ligne" hidden>
+              <button class="btn btn--doux btn--petit" id="m-lora-plus" type="button"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter un adaptateur">Add an adapter</span></button>
+              <span class="doux petit" id="m-lora-echelle-note" data-fr="De -10 à 10&#160;: 1 tel qu'il a été entraîné, 0 éteint, une échelle négative retire ce qu'il ajoute.">From -10 to 10: 1 as it was trained, 0 off, a negative scale takes away what it adds.</span>
+            </div>
+            <div class="champ" id="m-lora-choix-champ" hidden>
+              <span class="champ__libelle" id="lib-m-lora-choix" data-fr="Requêtes qui n'en choisissent aucun">Requests that choose no adapter</span>
+              <div class="segments segments--deux" id="m-lora-choix" role="radiogroup" aria-labelledby="lib-m-lora-choix">
+                <button type="button" role="radio" data-v="avec" data-fr="Avec les adaptateurs">With the adapters</button>
+                <button type="button" role="radio" data-v="seul" data-fr="Le modèle seul">The model alone</button>
+              </div>
+              <span class="doux petit" id="m-lora-choix-note"></span>
+            </div>
+            <div class="bascule-ligne" id="m-lora-images-ligne" hidden><span data-fr-texte="Sans la partie images">Without the image part<br><span class="doux petit" data-fr="Un adaptateur qui change aussi la lecture des images est refusé. Activé&#160;: sa partie texte s'applique, et le départ dit ce qu'il a laissé.">An adapter that also changes image input is refused. On: its text part applies, and the start says what it left out.</span></span>
+              <button class="bascule" id="m-lora-images" type="button" role="switch" aria-checked="false" aria-label="Without the image part" data-fr-aria-label="Sans la partie images"></button></div>
+            <div class="champ" id="m-lora-noms-champ" hidden>
+              <span class="champ__libelle" data-fr="Autres noms du modèle">Other model names</span>
+              <div class="lora__liste" id="m-lora-noms"></div>
+              <div class="lora__ajout">
+                <button class="btn btn--doux btn--petit" id="m-lora-nom-plus" type="button"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter un nom">Add a name</span></button>
+                <span class="doux petit" data-fr="Chacun est un nom de modèle pour les clients, servi par les mêmes poids (GET /v1/models le liste).">Each one is a model name for clients, answered from the same weights (GET /v1/models lists it).</span>
+              </div>
+            </div>
+            <div class="doux petit morceaux--propres lora__sert" id="m-lora-sert" hidden></div>
+          </div>
+        </details>
         <details class="avance" id="m-roule" hidden>
           <summary><span data-fr="Ce avec quoi le moteur tourne">What the engine runs with</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
           <div class="avance__corps">
