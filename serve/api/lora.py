@@ -362,12 +362,17 @@ class Adapters:
 
     def resolve(self, items, name) -> tuple[list[tuple[int, float]], tuple | None]:
         """The mix (see mix), and what the request's run checks again (recheck): the alias it asked for and the adapters
-        its mix holds; None when it holds none and names none."""
+        its mix holds; None when it holds none and names none. `name` is the alias the request was routed by (the handler's
+        request_ctx.alias, None for any other name): one no longer there was unloaded while the request waited, a LoraError."""
         with self.lock:
             if items is not None:
                 chosen = self._entry_list(items, "lora")
             elif isinstance(name, str) and name in self.aliases:
                 chosen = {self._named(n).number: s for n, s in self.aliases[name].items() if self._named(n) is not None}
+            elif isinstance(name, str):
+                # (Lapilli) routed by an adapter's name that an unload took away before the request read its mix (it waited
+                # for its turn, or for the model): never the scales for everyone, the model alone, under the name it asked for
+                raise LoraError(f"lora: the model name {name} was unloaded while this request waited")
             else:
                 chosen = {a.number: a.scale for a in self.adapters()}
             mix = sorted((n, float(s)) for n, s in chosen.items() if s != 0.0)

@@ -107,6 +107,18 @@ class Mixes(unittest.TestCase):
         self.assertEqual(self.set.mix(None, None), [(1, 0.75)])
         self.assertEqual(self.set.mix(None, "both"), [(0, 1.0), (1, -1.0)])
 
+    def test_a_name_unloaded_after_its_request_was_routed_is_refused(self):
+        # (Lapilli) the alias a request was routed by went away before it read its mix: it got the scales for everyone (the model
+        # alone, or the start's adapters) under the name it asked for
+        s = Adapters([("domain", "a.gguf", 1.0)])
+        hot = s.reserve("hot", "b.gguf")
+        self.assertEqual(s.mix(None, "hot"), [(1, 1.0)])
+        s.release(hot, gone="unloaded by POST /v1/unload_lora_adapter")
+        with self.assertRaisesRegex(LoraError, "^lora: the model name hot was unloaded while this request waited$"):
+            s.mix(None, "hot")
+        self.assertEqual(s.mix([{"id": 0, "scale": 1}], "hot"), [(0, 1.0)])     # its own field still decides
+        self.assertEqual(s.mix(None, None), [(0, 1.0)])                        # routed by another name: the scales for everyone
+
     def test_refusals(self):
         for field, said in (({"id": 0}, "expected a list"), ([1], "expected a list"), ([{"id": 3, "scale": 1}], "no adapter 3. Loaded: 0 \\(domain\\), 1 \\(style\\)"),
                             ([{"name": "x", "scale": 1}], "no adapter 'x'"), ([{"id": 0}], 'needs a "scale"'),
@@ -423,6 +435,24 @@ class Http(unittest.TestCase):
         self.assertEqual(self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})[0], 200)
         code, body = self.chat("new")                            # loaded again: the name serves again
         self.assertEqual((code, body["model"]), (200, "new"), body)
+
+    def test_an_unload_while_a_request_waits_for_the_model_refuses_it(self):
+        # (Lapilli) the request was routed by "new"; the unload took the gap while it waited for its turn or for the model, before
+        # it read its mix: it got the model alone, 200, its reply named "new"
+        self.assertEqual(self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})[0], 200)
+        load, n = self.svc.load, len(self.engine.requests)
+
+        def load_after_an_unload():
+            self.svc.load = load
+            self.svc.lora_change(lambda engines: self.svc.lora.unload(engines, "new"))
+            return load()
+        self.svc.load = load_after_an_unload
+        code, body = self.chat("new")
+        self.assertEqual(code, 400, body)
+        self.assertEqual(body["error"]["message"], "lora: the model name new was unloaded while this request waited")
+        self.assertEqual(len(self.engine.requests), n)
+        code, body = self.chat("new")                            # sent again: the name is gone, and says so
+        self.assertEqual(code, 404, body)
 
     def test_an_engine_not_running_takes_no_load_and_a_sleeping_one_wakes(self):
         self.assertEqual(self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})[0], 200)
