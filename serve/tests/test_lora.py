@@ -163,6 +163,47 @@ class Mixes(unittest.TestCase):
             with self.assertRaisesRegex(LoraError, "no adapters folder"):
                 Adapters([]).api_path("a.gguf")
 
+    def test_a_peft_folders_files_stay_inside_the_adapters_folder(self):
+        # (Lapilli) api_path looked at the folder alone: its two files could be links out of the adapters folder, which the
+        # engine then opened (docs/lora.md: no link that leads out)
+        if not hasattr(os, "symlink"):
+            self.skipTest("no symbolic links on this system")
+        with tempfile.TemporaryDirectory() as d:
+            folder, outside = Path(d) / "lora", Path(d) / "outside"
+            folder.mkdir()
+            outside.mkdir()
+            files = ("adapter_model.safetensors", "adapter_config.json")
+            for f in files:
+                (outside / f).write_bytes(b"{}")
+            (folder / "shared.json").write_bytes(b"{}")
+            s = Adapters([], folder=folder)
+
+            def peft(name, links):                      # a PEFT folder whose files in `links` are links to where it says
+                p = folder / name
+                p.mkdir()
+                for f in files:
+                    if f not in links:
+                        (p / f).write_bytes(b"{}")
+                        continue
+                    try:
+                        os.symlink(links[f], p / f)
+                    except OSError as e:                # Windows without the right to make links
+                        self.skipTest(f"no symbolic link here ({e})")
+                return name
+            for name, links in (("model-out", {files[0]: outside / files[0]}), ("config-out", {files[1]: outside / files[1]})):
+                with self.subTest(name=name), self.assertRaisesRegex(LoraError, f"^lora: {name}: adapter_.* is a link out of "
+                                                                                "the adapters folder"):
+                    s.api_path(peft(name, links))
+            # a .safetensors file named alone: the engine reads the config beside it, which is checked too
+            peft("file-out", {files[1]: outside / files[1]})
+            with self.assertRaisesRegex(LoraError, "adapter_config.json is a link out of the adapters folder"):
+                s.api_path("file-out/adapter_model.safetensors")
+            # links that stay inside the folder, and a GGUF file beside a stray link, are taken
+            self.assertEqual(s.api_path(peft("inside", {files[1]: folder / "shared.json"})), os.path.realpath(folder / "inside"))
+            (folder / "a.gguf").write_bytes(b"GGUF")
+            os.symlink(outside / files[1], folder / files[1])
+            self.assertEqual(s.api_path("a.gguf"), os.path.realpath(folder / "a.gguf"))
+
 
 class Options(unittest.TestCase):
     def test_the_command_line(self):
@@ -270,6 +311,48 @@ class Placement(unittest.TestCase):
         s2.load()
         self.assertEqual(e2.starts, 2)
         self.assertEqual(e2.commands, ["LORA LOAD 0 0 lora/a.gguf", "LORA LOAD 1 0 lora/b.gguf"] * 2)
+
+    def test_an_adapter_the_api_added_that_the_engine_no_longer_takes_is_forgotten_at_a_restart(self):
+        # (Lapilli) its file went away (or no longer fits): every request started the engine again and failed on it, the model
+        # alone too, until someone unloaded it. Now it is forgotten with a warning, the model starts, and its name says why.
+        # An adapter of the start still stops the start.
+        class Gone(LoraEngine):                         # an engine that starts and ends, and refuses the files in `refuse`
+            running, starts, refuse = False, 0, ()
+
+            def alive(self):
+                return self.running
+
+            def restart(self, tries=3):
+                self.running, self.starts = True, self.starts + 1
+
+            def unload(self):
+                self.running = False
+
+            def lora(self, command, timeout=120.0):
+                path = command.split(maxsplit=4)[-1]
+                if command.startswith("LORA LOAD") and path in self.refuse:
+                    self.commands.append(command)
+                    raise ValueError(f"lora: no such file: {path}")
+                return super().lora(command, timeout)
+        e = Gone(ByteTokenizer(), "ok")
+        s = self.svc(e)
+        s.load()
+        hot, _ = s.lora.load([e], "hot", "lora/hot.gguf")
+        self.assertEqual((hot.number, hot.from_api), (2, True))
+        e.refuse = ("lora/hot.gguf",)
+        e.unload()                                      # it ended (an idle unload, a crash): the next request starts it
+        s.load()
+        self.assertEqual((e.running, e.starts), (True, 2))
+        self.assertEqual(e.commands[-3:], ["LORA LOAD 0 0 lora/a.gguf", "LORA LOAD 1 0 lora/b.gguf", "LORA LOAD 2 0 lora/hot.gguf"])
+        self.assertEqual([a.name for a in s.lora.adapters()], ["domain", "style"])
+        self.assertNotIn("hot", s.served_names())
+        self.assertEqual(s.lora.gone_reason("hot"), "lora: the adapter hot is no longer loaded (the engine refused it when it "
+                         "started again: lora: no such file: lora/hot.gguf): load it again with POST /v1/load_lora_adapter")
+        e.refuse = ("lora/a.gguf",)                     # one of the start: the start stops, with the engine's sentence
+        e.unload()
+        with self.assertRaisesRegex(EngineStartError, "^lora: no such file: lora/a.gguf$"):
+            s.load()
+        self.assertFalse(e.running)
 
 
 class Http(unittest.TestCase):
@@ -805,6 +888,66 @@ class Room(unittest.TestCase):
         self.assertEqual(need_bytes([None]), 0)
         self.assertEqual(need_bytes([Size(1000, 8), Size(24, 24)]), 1024 + SCRATCH_ROWS * (16 * 24 + 20))
         self.assertEqual((mib(1 << 20), mib((1 << 20) + 1)), (1, 2))
+
+    def test_a_malformed_or_lying_header_is_unread(self):
+        # (Lapilli) a PEFT header whose shapes are not whole numbers, or nested past Python's recursion, raised out of size_of:
+        # a hot load got no HTTP answer at all, and the start's checks crashed the whole server. A header that promises more
+        # than its file asked for a room of 2^31 MiB. All are unread now: the engine says what they are, with its sentence
+        import struct
+        from serve.api.lora import start_room
+        from serve.api.lora_size import size_of
+        m = "base_model.model.model.language_model.layers.0.self_attn.o_proj"
+
+        def peft(folder: Path, header: bytes) -> Path:
+            folder.mkdir()
+            (folder / "adapter_model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
+            (folder / "adapter_config.json").write_text('{"peft_type": "LORA", "r": 4}')
+            return folder
+
+        def shapes(a, b) -> bytes:
+            return json.dumps({f"{m}.lora_A.weight": {"dtype": "F32", "shape": a, "data_offsets": [0, 0]},
+                               f"{m}.lora_B.weight": {"dtype": "F32", "shape": b, "data_offsets": [0, 0]}}).encode()
+
+        def text(s: str) -> bytes:                     # a GGUF string: its length, then its bytes
+            return struct.pack("<Q", len(s)) + s.encode()
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "lora"
+            folder.mkdir()
+            bad = {"null": peft(folder / "null", shapes([None, 128], [64, None])),
+                   "list": peft(folder / "list", shapes([[4], 128], [64, [4]])),
+                   "deep": peft(folder / "deep", b'{"a": ' + b"[" * 100000 + b"]" * 100000 + b"}"),
+                   "lying": peft(folder / "lying", shapes([512, 1 << 40], [1 << 40, 512]))}
+            lying_gguf = folder / "lying.gguf"              # tensor infos alone, which promise far more than the file holds
+            lying_gguf.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 2, 1) + text("general.architecture") + struct.pack("<I", 8)
+                                   + text("gemma4") + text("blk.0.attn_q.weight.lora_a") + struct.pack("<IQQIQ", 2, 64, 512, 0, 0)
+                                   + text("blk.0.attn_q.weight.lora_b") + struct.pack("<IQQIQ", 2, 512, 1 << 40, 0, 0))
+            for name, path in (*bad.items(), ("lying.gguf", lying_gguf)):
+                with self.subTest(header=name):
+                    self.assertIsNone(size_of(path))
+            with self.subTest(start="null"):        # the start: the model's checks go on, and say the size was not read
+                self.assertEqual(start_room(Adapters([("null", str(bad["null"]), 1.0)]), None, {"--lora-vram-mib"}),
+                                 ([], ["lora: the server could not read the size of null: the engine says what it is when it "
+                                       "places it"]))
+            # a hot load: an answer, the engine's (this stand-in takes any file), never a connection closed on the client
+            tok = ByteTokenizer()
+            engine = LoraEngine(tok, "ok", max_context=4096)
+            engine.model_path = str(Path(d) / "m.basalt")
+            engine.spawn = ("basalt", ["--model", "m.basalt", "--lora-vram-mib", "64"], None, None, None)
+            svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), model_name="m")
+            svc.lora = Adapters([], folder=folder)
+            httpd = serve(Router([svc]), port=0)
+            try:
+                for name in ("null", "deep"):
+                    with self.subTest(load=name):
+                        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/v1/load_lora_adapter",
+                                                     method="POST", headers={"Content-Type": "application/json"},
+                                                     data=json.dumps({"lora_name": name, "lora_path": name}).encode())
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            self.assertEqual(r.status, 200)
+                        self.assertEqual(engine.commands[-1].split(maxsplit=4)[4], os.path.realpath(bad[name]))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
     def test_the_scratch_rows_are_the_engines(self):
         from serve.api.lora_size import SCRATCH_ROWS
