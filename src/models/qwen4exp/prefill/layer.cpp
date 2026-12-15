@@ -51,7 +51,7 @@ bool Prefill::Run::Chunk::tap_last(int slot) {
         err = "prefill: the drafter's tap of the last layer needs the output_hc matrices on this card";
         return false;
     }
-    if (wu->kind != core::WeightKind::Bf16InF32) {   // (the relecture of 15/12) an 8-bit output_hc: say so, and what still drafts
+    if (wu->kind != core::WeightKind::Bf16InF32) {   // an 8-bit output_hc: say so, and what still drafts
         err = "prefill: the block drafter's tap of the last layer reads output_hc_up in BF16, and this pack holds it in an 8-bit form: "
               "use --drafter mtp";
         return false;

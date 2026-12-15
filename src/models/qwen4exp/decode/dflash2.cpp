@@ -343,8 +343,8 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     };
     if (cols) {
         // w_ says the drafter is loaded (on()): without a shortlist it holds the selector's codebooks; with one (they stay in
-        // mapped host memory) a token of the device's memory.  Left null, the engine ran without any drafter (15/12: a pack
-        // with the draft vocabulary decoded at 96 tokens/s, every draft gone)
+        // mapped host memory) a token of the device's memory.  Left null, the engine ran without any drafter (a pack with
+        // the draft vocabulary decoded at 96 tokens/s, every draft gone)
         w_ = (uint8_t*) dev(shortlist ? 16 : 2 * table_bytes, ok);
         if (!shortlist)
             ok = ok && cudaMemcpy(w_, pred_data, table_bytes, cudaMemcpyHostToDevice) == cudaSuccess &&
