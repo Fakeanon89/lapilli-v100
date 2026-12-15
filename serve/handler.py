@@ -6,7 +6,7 @@ import json
 import math
 import os
 import re
-import select
+import selectors
 import socket
 import sys
 import threading
@@ -70,6 +70,9 @@ NOT_IMPLEMENTED_FAMILIES = (
     "/v1/moderations", "/v1/organization", "/v1/realtime", "/v1/skills", "/v1/threads", "/v1/uploads",
     "/v1/vector_stores", "/v1/videos", "/v1/webhooks",
 )
+
+
+_UNREAD_BACKOFF_S = 0.5                             # wait before re-peeking a socket that still holds unread bytes
 
 
 def unimplemented_family(path: str) -> str | None:
@@ -428,15 +431,23 @@ def make_handler(target: Service | Router):
 
         def _watch_client(self, cancel: threading.Event) -> None:
             """Cancel the request when its client hangs up: a readable socket with nothing to read is EOF (the
-            request is fully read, so data is not a hang-up). Uses a socketpair to wake on done/cancel without polling."""
+            request is fully read, so data is not a hang-up). Uses a selector and socketpair to wake on done/cancel
+            without polling, and backs off while unread bytes remain in the receive buffer."""
             done = self.watch_done = WakeEvent()
             sock = self.connection
 
             def watch():
-                wake_r = wake_w = None
+                if done.is_set() or cancel.is_set():
+                    return
+                sel = wake_r = wake_w = None
                 detach_done = detach_cancel = None
+                wake_ready = False
                 try:
                     wake_r, wake_w = socket.socketpair()
+                    sel = selectors.DefaultSelector()
+                    sel.register(wake_r, selectors.EVENT_READ)
+                    wake_ready = True
+                    sel.register(sock, selectors.EVENT_READ)
                     def wake():
                         try:
                             wake_w.send(b"\x00")
@@ -448,39 +459,66 @@ def make_handler(target: Service | Router):
                         cancel.add_callback(wake)
                         detach_cancel = lambda: cancel.remove_callback(wake)
                     while not done.is_set() and not cancel.is_set():
-                        readable, _, _ = select.select([sock, wake_r], [], [])
-                        if wake_r in readable:
+                        events = sel.select()
+                        if any(key.fileobj is wake_r for key, _ in events):
                             return
-                        if sock in readable and sock.recv(1, socket.MSG_PEEK) == b"":
-                            cancel.set()
-                            return
-                except (ConnectionError, TimeoutError):
-                    cancel.set()
+                        if any(key.fileobj is sock for key, _ in events):
+                            try:
+                                peek = sock.recv(1, socket.MSG_PEEK)
+                            except BlockingIOError:
+                                continue
+                            if peek == b"":
+                                if not done.is_set():
+                                    cancel.set()
+                                return
+                            # Unread bytes sit in the receive buffer (trailing data or pipelined request):
+                            # keep watching wake_r while backing off so level-triggered readiness cannot busy-spin.
+                            sel.unregister(sock)
+                            if sel.select(timeout=_UNREAD_BACKOFF_S):
+                                return
+                            if done.is_set() or cancel.is_set():
+                                return
+                            sel.register(sock, selectors.EVENT_READ)
                     return
-                except (OSError, ValueError):
-                    pass
+                except (ConnectionError, TimeoutError):
+                    if not done.is_set():
+                        cancel.set()
+                    return
+                except (OSError, ValueError, TypeError):
+                    if wake_ready:
+                        return
                 finally:
                     if detach_done is not None:
                         detach_done()
                     if detach_cancel is not None:
                         detach_cancel()
+                    if sel is not None:
+                        try:
+                            sel.close()
+                        except OSError:
+                            pass
                     for s in (wake_r, wake_w):
                         if s is not None:
                             try:
                                 s.close()
                             except OSError:
                                 pass
-                # Fallback if socketpair/select is unavailable (e.g. a mock connection without a socket fd)
-                while not done.wait(0.5) and not cancel.is_set():
+                # Fallback if socketpair/selector is unavailable
+                while not cancel.is_set() and not done.wait(_UNREAD_BACKOFF_S):
                     try:
-                        readable, _, _ = select.select([sock], [], [], 0)
-                        gone = bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
+                        with selectors.DefaultSelector() as probe:
+                            probe.register(sock, selectors.EVENT_READ)
+                            readable = bool(probe.select(timeout=0))
+                        gone = readable and sock.recv(1, socket.MSG_PEEK) == b""
+                    except BlockingIOError:
+                        gone = False
                     except (ConnectionError, TimeoutError):
                         gone = True
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, TypeError):
                         return
                     if gone:
-                        cancel.set()
+                        if not done.is_set():
+                            cancel.set()
                         return
 
             threading.Thread(target=watch, daemon=True, name="client-watch").start()
