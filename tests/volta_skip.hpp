@@ -17,7 +17,7 @@ inline bool skip_on_volta(const char* what) {
 /// another standard library nothing is recorded: the hash is printed, not judged.
 inline bool frozen_bits_ok(unsigned long long got, unsigned long long upstream, unsigned long long v100, const char* what) {
     if (!basalt::volta::card()) return got == upstream;
-#ifdef _MSC_VER
+#ifdef _MSVC_STL_VERSION   // Microsoft's standard library: the one the V100's bits were recorded with
     const bool ok = got == v100;
     std::printf("%s: a V100's recorded bits %016llx: %s\n", what, v100, ok ? "the same" : "DIFFERENT");
     return ok;

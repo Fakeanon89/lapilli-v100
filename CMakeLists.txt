@@ -1861,7 +1861,7 @@ set_tests_properties(route_prior_parity PROPERTIES SKIP_RETURN_CODE 77)
 # the router that plans its rows itself against the router and resident_plan, bitwise (GPU, synthetic, no model)
 add_executable(route_plan_parity tests/models/qwen4exp/kernels/route_plan_parity.cpp)
 target_include_directories(route_plan_parity PRIVATE ${_gpu_include_directories})
-target_link_libraries(route_plan_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+target_link_libraries(route_plan_parity PRIVATE model_qwen4exp_kernels platform ${_gpu_runtime_target})
 basalt_gpu_test(NAME route_plan_parity COMMAND route_plan_parity)
 set_tests_properties(route_plan_parity PROPERTIES SKIP_RETURN_CODE 77)
 # the overlapped windows kernels: the list copy of a stage snapshot against a CPU copy, and the flag raised behind a

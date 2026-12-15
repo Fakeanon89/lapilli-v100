@@ -8,6 +8,7 @@
 // window's plan by its tokens, in one warp, by lookups and by scans (BASALT_PLAN_WAY), with and without the counts.
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/platform/process.hpp"
 
 #include <cuda_runtime.h>
 
@@ -25,13 +26,7 @@
 using namespace basalt::kernels;
 
 namespace {
-void set_env(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    setenv(name, value, 1);
-#endif
-}
+void set_env(const char* name, const char* value) { basalt::platform::set_env(name, value); }   // behind src/platform
 
 int bench() {
     constexpr int REPS = 200;
