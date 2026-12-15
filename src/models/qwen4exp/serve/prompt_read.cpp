@@ -581,10 +581,11 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
                         bool live[2] = {false, false};
                         ~Copies() {
                             const basalt::core::OnDevice on(dev);
-                            for (int i = 0; i < 2; ++i) {
-                                if (live[i]) (void) cudaEventSynchronize(ev[i]);
+                            // every copy into rows_host_ runs on `s`: a sync of it ends them all, also one whose event could not be
+                            // recorded (an error between its cudaMemcpyAsync and its cudaEventRecord leaves `live` false)
+                            if (s != nullptr) (void) cudaStreamSynchronize(s);
+                            for (int i = 0; i < 2; ++i)
                                 if (ev[i] != nullptr) (void) cudaEventDestroy(ev[i]);
-                            }
                             if (s != nullptr) (void) cudaStreamDestroy(s);
                         }
                     } cp{last.dev};

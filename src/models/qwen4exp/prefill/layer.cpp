@@ -47,8 +47,13 @@ bool Prefill::Run::Chunk::tap_last(int slot) {
     const TapRows tr = tap_rows();
     if (tr.n <= 0) return true;
     const core::WeightRef *wn = m.wt->find("output_hc_norm.weight"), *wd = m.wt->find("output_hc_down.weight"), *wu = m.wt->find("output_hc_up.weight");
-    if (!wn || !wn->data || !wd || !wu || wu->kind != core::WeightKind::Bf16InF32 || !wu->data || wu->ne1 != D || wu->ne0 != LR) {
+    if (!wn || !wn->data || !wd || !wu || !wu->data || wu->ne1 != D || wu->ne0 != LR) {
         err = "prefill: the drafter's tap of the last layer needs the output_hc matrices on this card";
+        return false;
+    }
+    if (wu->kind != core::WeightKind::Bf16InF32) {   // (the relecture of 15/12) an 8-bit output_hc: say so, and what still drafts
+        err = "prefill: the block drafter's tap of the last layer reads output_hc_up in BF16, and this pack holds it in an 8-bit form: "
+              "use --drafter mtp";
         return false;
     }
     const float* const R = m.R + (T - tr.n) * D;
