@@ -631,7 +631,18 @@ class Service:
             return
         try:
             for a in self.lora.adapters():
-                note = self.lora.place_one(self.engine, a)
+                try:
+                    note = self.lora.place_one(self.engine, a)
+                except LoraError as e:
+                    if not a.from_api:
+                        raise
+                    # (Lapilli) an adapter POST /v1/load_lora_adapter added, whose file the engine no longer takes (gone,
+                    # replaced, larger than the room kept): forgotten, and the model starts. Before, every request started
+                    # the engine again and failed on it, the model alone too, until someone unloaded it.
+                    self.lora.release(a, gone=f"the engine refused it when it started again: {e}")
+                    print(f"[server] warning: {e}: {a.name}, added by the API, is forgotten (load it again once its file is "
+                          "back)", flush=True)
+                    continue
                 if note:
                     print(tagged("lora", f"{a.name}: {note}"), flush=True)
         except LoraError as e:
@@ -644,7 +655,8 @@ class Service:
                     print(f"[server] warning: the engine did not end after the adapters' refusal ({x})", flush=True)
             raise EngineStartError(str(e)) from None
         placed = ", ".join(f"{a.number} {a.name} (rank {a.rank})" for a in self.lora.adapters())
-        print(tagged("lora", f"adapters {placed}"), flush=True)
+        if placed:
+            print(tagged("lora", f"adapters {placed}"), flush=True)
 
     def _lora_recheck(self, sampling, settle: bool) -> None:
         """(Lapilli) The adapters the request's mix holds are still those (Adapters.recheck), once it counts as running: a

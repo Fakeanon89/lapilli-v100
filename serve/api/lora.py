@@ -24,6 +24,7 @@ CHECK_KEY = "_lora_check"
 _SERIALS = itertools.count(1)
 # the most adapters an engine holds at once (kernels::lora::kAdapters) and mixes in one request (kMixed)
 MOST_LOADED = 8
+GONE_KEPT = 64       # the names of adapters taken away that a request still gets a 404 for, the last ones
 MOST_MIXED = 4
 # the forces the engine takes
 FORCE_MIN, FORCE_MAX = -10.0, 10.0
@@ -239,6 +240,7 @@ class Adapters:
         self.text_only = text_only
         self.folder = folder
         self.aliases: dict[str, dict[str, float]] = {}
+        self.gone: dict[str, str] = {}   # a name POST /v1/load_lora_adapter gave, taken away since: why (gone_reason)
         for alias, mix in (aliases or {}).items():
             for name in mix:
                 if self._named(name) is None:
@@ -441,13 +443,27 @@ class Adapters:
             self.aliases[name] = {name: 1.0}
             return a
 
-    def release(self, a: Adapter) -> None:
-        """Forget `a` (a load that failed, or an unload): its number, and the name it gave the model."""
+    def release(self, a: Adapter, gone: str | None = None) -> None:
+        """Forget `a` (a load that failed, or an unload): its number, and the name it gave the model. `gone`: why the
+        name no longer serves, which a request naming it gets as a 404 until a load gives the name back, never the model
+        alone in its place (a load that failed served nothing: none)."""
         with self.lock:
             if self.slots[a.number] is a:
                 self.slots[a.number] = None
             if a.from_api and self.aliases.get(a.name) == {a.name: 1.0}:
                 del self.aliases[a.name]
+                if gone:
+                    self.gone.pop(a.name, None)
+                    self.gone[a.name] = gone
+                    while len(self.gone) > GONE_KEPT:
+                        del self.gone[next(iter(self.gone))]
+
+    def gone_reason(self, name) -> str | None:
+        """The 404's sentence for a name an adapter gave the model and no longer does, else None."""
+        with self.lock:   # a name loaded again serves again (a load that fails keeps it gone)
+            why = self.gone.get(name) if isinstance(name, str) and name not in self.aliases else None
+        return None if why is None else (f"lora: the adapter {name} is no longer loaded ({why}): load it again with "
+                                         "POST /v1/load_lora_adapter")
 
     def to_unload(self, name) -> Adapter:
         """The adapter POST /v1/unload_lora_adapter takes away; LoraError (404) for none, (409) for one another name uses."""
@@ -523,7 +539,7 @@ class Adapters:
                     self.drop_one(engine, a)
                 except LoraError as e:
                     errors.append(e)
-        self.release(a)
+        self.release(a, gone="unloaded by POST /v1/unload_lora_adapter")
         if errors:
             raise errors[0]
         return a

@@ -408,8 +408,21 @@ class Http(unittest.TestCase):
         self.assertEqual(code, 200, body)
         self.assertEqual(self.engine.commands[-1], "LORA DROP 2")
         self.assertNotIn("new", {m["id"] for m in self.call("/v1/models")[1]["data"]})
-        code, body = self.chat("new")                            # one model: an unknown name is its (#456), without the adapter
+        # (Lapilli) the name an unload took away: a 404 that says so, never the model alone in its place (#456 serves
+        # unknown names, and a client set on "new" would read the model's words as its adapter's)
+        n = len(self.engine.commands)
+        code, body = self.chat("new")
+        self.assertEqual(code, 404, body)
+        self.assertIn("lora: the adapter new is no longer loaded (unloaded by POST /v1/unload_lora_adapter)",
+                      body["error"]["message"])
+        code, body = self.chat("new", path="/v1/messages")
+        self.assertEqual((code, body["error"]["type"]), (404, "not_found_error"), body)
+        self.assertFalse([c for c in self.engine.commands[n:] if c.startswith("GEN")])
+        code, body = self.chat("never-heard-of")                 # one model: a name never given is still its (#456)
         self.assertEqual((code, body["model"], self.sent()), (200, "m", []))
+        self.assertEqual(self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})[0], 200)
+        code, body = self.chat("new")                            # loaded again: the name serves again
+        self.assertEqual((code, body["model"]), (200, "new"), body)
 
     def test_an_engine_not_running_takes_no_load_and_a_sleeping_one_wakes(self):
         self.assertEqual(self.call("/v1/load_lora_adapter", {"lora_name": "new", "lora_path": "new.gguf"})[0], 200)

@@ -1145,7 +1145,11 @@ def make_handler(target: Service | Router):
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
-                    self.svc = router.shown()
+                    shown = router.shown()
+                    gone = shown.lora.gone_reason(requested) if getattr(shown, "lora", None) is not None else None
+                    if gone is not None:   # (Lapilli) an adapter's name, taken away since: a 404, never the model alone
+                        return self._gone_adapter(path, gone)
+                    self.svc = shown
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
@@ -1478,6 +1482,13 @@ def make_handler(target: Service | Router):
             self.send_header("X-Accel-Buffering", "no")   # proxies pass each event at once
             self._cors()
             self.end_headers()
+
+        def _gone_adapter(self, path, text):
+            """(Lapilli) 404 for the name of an adapter POST /v1/load_lora_adapter gave and that is gone, in the API's shape."""
+            if path.startswith("/v1/messages"):
+                self._json(404, {"type": "error", "error": {"type": "not_found_error", "message": text}})
+            else:
+                self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
 
         def _unknown_model(self, path, name):
             """404 for a name that serves nothing, or no name where several models are configured, in the shape of the
