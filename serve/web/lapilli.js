@@ -276,6 +276,7 @@ function resumeMoteur(o, capitale = true) {          // what a change was; witho
   if (o.drafts) morceaux.push(tr(`drafts ${o.drafts}`, `brouillons ${o.drafts === "on" ? "activés" : o.drafts === "off" ? "désactivés" : o.drafts}`));
   if (o.cache) morceaux.push(tr(`context memory in ${bitsCache(o.cache)}`, `mémoire du contexte en ${bitsCache(o.cache)}`));
   if (o.steady) morceaux.push(tr(`same text every time ${o.steady}`, `même texte à chaque fois ${o.steady === "on" ? "activé" : "désactivé"}`));
+  if (o.slots) morceaux.push(o.slots === "1" ? tr("one request at a time", "une demande à la fois") : tr(`${nf(+o.slots)} requests at once`, `${nf(+o.slots)} demandes à la fois`));
   if (o.table) morceaux.push(o.table === "ram" ? tr("the model's table in RAM", "table du modèle en RAM") : tr("the model's table read from the drive", "table du modèle lue sur le disque"));
   const t = morceaux.join(", ");
   return capitale ? t.charAt(0).toUpperCase() + t.slice(1) : t;
@@ -284,8 +285,16 @@ function resumeMoteur(o, capitale = true) {          // what a change was; witho
 function bitsCache(f) {
   return {int8: tr("8-bit", "8\u00a0bits"), q4_0: tr("4-bit", "4\u00a0bits"), fp16: tr("16-bit", "16\u00a0bits"), f16: tr("16-bit", "16\u00a0bits"), bf16: tr("16-bit", "16\u00a0bits")}[f] || f;
 }
+// (v0.16) "Requests served at once": tokens per second of all the answers together on one V100, the notes' own figures (G of the release
+// notes' table). WRITTEN by places_page_v016.py from a campaign's groups (here v016/vitesses/groupes-073b), never by hand
+const PLACES_MESUREES = {modele: "Qwen3.6-35B-A3B", deux: 356, huit: 585};
 // (v0.14) the settings only some models have (serve/engine/settings.py CHOICES): the flag, the line that shows it, its note once free to change
 const CHOIX_MOTEUR = {
+  // (v0.16) the requests served at once (--max-running): one by default since Basalt 0.7.2, Linux too; the counts measured for the family
+  slots: {drapeau: "--max-running", ligne: "m-places-champ", note: "m-places-note",
+    dire: () => { const m = PLACES_MESUREES, chacune = nf(Math.round(m.huit / 8));
+      return tr(`One at a time, the others wait their turn. Several share the card: each answer is written more slowly, all together faster on most models. On a V100, ${m.modele} writes ${nf(m.deux)} tokens/s in all with 2 at once, ${nf(m.huit)} with 8, so ${chacune} each. Each one more sets some card memory aside at start.`,
+        `Une à la fois, les autres attendent leur tour. À plusieurs, elles se partagent la carte\u00a0: chaque réponse s'écrit plus lentement, toutes ensemble plus vite sur la plupart des modèles. Sur une V100, ${m.modele} écrit ${nf(m.deux)}\u00a0jetons/s en tout à 2 à la fois, ${nf(m.huit)} à 8, soit ${chacune} chacune. Chaque demande de plus garde un peu de mémoire de la carte dès le démarrage.`); }},
   cache: {drapeau: "--kv", ligne: "m-cache-champ", note: "m-cache-note",
     dire: () => tr("In 8-bit it takes a little over half the room on the card: the context can be twice as long. Prompts are read as fast; writing is up to 8% slower, and the answers are almost as exact (measured on a V100).",
       "En 8\u00a0bits, elle prend un peu plus de la moitié de la place sur la carte\u00a0: le contexte peut être deux fois plus long. La lecture est aussi rapide\u00a0; l'écriture est jusqu'à 8\u00a0% plus lente, et les réponses sont presque aussi exactes (mesuré sur une V100).")},
@@ -302,6 +311,8 @@ const CHOIX_MOTEUR = {
           : tr(`It takes up to ${n}\u00a0GB, and ${nf(Math.round(l))}\u00a0GB are free: not enough.`, `Elle y prend jusqu'à ${n}\u00a0Go, et il en reste ${nf(Math.round(l))}\u00a0: pas assez.`));
     }},
 };
+// (v0.16) the choices shown as a radio group (the others are switches), and the group of each
+const GROUPES_MOTEUR = {cache: "m-cache", slots: "m-places"};
 const ramLibre = () => { const h = (mesures && mesures.hardware) || {}; return h.ram_total && h.ram_used != null ? (h.ram_total - h.ram_used) / 1073741824 : null; };
 // (v0.13) where an engine flag comes from, as /api/engine-settings "running" says it
 const ORIGINES = {config: ["config file", "fichier de config"], "command line": ["command line", "ligne de commande"],
@@ -383,15 +394,18 @@ function dessinerReglagesMoteur() {
     $(q.ligne).hidden = !o;
     if (!o) continue;
     const fixe = o.source === "command line";
-    if (k === "cache") {
-      const g = $("m-cache"), cleG = o.choices.join() + document.documentElement.lang;
+    if (k in GROUPES_MOTEUR) {                          // a radio group: the context memory's formats, the requests at once (v0.16)
+      // a value the page does not offer (the command line's --max-running 16) is shown in its place, checked
+      const l = o.value == null || o.choices.includes(o.value) ? o.choices : k === "slots" ? [...o.choices, o.value].sort((x, y) => x - y) : [...o.choices, o.value];
+      const g = $(GROUPES_MOTEUR[k]), cleG = l.join() + document.documentElement.lang;
       if (g.dataset.cle !== cleG) {
-        g.innerHTML = o.choices.map((v) => `<button type="button" role="radio" data-v="${esc(v)}">${esc(bitsCache(v))}</button>`).join("");
+        g.innerHTML = l.map((v) => `<button type="button" role="radio" data-v="${esc(v)}">${esc(k === "cache" ? bitsCache(v) : nf(+v))}</button>`).join("");
         g.dataset.cle = cleG;
+        g.style.gridTemplateColumns = `repeat(${l.length}, minmax(0, 1fr))`;     // one column a choice
       }
       for (const bt of g.children) {
-        bt.setAttribute("aria-checked", String(bt.dataset.v === voulu.cache));
-        bt.tabIndex = bt.dataset.v === voulu.cache ? 0 : -1;
+        bt.setAttribute("aria-checked", String(bt.dataset.v === voulu[k]));
+        bt.tabIndex = bt.dataset.v === voulu[k] ? 0 : -1;
         bt.disabled = fixe || occupeM;
       }
     } else {
@@ -467,14 +481,16 @@ $("m-brouillon").onclick = () => {
   const actuel = (choixMoteur && choixMoteur.drafts) || b.value;
   nouveauChoix({drafts: actuel === "on" ? "off" : "on"});
 };
-$("m-cache").onclick = (e) => { const bt = e.target.closest("button"); if (bt) nouveauChoix({cache: bt.dataset.v}); };
-$("m-cache").onkeydown = (e) => {                       // a radio group: the arrows choose
-  if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
-  e.preventDefault();
-  const l = [...$("m-cache").children], ici = l.findIndex((x) => x.getAttribute("aria-checked") === "true");
-  const bt = l[(ici + (/Left|Up/.test(e.key) ? l.length - 1 : 1)) % l.length];
-  if (!bt.disabled) { nouveauChoix({cache: bt.dataset.v}); bt.focus(); }
-};
+for (const [k, id] of Object.entries(GROUPES_MOTEUR)) {
+  $(id).onclick = (e) => { const bt = e.target.closest("button"); if (bt) nouveauChoix({[k]: bt.dataset.v}); };
+  $(id).onkeydown = (e) => {                            // a radio group: the arrows choose
+    if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+    e.preventDefault();
+    const l = [...$(id).children], ici = l.findIndex((x) => x.getAttribute("aria-checked") === "true");
+    const bt = l[(ici + (/Left|Up/.test(e.key) ? l.length - 1 : 1)) % l.length];
+    if (!bt.disabled) { nouveauChoix({[k]: bt.dataset.v}); bt.focus(); }
+  };
+}
 for (const k of ["steady", "table"]) $(CHOIX_MOTEUR[k].ligne).querySelector(".bascule").onclick = () => {
   const o = (reglagesMoteur && reglagesMoteur[k]) || {choices: []}, actuel = (choixMoteur && choixMoteur[k]) || o.value;
   nouveauChoix({[k]: o.choices.find((v) => v !== actuel)});

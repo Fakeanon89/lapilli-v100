@@ -527,6 +527,12 @@
           <button class="bascule" id="m-vision" type="button" role="switch" aria-checked="false" aria-label="Image input" data-fr-aria-label="Lecture des images"></button></div>
         <div class="bascule-ligne"><span data-fr-texte="Brouillons">Drafts<br><span class="doux petit" id="m-brouillon-note"></span></span>
           <button class="bascule" id="m-brouillon" type="button" role="switch" aria-checked="false" aria-label="Drafts" data-fr-aria-label="Brouillons"></button></div>
+        <!-- (v0.16) the requests the engine serves at once (--max-running): one by default since Basalt 0.7.2 -->
+        <div class="champ" id="m-places-champ" hidden>
+          <span class="champ__libelle" id="lib-m-places" data-fr="Demandes servies à la fois">Requests served at once</span>
+          <div class="segments" id="m-places" role="radiogroup" aria-labelledby="lib-m-places"></div>
+          <span class="doux petit" id="m-places-note"></span>
+        </div>
         <!-- (v0.14) what only some models take: shown for those -->
         <div class="champ" id="m-cache-champ" hidden>
           <span class="champ__libelle" id="lib-m-cache" data-fr="Mémoire du contexte">Context memory</span>
