@@ -56,7 +56,9 @@ adapter. Both are listed by `GET /v1/models`, and a reply names the model as the
   loads anything, and knows them from the start: a request for `gemma4-q8-lora` that arrives while the model loads waits for it.
 - When the engine starts, and each time it starts again, the server loads every adapter into it. A refusal stops the start, with
   the engine's sentence: `lora: adapter.gguf is made for qwen35, this model is gemma4`. An engine older than adapters says
-  `lora: this engine cannot apply adapters`.
+  `lora: this engine cannot apply adapters`. An adapter loaded by `POST /v1/load_lora_adapter` that the engine refuses when it
+  starts again (its file went away, or no longer fits) is forgotten instead, with a warning in the server's log, and the model
+  starts.
 - **The VRAM they take.** Before the engine starts, the server reads the size of each adapter in its file (its tables in 16
   bits, and the scratch they share) and has the engine keep that much on the first card (`--lora-vram-mib`; with it, each
   running slot also keeps room for the graphs of its windows with adapters). The start says
@@ -120,15 +122,17 @@ With several models, add `?model=NAME` to the URL; without it, the routes act on
 applies it at 1.0, as in vLLM: `{"model": "style", ...}`. A load or an unload waits for the replies running to end, and the new
 requests wait for it meanwhile. A sleeping model is woken for it; a model that is not loaded takes no adapter (load it first, with
 `POST /v1/load`). A request that was waiting when an adapter it asked for was unloaded or replaced is refused:
-`lora: adapter 2 changed while this request waited: send it again`.
+`lora: adapter 2 changed while this request waited: send it again`. Once an adapter is unloaded (or forgotten at a start), a
+request for its name gets a 404 that says so, never the model alone in its place, until a load gives the name back.
 
 - `lora_path` is a file or a folder **inside the `lora` folder beside the model file**, and nowhere else: no absolute path, no `..`,
-  no link that leads out. The command line and the config file can name any path; the API cannot. Nothing is downloaded.
+  no link that leads out, for a PEFT folder's two files too. The command line and the config file can name any path; the API
+  cannot. Nothing is downloaded.
 - **Room.** A load must fit in the VRAM the engine keeps for adapters (`--lora-vram-mib`: by default what the adapters of the
   start take, so none is left for another). One that does not fit is refused at once, with the number to start with next time:
   `lora: style does not fit in the 4 MiB of VRAM kept for adapters (with it they need 7): start the model with --lora-vram-mib 7`.
   To load adapters while the server runs, start it with `--lora-vram-mib` large enough for them all.
-- 404: no such file, or no adapter of that name. 409: 8 adapters are loaded already, the name is taken, the adapter does not fit
+- 404: no such file, or no adapter of that name (and, for a request, the name of an adapter unloaded since). 409: 8 adapters are loaded already, the name is taken, the adapter does not fit
   in the VRAM kept for adapters (the sentence above) or the card itself has no room left for it, the model is not loaded, an
   alias of `--lora-alias` applies the adapter you unload, or the replies running did not end within 5 minutes. A file the
   engine refuses is a 400, with its sentence.
