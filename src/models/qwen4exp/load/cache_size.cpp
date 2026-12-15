@@ -1,3 +1,4 @@
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -141,6 +142,7 @@ int cache_size(Context& context) {
         // that allocates it; the CUDA runtime's own memory (graphs, streams, kernel modules) has no shape and is
         // counted as measured (runtime_figures.hpp).
         int64_t late_b = 0, first_b = 0;
+        int64_t runtime_b = 0;   // (Lapilli) of late_b, the CUDA runtime's own memory: the streams, the kernels' modules, the graphs
         const bool batch_windows = o.serve && o.batch >= 2 && slot0_is_solo;
         const bool slot_windows = !bslot_ss.empty() && cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
         // the verify window's arena as init lays it out for windows of `rows` rows
@@ -156,16 +158,17 @@ int cache_size(Context& context) {
             return arena_b(rows) + (int64_t) basalt::core::Verifier::slots_arena_bytes(g, ss, slots, rows);
         };
         if (o.serve) {
-            late_b += (int64_t) serve::kStartRuntimeBytes;
+            runtime_b += (int64_t) serve::kStartRuntimeBytes;
             if (o.prefill_chunk > 0) first_b += (int64_t) serve::kPromptLateBytes;
             if (stages.empty()) {   // one card: it holds the head, and its start captures the solo windows' graphs
                 late_b += (int64_t) (serve::kHistSlots * sizeof(int32_t));   // the penalty history (Engine::init_verify)
                 // the home session's set (Verifier::warm_graphs) and the first slot's (Engine::warm_solo_graphs)
-                late_b += (int64_t) serve::kSoloGraphBytes * (slot0_is_solo ? 2 : 1);
+                runtime_b += (int64_t) serve::kSoloGraphBytes * (slot0_is_solo ? 2 : 1);
                 // the sampler's sorted rows, which the first request with a long list takes
                 first_b += (int64_t) basalt::kernels::sampler_wide_bytes((int) n_vocab);
             }
-            if (*context.mtp_on) late_b += (int64_t) serve::kDraftGraphBytes;   // MtpDrafter::prewarm
+            if (*context.mtp_on) runtime_b += (int64_t) serve::kDraftGraphBytes;   // MtpDrafter::prewarm
+            late_b += runtime_b;
         }
         const int64_t reserve_b = (int64_t) o.vram_reserve_mib << 20;
         // the GDN mixer split by key head loads CUDA0's share of the GDN layers after the cache is sized
@@ -265,7 +268,13 @@ int cache_size(Context& context) {
         }
         o.first_request_bytes = first_b;
         late_b += first_b;
-        int64_t reserve = reserve_b + ((int64_t) prefill_mib << 20) + draft_bind + late_b;
+        // (Lapilli) on a V100 the reserve is what its help says, the room the graphs and the kernels' scratch load into, as it was up to
+        // v0.15: the runtime's own memory and the first requests' come out of it, down to the floor the driver needs, and only the
+        // buffers with a shape (the windows' arena, the checkpoint's spare) are counted beside it.  Counted whole beside it,
+        // --vram-reserve-mib 700 left 116 experts of 8,467 out of the cache for room that stayed free
+        const int64_t inside = !basalt::volta::card() ? 0
+            : std::min(runtime_b + first_b, std::max<int64_t>(0, reserve_b - ((int64_t) vram_floor_mib() << 20)));
+        int64_t reserve = reserve_b + ((int64_t) prefill_mib << 20) + draft_bind + late_b - inside;
         const int64_t blob = (int64_t) cache_slot_bytes;
         int64_t slots = ((int64_t) free_b - reserve) / blob;
         // chain B needs every expert of the card's layers to have a slot; without them it goes off and its reserve goes back
@@ -277,10 +286,11 @@ int cache_size(Context& context) {
         if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
         o.expert_cache = (int) std::max<int64_t>(slots, 0);
         basalt::log::info("basalt generate", "expert cache auto: %.2f GiB free, %d MiB reserved (+%lld MiB for the "
-                             "draft head, +%lld MiB for what the start loads after, +%lld MiB for the first requests) -> "
+                             "draft head, +%lld MiB for what the start loads after, +%lld MiB for the first requests%s) -> "
                              "%d slots",
                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (draft_bind >> 20),
-                     (long long) ((late_b - first_b) >> 20), (long long) (first_b >> 20), o.expert_cache);
+                     (long long) ((late_b - first_b) >> 20), (long long) (first_b >> 20),
+                     inside > 0 ? (", " + std::to_string(inside >> 20) + " MiB of them out of the reserve").c_str() : "", o.expert_cache);
         // The batch slots' sessions came out of the same VRAM: say when that leaves the cache short of the expert set
         // (experts then swap in and out per token) or of half of what it would hold without them.
         if (slot_kv_cuda0 > 0) {
