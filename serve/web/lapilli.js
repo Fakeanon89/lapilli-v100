@@ -514,8 +514,11 @@ function dessinerLora(L, occupe) {
       : a.rank != null && a.vram_mib != null ? tr(`${a.name} (rank\u00a0${nf(a.rank)}, ${nf(a.vram_mib)}\u00a0MB)`, `${a.name} (rang\u00a0${nf(a.rank)}, ${nf(a.vram_mib)}\u00a0Mo)`) : a.name;
     return i === 0 ? tr(`Serving: ${quoi}`, `En service\u00a0: ${quoi}`) : quoi;
   });
-  if (nomsS.length) morceauxS.push(tr(`names: ${nomsS.map((n) => n.name).join(", ")}`, `noms\u00a0: ${nomsS.map((n) => n.name).join(", ")}`));
-  if (ads.length && serving.set_aside_mib) morceauxS.push(tr(`${nf(serving.set_aside_mib)}\u00a0MB of VRAM set aside for adapters`, `${nf(serving.set_aside_mib)}\u00a0Mo de VRAM réservés aux adaptateurs`));
+  // (v0.16) the words agree with their count (trN: French 0 and 1 singular): "1 Mo de VRAM réservé", and "name:" for one name
+  const listeNoms = nomsS.map((n) => n.name).join(", "), mo = serving.set_aside_mib;
+  if (nomsS.length) morceauxS.push(trN(nomsS.length, `name: ${listeNoms}`, `names: ${listeNoms}`, `nom\u00a0: ${listeNoms}`, `noms\u00a0: ${listeNoms}`));
+  if (ads.length && mo) morceauxS.push(trN(mo, `${nf(mo)}\u00a0MB of VRAM set aside for adapters`, `${nf(mo)}\u00a0MB of VRAM set aside for adapters`,
+                                         `${nf(mo)}\u00a0Mo de VRAM réservé aux adaptateurs`, `${nf(mo)}\u00a0Mo de VRAM réservés aux adaptateurs`));
   sert.hidden = !(ads.length && m.loaded);
   if (!sert.hidden) sert.innerHTML = morceauxS.filter(Boolean).map((x) => `<span class="morceau morceau--long">${esc(x)}</span>`).join("");
 }
