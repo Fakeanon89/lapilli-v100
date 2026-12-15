@@ -1,9 +1,12 @@
 """Score a Basalt pack against the reference through the engine's `score=N score_top=K` serve mode.
   basalt_score.py --pack FILE.basalt --ref ref.safetensors --out DIR [--smoke] [--top 256] [--engine BIN] [--gpu 0]
+                  [--lora ADAPTER [--lora-scale F] [--lora-vram-mib N]]
 Starts `basalt --serve --ppl-out DIR/rows.txt`, sends one `GEN 1 score=0 score_top=K <ids>` per conversation (the
 whole stream is teacher-forced, so every reference row exists), splits the rows file per conversation by byte offset
 and writes DIR/conv_NNNN.txt. Conversations longer than --max-context are skipped. Then: score.py REF --basalt
-DIR/conv_*.txt [--smoke], which scores the conversations the file names give."""
+DIR/conv_*.txt [--smoke], which scores the conversations the file names give.
+With --lora the engine places the adapter once it is ready (LORA LOAD 0) and every stream runs it at --lora-scale (default
+1): score it against a reference of the same adapter at the same scale (llama_ref.py)."""
 import argparse, os, subprocess, sys, time
 from pathlib import Path
 from safetensors.numpy import load_file
@@ -13,9 +16,19 @@ ap.add_argument("--pack", required=True); ap.add_argument("--ref", required=True
 ap.add_argument("--smoke", action="store_true"); ap.add_argument("--top", type=int, default=256)
 ap.add_argument("--engine", default=str(Path(__file__).resolve().parents[2] / "bin" / "basalt"), help="the basalt binary (default: bin/basalt in the repo)"); ap.add_argument("--gpu", default="0")
 ap.add_argument("--max-context", type=int, default=5120); ap.add_argument("--ppl-t", type=int, default=16); ap.add_argument("--limit", type=int)
+ap.add_argument("--lora", help="a LoRA adapter (GGUF, or a PEFT folder) every stream runs")
+ap.add_argument("--lora-scale", type=float, default=None, help="its scale, from -10 to 10 (default 1; 0: placed, the streams without it)")
+ap.add_argument("--lora-vram-mib", type=int, help="the engine's --lora-vram-mib, when it asks for one")
 a = ap.parse_args()
+if (a.lora_scale is not None or a.lora_vram_mib is not None) and not a.lora:
+    ap.error("--lora-scale and --lora-vram-mib need --lora ADAPTER")
+scale = 1.0 if a.lora_scale is None else a.lora_scale
+if not -10.0 <= scale <= 10.0:
+    ap.error("--lora-scale: a number from -10 to 10")
+lora_key = f" lora=0:{scale!r}" if a.lora and scale != 0.0 else ""
 for what, path in (("--pack", a.pack), ("--ref", a.ref), ("--engine", a.engine)):
     if not os.path.isfile(path): ap.error(f"{what} {path}: no such file")
+if a.lora and not os.path.exists(a.lora): ap.error(f"--lora {a.lora}: no such file or folder")
 t = load_file(a.ref); off, ro, toks = t["conv_off"], t["row_off"], t["tokens"]
 convs = smoke_convs(off) if a.smoke else [c for c in range(len(off) - 1) if off[c + 1] - off[c] <= a.max_context]
 if a.limit: convs = convs[:a.limit]
@@ -24,10 +37,17 @@ rows = os.path.join(a.out, "rows.txt")
 if os.path.exists(rows): os.remove(rows)
 log = open(os.path.join(a.out, "engine.log"), "w")
 eng = subprocess.Popen([a.engine, "--serve", "--model", a.pack, "--gpu", a.gpu, "--max-context", str(a.max_context),
-                        "--prompt-cache", "0", "--ppl-out", rows], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
+                        "--prompt-cache", "0", "--ppl-out", rows] + (["--lora-vram-mib", str(a.lora_vram_mib)] if a.lora_vram_mib is not None else []),
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
 for line in eng.stdout:
     if line.startswith("READY"): break
 else: sys.exit("engine exited before READY; see " + log.name)
+if a.lora:   # the adapter, placed once: its reply, or the engine's refusal
+    eng.stdin.write(f"LORA LOAD 0 0 {os.path.abspath(a.lora)}\n"); eng.stdin.flush()
+    for line in eng.stdout:
+        if line.startswith("ERR"): sys.exit(f"--lora {a.lora}: {line[4:].strip()}")
+        if line.startswith("LORA "): print(f"adapter {a.lora} at scale {scale!r}: {line.strip()}", flush=True); break
+    else: sys.exit("engine exited while placing the adapter; see " + log.name)
 t0 = time.time(); prev = 0; used = []
 for n, c in enumerate(convs):
     c0, c1 = int(off[c]), int(off[c + 1])
@@ -36,7 +56,7 @@ for n, c in enumerate(convs):
         open(os.path.join(a.out, f"conv_{c:04d}.txt"), "wb").write(b""); used.append(c); continue
     first_pos = nz[0]
     ids = ",".join(map(str, toks[c0:c1].tolist()))
-    eng.stdin.write(f"GEN 1 score={first_pos} score_top={a.top} ppl_t={a.ppl_t} {ids}\n"); eng.stdin.flush()
+    eng.stdin.write(f"GEN 1 score={first_pos} score_top={a.top} ppl_t={a.ppl_t}{lora_key} {ids}\n"); eng.stdin.flush()
     for line in eng.stdout:
         if line.startswith("ERR"): sys.exit(f"conv {c}: {line.strip()}")
         if line.startswith("DONE"): break

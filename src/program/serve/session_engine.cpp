@@ -15,6 +15,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/core/trace.hpp"
 #include "basalt/model/batch_driver.hpp"
+#include "basalt/lora/adapter.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/conv_cache.hpp"
@@ -201,7 +202,13 @@ public:
         std::printf("INFO logit_bias=%lld context=%lld spec=%d mtp_max=%d lookup=%d%s engine=" BASALT_VERSION "\n",
                     (long long) n_vocab, (long long) o.max_context, o.spec, o.mtp_max_t, lookup_on() ? o.suffix_draft : 0,
                     slots.c_str());
+        // (Lapilli) adapters (lora_book.hpp): how many the engine holds at once, 0 when the model takes none; an engine of
+        // before says nothing, and the server tells the two apart
+        basalt::lora::Model lm;
+        model_.lora_model(lm);
+        std::printf("INFO lora=%d\n", lm.sites.empty() ? 0 : basalt::kernels::lora::kAdapters);
     }
+    basalt::model::LoadedModel* loaded_model() override { return &model_; }
     bool prompt_window_ready() {
         if (halted() || !batch_on()) return false;
         std::lock_guard<std::mutex> lk(in_mu);
@@ -312,7 +319,7 @@ public:
                 if (disk.put(std::move(s), disk_queue_cap())) ++written;
             }
         const uint64_t floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, disk_floor);
-        const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec) {
+        const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, const basalt::core::ReadAs& cvec) {
             if (at_exit) disk.flush();   // one image in RAM at a time
             const int64_t positions = (int64_t) ids.size();
             const uint64_t snapshot = session().running_bytes() + session().cells_bytes(positions);
@@ -399,7 +406,7 @@ public:
         std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : solo_out != nullptr ? solo_out->live : live;
         std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : solo_out != nullptr ? solo_out->live_imgs : live_imgs;
         std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : solo_out != nullptr ? solo_out->checks : checks;
-        const bool cvec = b >= 0 ? bs[(size_t) b].cvec : solo_out != nullptr ? solo_out->cvec : cvec_cached;
+        const basalt::core::ReadAs cvec = b >= 0 ? bs[(size_t) b].cvec : solo_out != nullptr ? solo_out->cvec : cvec_cached;
         const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
         const auto t0 = Clock::now();
 
@@ -584,7 +591,7 @@ public:
     }
     /// The session's conversation as an image: its running state and its positional state by layer.
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                 const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
+                 const std::vector<ConvCheckpoint>& cks, const basalt::core::ReadAs& cvec, std::string& e,
                  basalt::core::ConversationSegmentPool* pool = nullptr, bool reuse_restored = false) {
         const int64_t positions = (int64_t) ids.size();
         // (Lapilli) without a slot list the reserved blocks are the live chain's: the image takes none
@@ -638,7 +645,7 @@ public:
     /// (write_beside) when they can; `failed` then tells a failed window, which ends the request.  True when the disk
     /// tier holds it afterwards.
     bool write_from_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                            const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e, bool* failed = nullptr) {
+                            const std::vector<ConvCheckpoint>& cks, const basalt::core::ReadAs& cvec, std::string& e, bool* failed = nullptr) {
         const int64_t positions = (int64_t) ids.size();
         basalt::core::SavedConversation head;   // the running state: the tokens and checkpoints are read where they are
         head.cvec = cvec;
@@ -729,7 +736,7 @@ public:
     /// Refused without a word while a write from a session is going on (a window beside it asks): the disk tier takes
     /// one at a time, and making room would wait for that one.  `failed` as write_from_session's.
     bool write_streamed(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                        const std::vector<ConvCheckpoint>& cks, bool cvec, uint64_t floor, const char* what, std::string& e,
+                        const std::vector<ConvCheckpoint>& cks, const basalt::core::ReadAs& cvec, uint64_t floor, const char* what, std::string& e,
                         bool say = true, bool* failed = nullptr) {
         if (disk.writing_here()) {
             e = "a write from a session is going on";
@@ -1181,7 +1188,7 @@ public:
         std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : live;
         std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : live_imgs;
         std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : checks;
-        const bool cvec = b >= 0 ? bs[(size_t) b].cvec : cvec_cached;
+        const basalt::core::ReadAs cvec = b >= 0 ? bs[(size_t) b].cvec : cvec_cached;
         const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
         const int active = active_;
         set_active(b >= 0 ? b : 0);
@@ -1766,7 +1773,21 @@ private:
         rt_.session().kv_room_take();
         return true;
     }
-    void set_cvec() override { rt_.session().set_control_vector(want_cvec); }
+    bool set_cvec() override {
+        rt_.session().set_control_vector(want_cvec.cvec);
+        if (!runtime_.lora.used) return true;   // (Lapilli) no adapter was ever placed: the sessions never heard of them
+        const int b = rt_.active_slot();
+        if (!runtime_.bs.empty()) {
+            if (runtime_.lora_slot_mix.size() < runtime_.bs.size()) runtime_.lora_slot_mix.resize(runtime_.bs.size(), lora_none());
+            if (b >= 0 && (size_t) b < runtime_.lora_slot_mix.size()) runtime_.lora_slot_mix[(size_t) b] = req_lora;
+        }
+        runtime_.lora_solo_mix = req_lora;
+        if (const basalt::model::Result r = rt_.session().set_adapters(req_lora); !r.ok()) {
+            runtime_.err = r.message.rfind("lora: ", 0) == 0 ? r.message : "lora: " + r.message;
+            return false;
+        }
+        return true;
+    }
     bool checkpoint_mount(const ConvCheckpoint& c) override {
         const basalt::model::Result r = rt_.restore_running_from(c.state_a, (int64_t) c.ids.size());
         if (!r.ok()) runtime_.err = r.message;

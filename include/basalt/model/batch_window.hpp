@@ -116,6 +116,11 @@ public:
     }
     /// Every entry goes (a session whose conversation left: its graphs' memory with it).
     void clear() { entries_.clear(); }
+    /// (Lapilli) The entries whose key `drop(key)` holds go: the graphs captured with adapters that have changed since.
+    template <class Drop>
+    void erase_if(Drop drop) {
+        entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return drop(e.key); }), entries_.end());
+    }
 
 private:
     struct Entry {

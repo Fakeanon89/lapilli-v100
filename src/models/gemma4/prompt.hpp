@@ -15,6 +15,7 @@
 #include "basalt/kernels/moe_hgemm.hpp"   // (Lapilli, V100) v70_experts_f16's tiles
 #include <memory>
 #include "basalt/models/gemma4/kernels.hpp"
+#include "models/gemma4/lora.hpp"   // (Lapilli) adapters
 
 #include <cuda_runtime.h>
 
@@ -54,6 +55,9 @@ public:
     void chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced = false);
     /// The stream a chunk read beside decode windows runs on (the greatest priority: the windows take what it leaves).
     cudaStream_t beside_stream() const { return beside_; }
+    /// (Lapilli) The adapters the next chunks and pictures run with: the reading session's mix (kernels/lora.hpp; who[0] of -1,
+    /// none: the chunk as before). False with `err` when the card has no room for their scratch.
+    bool set_lora(const Gemma4Lora& lora, const basalt::kernels::lora::Mix& mix, std::string& err);
     /// One picture: its `rows` (at most kChunk) embedding rows (host [rows][n_embd]) at positions pos0.., as chunk() reads
     /// tokens but the rows as they are and the window layers' attention both ways among them.
     void picture(const float* emb, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st);
@@ -70,6 +74,11 @@ private:
 
     const Gemma4Model* m_ = nullptr;
     void* base_ = nullptr;
+    // (Lapilli) the read's adapters: which of them (0: none), its mix staged a row each with the tokens, and their scratch
+    const Gemma4Lora* lora_ = nullptr;
+    uint8_t lora_mask_ = 0;
+    basalt::kernels::lora::Mix lora_mix_{};
+    LoraScratch lora_s_;
     int32_t* io_h_ = nullptr;          // pinned: tokens [kChunk], positions [kChunk]
     cudaEvent_t staged_ = nullptr;     // the last chunk's staging read
     int32_t* io_ = nullptr;            // device: the same

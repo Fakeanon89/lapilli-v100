@@ -10,6 +10,7 @@
 #include "basalt/core/decode_host_timing.hpp"
 #include "basalt/core/window_parts.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
+#include "basalt/kernels/lora.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/peer_hooks.hpp"
@@ -45,6 +46,10 @@ class ModelFile;
 namespace basalt::program {
 struct CommonOptions;
 struct ProbeEnv;
+}
+namespace basalt::lora {
+struct Model;
+struct Fitted;
 }
 
 namespace basalt::model {
@@ -111,6 +116,7 @@ struct LoadRequest {
     bool prompt_skip = true;          ///< a prompt's far rows may stop at the layer a model says is the last they matter to
     int vram_reserve_mib = 0;         ///< VRAM the main card leaves free beyond what the model needs (0: none)
     bool vram_reserve_given = false;  ///< --vram-reserve-mib passed on the command line (honour even below a model's default floor)
+    int lora_vram_mib = 0;            ///< (Lapilli) VRAM the main card also leaves free for adapters placed later (0: none)
     int spec = 0;                     ///< rows a decode window may hold (0 or 1: one)
     bool draft = false;               ///< run the drafter the pack carries, if any
     int drafter_device = -1;          ///< diagnostic: the CUDA device it runs on (-1: the main card)
@@ -312,6 +318,13 @@ public:
     virtual void set_control_vector(bool on) { (void) on; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).
     virtual bool slot_logit_bias() const { return false; }
+    /// (Lapilli) The adapters this session's next requests run with: up to kernels::lora::kMixed numbers that
+    /// LoadedModel::lora_load placed, in increasing order, each with its force (kernels/lora.hpp); who[0] of -1, the model
+    /// alone, on its own windows and with its own bits.  Set between requests, before the prompt is read, as
+    /// set_control_vector; the engine sets it on every request once an adapter was placed, and never before.
+    virtual Result set_adapters(const kernels::lora::Mix& mix) {
+        return mix.who[0] < 0 ? Result{} : Result{Status::NotImplemented, "this model cannot apply adapters"};
+    }
     /// Draws the token of row `row` of the last decoded window again under optional packed bitmask `allow_mask`
     /// (`(n_vocab + 31) / 32` words; bit 0 bans) and optional per-token `bias` (`n_vocab` floats, overriding the
     /// session's active logit bias for this draw; pass `nullptr` to keep it).
@@ -564,6 +577,21 @@ public:
     /// Card `card`'s part of a several-card run once loaded (0 = the main card), for the start line after the load
     /// (model/multi_gpu.hpp gpu_parts_line): the peer's report when the model has one; empty: nothing to say.
     virtual std::string gpu_report(int card) const { return peer() ? peer()->peer_report((size_t) card) : std::string(); }
+    /// (Lapilli) What adapters can change on this model, for lora::fit (basalt/lora/adapter.hpp): its family, its layers,
+    /// the matrices and their sizes, the recurrence's heads.  Left without sites: the model takes no adapters (the default).
+    virtual void lora_model(lora::Model& out) const { (void) out; }
+    /// (Lapilli) Adapter `number` (0 to kernels::lora::kAdapters - 1, not placed) fitted to lora_model(): the model takes
+    /// its tables (the copies it needs, on its cards), between requests or between windows.  `fingerprint` names what is
+    /// applied (lora::Adapter).  A failure leaves nothing placed.
+    virtual Result lora_load(int number, const lora::Fitted& fitted, uint64_t fingerprint) {
+        (void) number; (void) fitted; (void) fingerprint;
+        return {Status::NotImplemented, "this model cannot apply adapters"};
+    }
+    /// (Lapilli) Adapter `number` leaves: no running request's mix holds it (the engine refuses the drop until then).
+    virtual Result lora_drop(int number) {
+        (void) number;
+        return {Status::NotImplemented, "this model cannot apply adapters"};
+    }
 };
 
 /// A started model and its sessions.

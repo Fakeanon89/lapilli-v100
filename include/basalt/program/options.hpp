@@ -77,6 +77,9 @@ struct CommonOptions {
     /// takes its own default (models/vram_reserve.hpp).
     int vram_reserve_mib = 0;
     bool vram_reserve_given = false;   // --vram-reserve-mib on the command line (no smaller automatic reserve)
+    /// (Lapilli) --lora-vram-mib: the VRAM the main card keeps free beyond that for adapters placed later (LORA LOAD); 0 by
+    /// default: a small adapter fits in the card's spare.
+    int lora_vram_mib = 0;
     /// --grammar on|off: a request's "grammar" key is enforced on the sampled tokens (the vocabulary is read from the
     /// pack at start).  Off: the key is ignored and the decode loop pays one pointer test per window.
     bool grammar = false;
