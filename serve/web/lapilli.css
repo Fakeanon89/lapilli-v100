@@ -621,7 +621,7 @@ div.outil__cle { margin: 0 0 6px; }
   .lora__ligne .lora__champ--echelle { grid-column: 1; }
   .lora__liste--seul .lora__ligne .lora__champ:nth-child(2) { grid-column: 1; }   /* the model alone: the file and its cross */
   .lora__liste--seul .lora__ligne .lora__retirer { grid-column: 2; grid-row: 2; }
-  .lora__nomtete { grid-template-columns: minmax(0, 1fr) max-content; }   /* the name its whole width, « answers with » under it */
+  .lora__nomtete { grid-template-columns: minmax(0, 1fr) max-content; }   /* the name its whole width, "answers with" under it */
   .lora__nomtete > span { grid-column: 1 / -1; grid-row: 2; }
 }
 .etat-moteur > span { min-width: 0; padding: 5px 0; overflow-wrap: anywhere; }

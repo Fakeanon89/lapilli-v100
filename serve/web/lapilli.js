@@ -819,7 +819,7 @@ $("m-appliquer").onclick = async () => {
     refusMoteur = "";
     // (v0.16) the change asked is the state now, as the server answers it ("pending"); the announcement of the change before stays
     // closed. It reopened here until the next reading of the settings, and the reading of /metrics just after redrew the card with it:
-    // "Applied: 1 LoRA adapter, 1 other model name." again, after "Not applied yet." (seen through the real window, 15/12)
+    // "Applied: 1 LoRA adapter, 1 other model name." again, after "Not applied yet." (seen through the real window)
     if (reglagesMoteur) reglagesMoteur = {...reglagesMoteur, state: {...(reglagesMoteur.state || {}), status: tache.status || "pending"}};
     dessinerReglagesMoteur();
     relever();                                     // the pastille: waiting or loading at once
