@@ -15,6 +15,7 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "basalt/models/deepseek41/kernels.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -772,7 +773,10 @@ private:
                 const float* bias = embd ? wf(il, "exp_probs_b_vl.bias") : nullptr;
                 if (!bias) bias = wf(il, "exp_probs_b.bias");
                 const float* nx = cd.normed + (size_t) r1 * n;
-                if (Tf >= 256 && n % 32 == 0) {
+                // (Lapilli) a V100 keeps router() at every width, as up to v0.15: f32_rows_dot ran a 265-token chunk's gate 3 times
+                // slower there (0.35 against 0.11 ms a layer), and one kernel for every width keeps a row's experts the same
+                // however its chunk is cut (rule C)
+                if (Tf >= 256 && n % 32 == 0 && !basalt::volta::card()) {
                     kernels::f32_rows_dot(nx, wf(il, "ffn_gate_inp.weight"), cd.rlogits, Tf, g_.n_expert, (int64_t) n, st);
                     router_select(cd.rlogits, bias, Tf, ra, cd.ids, cd.rw, st);
                 } else {
