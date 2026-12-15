@@ -2030,7 +2030,8 @@ async function compacter(c, attente = null, plan = planCompaction(c, "manuel")) 
   occupe(true);
   c.modifie = Date.now();
   dessinerConvs(); dessinerFil();
-  const minuterie = setInterval(() => majCompaction(noeud), 250);
+  // the summary grows as it is written: the thread follows it like a response, unless the user scrolled up
+  const minuterie = setInterval(() => { majCompaction(noeud); descendre(); }, 250);
   relever();
   let fin = null, usage = null, erreur = "", arrete = false;
   const consigne = String(reglages.compactionConsigne || "").trim() || COMPACTION.CONSIGNE;
