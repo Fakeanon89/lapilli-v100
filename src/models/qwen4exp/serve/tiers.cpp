@@ -1,4 +1,5 @@
 // src/models/qwen4exp/serve/tiers.cpp - tiers operations for the persistent engine.
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/models/qwen4exp/serve/usage_counts.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
@@ -482,9 +483,23 @@ bool Engine::xq_advance(bool wait) {
             res_upload();
             ver.dm_fence(adapt_stream);
         }
+        // (Lapilli) two V100s have no peer access: the driver takes a copy from card to card through the host and holds the thread that
+        // asks until it is done, 80 to 170 ms for a round of swaps, with no window running.  Those copies go to the worker with the
+        // RAM's, ahead of them, and run beside the next window; the peer computes the experts meanwhile
+        const bool staged = basalt::volta::card();
+        std::vector<const uint8_t*> peer_blob;   // staged: where each swap's bytes are on the peer (held there until the last step)
         bool deferred = false, p2p = false;
         for (const XSwap& x : xq) {   // stream order keeps each behind its slot's eviction copy
             std::string perr;
+            if (staged) {
+                peer_blob.push_back(x.p2p ? peer.slot_ptr(x.layer, x.in) : nullptr);
+                if (x.p2p && peer_blob.back() == nullptr) {
+                    basalt::log::error("basalt serve", "peer experts: an expert to copy out is not resident");
+                    return false;
+                }
+                deferred = true;
+                continue;
+            }
             if (x.p2p) {
                 if (!peer.copy_to(x.layer, x.in, xcache.device_slot(x.slot), adapt_stream, perr)) {
                     basalt::log::error("basalt serve", "%s", perr.c_str());
@@ -502,8 +517,8 @@ bool Engine::xq_advance(bool wait) {
         const uint32_t* pw = nullptr;   // this round's landed words and number
         // the landed words let a window use a swapped-in expert on the GPU the moment its own copy lands, which
         // rounds differently from the CPU's: off, a swap's experts are used only from the step that lands them
-        constexpr bool kLandedWords = false;
-        xq_words = kLandedWords && xq_pin != nullptr && ver.landed_ok();
+        // (Lapilli) on but under --adapt-fixed: the steps themselves land at the first window whose copies are done (round_begin)
+        xq_words = !o.adapt_fixed && xq_pin != nullptr && ver.landed_ok();
         if (xq_words) {
             ++xq_no;
             uint32_t* w = xq_pin + (size_t) (xq_no % kXqPinRounds) * (size_t) (g.n_layers + 1);
@@ -511,7 +526,7 @@ bool Engine::xq_advance(bool wait) {
             // once their own copies are
             for (int64_t l = 0; l < g.n_layers; ++l) w[l] = xq_no;
             for (const XSwap& x : xq)
-                if (!x.p2p) w[x.layer] = xq_no - 1;
+                if (!x.p2p || staged) w[x.layer] = xq_no - 1;
             w[g.n_layers] = xq_no;
             if (cudaMemcpyAsync(ver.landed_words(), w, (size_t) g.n_layers * 4, cudaMemcpyHostToDevice, adapt_stream) !=
                 cudaSuccess) {
@@ -523,27 +538,39 @@ bool Engine::xq_advance(bool wait) {
         xq_copy_ok.assign(xq.size(), 1);
         xq_word_failed = false;
         if (deferred) {   // the RAM copies are queued once the next window is launched, and run beside it
-            auto copies = [this, pw, timing] {
+            auto copies = [this, pw, timing, staged, peer_blob = std::move(peer_blob)] {
                 const auto& lay2 = basalt::kernels::cpu::expert_layout();
-                std::vector<uint32_t> ord;   // layer order: a layer's word goes up right after its own copies
+                // the staged copies first (the peer's slots are refilled after them), then layer order: a layer's word goes up
+                // right after its own copies
+                std::vector<uint32_t> ord;
                 for (uint32_t i = 0; i < (uint32_t) xq.size(); ++i)
-                    if (!xq[i].p2p) ord.push_back(i);
-                std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) { return xq[a].layer < xq[b].layer; });
+                    if (!xq[i].p2p || staged) ord.push_back(i);
+                std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) {
+                    return xq[a].p2p != xq[b].p2p ? xq[a].p2p : xq[a].layer < xq[b].layer;
+                });
+                std::vector<uint32_t> left((size_t) g.n_layers, 0);   // a layer's copies still to queue
+                size_t from_peer = 0;
+                for (const uint32_t i : ord) {
+                    ++left[(size_t) xq[i].layer];
+                    from_peer += xq[i].p2p ? 1 : 0;
+                }
                 uint64_t copied = 0;
                 for (size_t k = 0; k < ord.size(); ++k) {
                     const uint32_t idx = ord[k];
                     const XSwap& x = xq[idx];
-                    const uint8_t* b = srcp->blob(x.layer, x.in);
+                    const uint8_t* b = x.p2p ? peer_blob[idx] : srcp->blob(x.layer, x.in);
                     const size_t bytes = (size_t) lay2.blob_size(x.layer, x.in);
-                    if (b == nullptr || cudaMemcpyAsync(xcache.device_slot(x.slot), b, bytes,
-                                                        cudaMemcpyHostToDevice, adapt_stream) != cudaSuccess) {
+                    if (b == nullptr ||
+                        (x.p2p ? cudaMemcpyPeerAsync(xcache.device_slot(x.slot), 0, b, peer.device(), bytes, adapt_stream)
+                               : cudaMemcpyAsync(xcache.device_slot(x.slot), b, bytes, cudaMemcpyHostToDevice, adapt_stream)) != cudaSuccess) {
                         xq_copy_ok[idx] = 0;
                         basalt::log::warn("basalt serve", "adaptive swap copy failed (layer %d, slot %d): %s",
                                      (int) x.layer, (int) x.slot, cudaGetErrorString(cudaGetLastError()));
                     } else if (timing) {
                         copied += bytes;
                     }
-                    if (pw != nullptr && (k + 1 == ord.size() || xq[ord[k + 1]].layer != x.layer) &&
+                    if (k + 1 == from_peer) cudaEventRecord(p2p_ev, adapt_stream);
+                    if (--left[(size_t) x.layer] == 0 && pw != nullptr &&
                         cudaMemcpyAsync(ver.landed_words() + x.layer, pw + g.n_layers, 4, cudaMemcpyHostToDevice,
                                         adapt_stream) != cudaSuccess) {
                         xq_word_failed = true;
