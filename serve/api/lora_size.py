@@ -185,6 +185,8 @@ def _gguf_pairs(path: Path) -> tuple[str | None, list[tuple[str, int, int, int]]
         b = dims.get(base + ".lora_b")
         if b is None or len(a) != 2 or len(b) != 2 or a[1] != b[0]:
             continue                                        # the engine refuses such a pair, with its sentence
+        if (a[0] * a[1] + b[0] * b[1]) > size:              # (Lapilli) at least a byte a value (Q8_0): past the file
+            raise _Short("a shape past the file")
         pairs.append((base, int(a[1]), int(a[0]), int(b[1])))
     return arch, pairs
 
@@ -215,6 +217,10 @@ def _peft_pairs(path: Path) -> list[tuple[str, int, int, int]]:
         a, b = h.get("A"), h.get("B")
         if a is None or b is None or len(a) != 2 or len(b) != 2 or a[0] != b[1]:
             continue
+        if not all(isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in (*a, *b)):
+            raise _Short("a shape that is not whole numbers")       # (Lapilli) null, a list...: the engine says what it is
+        if 2 * (a[0] * a[1] + b[0] * b[1]) > size:                    # (Lapilli) a header that promises more than the file
+            raise _Short("a shape past the file")
         pairs.append((base, int(a[0]), int(a[1]), int(b[0])))
     return pairs
 
@@ -250,8 +256,8 @@ def size_of(path) -> Size | None:
             arch, pairs = _gguf_pairs(p)
             fused = by_arch.get(arch, every) if arch is not None else every
             parts_of = lambda base: fused.get(_matrix(base), 1)  # noqa: E731
-    except (OSError, ValueError, UnicodeDecodeError, struct.error):
-        return None
+    except (OSError, ValueError, UnicodeDecodeError, struct.error, TypeError, RecursionError, MemoryError):
+        return None                                     # (Lapilli) whatever the file holds: unread, never an exception
     tables, stacks = 0, {}
     for base, rank, k, n in pairs:
         parts = parts_of(base)
