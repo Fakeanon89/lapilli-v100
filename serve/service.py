@@ -21,16 +21,19 @@ from serve.engine.process import request_priority
 from serve.engine.settings import CHOICES
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
+from serve.api.lora import CHECK_KEY as LORA_CHECK_KEY, LoraError
 from serve.frontend import (LITERAL_TAGS, ChatTemplate, Event, OutputParser, effort_kwargs, ends_in_a_quote, forced_call,
                             images_of, literal_matcher, mark_think_literals, media_of, unmark_think_literals)
 from serve.util import vram
 from serve.util.logbuf import LogBuffer
+from serve.util.console import tagged
 from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.util.turn import Turn
 from serve.models import Dialect, dialect_for
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptIds, PromptText, overflow_error, reply_head, room_error
-from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
+from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
+from serve.util.text import IM_END, Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
 from serve.api.grammar import grammar_spec, unenforced
@@ -124,6 +127,8 @@ class Service:
     on_loaded = None                                    # called after each weights load or wake this service ran
     release_gpu = None                                  # (Lapilli, V100) frees the cards before a load: the image server
     external_sleep = False                              # only an explicit wake may take the GPU back
+    lora = None                                         # (Lapilli) the model's adapters (serve/api/lora.py.Adapters), else None
+    lora_queued = None                                  # (Lapilli) an adapter load or unload waiting for the first gap
     boot_error = None                                   # the start-up load's failure, for the requests queued behind it
     start_tries = None                                  # tries of a load other than the start-up's (None: the engine's)
 
@@ -222,12 +227,19 @@ class Service:
         self._literals = value
 
     def served_names(self) -> list[str]:
-        """The model names a request may use: the one /v1/models lists, and the model file's own name."""
+        """The model names a request may use: the one /v1/models lists, and the model file's own name; (Lapilli) then the
+        names its adapters give it (--lora-alias, POST /v1/load_lora_adapter)."""
         names = [self.model]
         path = getattr(self.engine, "model_path", None)
         if isinstance(path, str) and path:
             names.append(path.replace("\\", "/").rsplit("/", 1)[-1])
+        if self.lora is not None:
+            names += [n for n in self.lora.alias_names() if n not in names]
         return names
+
+    def reply_name(self) -> str:
+        """(Lapilli) The model a reply names: the adapters' name this request asked for, else the served name."""
+        return getattr(self.request_ctx, "alias", None) or self.model
 
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
@@ -264,6 +276,10 @@ class Service:
         self.vram_applied: dict | None = None           # the last one applied: {"reserve_mib": ..., "at": ...}
         self.vram_error: str | None = None              # why the last queued one was refused by the engine
         self.vram_worker: threading.Thread | None = None
+        # (Lapilli) the model's LoRA adapters (serve/api/lora.py), set by the server; None: none. A load or an unload from the
+        # API waits for the first gap, as a resize: lora_queued holds new requests back meanwhile (_vram_gate)
+        self.lora = None
+        self.lora_queued = None
         # (Lapilli) the page's Engine settings (serve/engine/settings.py): queued like a resize, applied by a restart
         self.page_settings: dict | None = None          # set by the server: kept file, the model's length, sources
         self.settings_queued: dict | None = None        # {"context": N, "vision": "on" | "off"} not yet applied
@@ -340,6 +356,7 @@ class Service:
         self.history = primary.history
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
+        self.lora = primary.lora                         # (Lapilli) one set of adapters and names for the model's engines
 
     def loaded(self) -> bool:
         return not hasattr(self.engine, "alive") or self.engine.alive()
@@ -606,6 +623,105 @@ class Service:
                 self.engine.vram(self.vram_reserve)
             except (ValueError, EngineDied) as e:
                 print(f"[server] warning: VRAM reserve of {self.vram_reserve} MiB not applied ({e})", flush=True)
+        self._lora_place()
+
+    def _lora_place(self) -> None:
+        """(Lapilli) Every adapter onto the engine that just started (caller holds fifo): a refusal ends the engine and the
+        load fails with the engine's sentence, at the start as at a restart."""
+        if self.lora is None or not self.lora.adapters():
+            return
+        try:
+            for a in self.lora.adapters():
+                try:
+                    note = self.lora.place_one(self.engine, a)
+                except LoraError as e:
+                    if not a.from_api:
+                        raise
+                    # (Lapilli) an adapter POST /v1/load_lora_adapter added, whose file the engine no longer takes (gone,
+                    # replaced, larger than the room kept): forgotten, and the model starts. Before, every request started
+                    # the engine again and failed on it, the model alone too, until someone unloaded it.
+                    self.lora.release(a, gone=f"the engine refused it when it started again: {e}")
+                    print(f"[server] warning: {e}: {a.name}, added by the API, is forgotten (load it again once its file is "
+                          "back)", flush=True)
+                    continue
+                if note:
+                    print(tagged("lora", f"{a.name}: {note}"), flush=True)
+        except LoraError as e:
+            # the start ends with the engine's sentence (a start-up load ends the server, as any failed start does)
+            print(f"[server] error: {e}", flush=True)
+            if hasattr(self.engine, "unload"):
+                try:
+                    self.engine.unload()
+                except Exception as x:   # noqa: BLE001 - the refusal is what the caller must see
+                    print(f"[server] warning: the engine did not end after the adapters' refusal ({x})", flush=True)
+            raise EngineStartError(str(e)) from None
+        placed = ", ".join(f"{a.number} {a.name} (rank {a.rank})" for a in self.lora.adapters())
+        if placed:
+            print(tagged("lora", f"adapters {placed}"), flush=True)
+
+    def _lora_recheck(self, sampling, settle: bool) -> None:
+        """(Lapilli) The adapters the request's mix holds are still those (Adapters.recheck), once it counts as running: a
+        change that comes later waits for it. `settle`: a change that began before it counted ends first (it holds the
+        fifo). Nothing to do for a request without adapters."""
+        check = sampling.get(LORA_CHECK_KEY) if isinstance(sampling, dict) else None
+        if not isinstance(check, tuple) or self.lora is None:
+            return
+        if settle:
+            with self.fifo:
+                pass
+        self.lora.recheck(check)
+
+    LORA_WAIT_S = 300.0                                  # how long a load or unload waits for the running requests
+
+    def lora_change(self, do, replicas=None, timeout: float | None = None):
+        """(Lapilli) `do(engines)` (an adapter load or unload) at the first gap of every engine of the model (`replicas`,
+        this service's by default): the running requests finish, new ones wait (_vram_gate), and with each one's fifo and
+        control lines held and no request running, do() gets each running engine, None for one that is not. A sleeping
+        engine is woken first (a suspended process reads no command). Returns what do() returns; LoraError as do()
+        raises it, ModelBusy when another change is under way or the requests did not end in `timeout` seconds."""
+        services = list(replicas or (self,))
+        job, queued = {"do": do}, []
+        try:
+            for s in services:
+                with s.vram_cv:
+                    if s.lora_queued is not None:
+                        raise ModelBusy("lora: another adapter change is under way")
+                    s.lora_queued = job
+                queued.append(s)
+            deadline = time.monotonic() + (self.LORA_WAIT_S if timeout is None else timeout)
+            while True:
+                held = []
+                try:
+                    if all(s._lora_gap(held, 0.2) for s in services):
+                        return do([s.engine if s.loaded() else None for s in services])
+                finally:
+                    for release in reversed(held):
+                        release()
+                if time.monotonic() > deadline:
+                    raise ModelBusy("lora: the requests running did not end in time; try again")
+                time.sleep(0.05)
+        finally:
+            for s in queued:
+                with s.vram_cv:
+                    if s.lora_queued is job:
+                        s.lora_queued = None
+                    s.vram_cv.notify_all()
+
+    def _lora_gap(self, held: list, wait: float) -> bool:
+        """This engine at a gap: its fifo and control lines taken (their releases added to `held`) and no request running;
+        False when one still runs or a lock did not come within `wait` seconds."""
+        if not self.fifo.acquire(timeout=wait):
+            return False
+        held.append(self.fifo.release)
+        if getattr(self.engine, "asleep", False) is True:
+            self.ensure_loaded()                         # woken as a request wakes it (fifo held): it keeps its adapters
+        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        if ctl is not None:
+            if not ctl.acquire(timeout=wait):
+                return False
+            held.append(ctl.release)
+        with self.status_lock:
+            return not (self.live_reqs or self.status.get("busy"))
 
     def vram(self, reserve_mib: int | None) -> dict:
         """POST /v1/vram: keep `reserve_mib` of VRAM free (None: the starting reserve). Applied now when no request
@@ -721,10 +837,10 @@ class Service:
         """A request waits here while a resize is queued, with keep-alives; False when it was cancelled."""
         while True:
             with self.vram_cv:
-                if self.vram_queued is None and self.settings_queued is None:
+                if self.vram_queued is None and self.settings_queued is None and self.lora_queued is None:
                     return True
                 self.vram_cv.wait(timeout=QUEUE_BEAT_S)
-                if self.vram_queued is None and self.settings_queued is None:
+                if self.vram_queued is None and self.settings_queued is None and self.lora_queued is None:
                     return True
             if cancel.is_set():
                 return False
@@ -2289,6 +2405,12 @@ class Service:
         budget_ready = False
         sampling = self.with_defaults(sampling)
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
+        declared = [t.get("name") for t in tools or [] if t.get("name")]
+        # The answer's text from a call opener at the start of a line is held until the reply shows whether it was a
+        # call, so a reply that ends in call markup the parser did not read can be written again (once) in its place.
+        hold = ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser) and not force)
+        markup_retried = None                          # the retry's report for the done line
+        parser_done = False                            # the retry finished the parser early
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
         thinking_n = 0                                 # tokens written while thinking
@@ -2297,9 +2419,9 @@ class Service:
         stops = StopMatcher(stop_list) if stop_list else None
 
         def cut(evs):
-            """The events with the answer text cut at a stop string."""
+            """The events with the answer text cut at a stop string, and the answer's own call markup held back."""
             if stops is None:
-                return evs
+                return hold.push(evs)
             out = []
             for ev in evs:
                 if stops.hit is not None:
@@ -2313,7 +2435,7 @@ class Service:
                 if held:
                     out.append(Event("content", held))
                 out.append(ev)
-            return out
+            return hold.push(out)
         has_grammar = isinstance((sampling or {}).get(GRAMMAR_KEY), dict)
         one_call = self.dialect.forced_call_ends_reply and bool(force) and force.rstrip().endswith(">")     # a named choice: the reply is that one call
         opening = []                                    # without thinking the prompt ends with the forced opening:
@@ -2417,6 +2539,7 @@ class Service:
                     try:
                         with (self.fifo if par else contextlib.nullcontext()):
                             self.ensure_loaded()
+                        self._lora_recheck(sampling, settle=False)   # (Lapilli) a change that landed while it waited
                         gprompt0 = None
                         if forced_now and has_grammar:
                             if isinstance(ids, PromptText) and ids.tail:
@@ -2749,6 +2872,42 @@ class Service:
                                 asked = not over
                             else:                       # a split tag or character, or the thinking ended meanwhile
                                 resumed = True
+                        if (hold.armed and not cancel.is_set() and not (wrap or opens or ended_thinking or resumed
+                                                                     or quoted) and parser.state == "content"
+                                and (stops is None or stops.hit is None) and not cancel.is_set()):
+                            # The reply may end in tool-call markup the parser read as no call (a name that is no tool,
+                            # a block cut off, a block inside a code fence the reply left open).  Read the rest of the
+                            # output here, as the end would: a whole call there goes out as one; a reply that ends in
+                            # markup that is no call is written again, once, in place of it.
+                            for ev in cut(parser.finish()):
+                                yield "event", ev
+                            parser_done = True
+                            dead = dead_markup_tail(hold.text) if hold.held and not hold.calls else None
+                            if dead is not None:
+                                names = [x for x in markup_names(hold.text) if x not in declared]
+                                kind = "rejected" if names else dead[1]
+                                note = tool_retry_note(kind, names[:3], declared)
+                                extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
+                                                        + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+                                                        parse_special=True)
+                                if max_new - n - len(extra) >= TOOL_RETRY_MIN_ROOM:
+                                    for ev in hold.split(dead[0]):   # its prose before that block goes out as it is
+                                        yield "event", ev
+                                    dropped = hold.drop()
+                                    hold.armed = False          # one retry: its own reply goes out as it is written
+                                    markup_retried = {"reason": kind, "chars": len(dropped), "names": names[:3]}
+                                    print(f"[server] the reply ended in tool-call markup that is no call ({kind}"
+                                          + (f": {', '.join(names[:3])}" if names else "")
+                                          + f"; {len(dropped)} characters held back): writing the reply's end again"
+                                          " once", flush=True)
+                                    max_new -= len(extra)       # the note is prompt: the reply keeps its room
+                                    prompt = prompt + seg + extra
+                                    parser = self.dialect.parser(False, tools, stream_tools=stream_tools)
+                                    detok, tail = Detokenizer(self.tok, self.marks), ""
+                                    closed_early, force, budget = True, None, None
+                                    parser_done, finish = False, "length"
+                                    continue
+                            break
                         if not (wrap or opens or ended_thinking or resumed or quoted) or cancel.is_set():
                             break
                         # budget reached or turn ended in thinking: close it and continue; the next prompt extends this
@@ -2961,7 +3120,9 @@ class Service:
         finally:
             if emb:
                 Path(emb).unlink(missing_ok=True)
-        if finish == "length" and isinstance(parser, OutputParser):
+        if parser_done:
+            last_evs = []
+        elif finish == "length" and isinstance(parser, OutputParser):
             last_evs = cut(parser.finish(capped=True))      # a call the cap cut is dropped, not sent as text
         else:
             last_evs = cut(parser.finish())
@@ -2974,6 +3135,8 @@ class Service:
                 yield "logprobs", item
         for ev in last_evs:
             yield "event", ev
+        for ev in hold.release():                          # the reply's own end: nothing held back any more
+            yield "event", ev
         if stops is not None and stops.hit is None and stops.held:
             yield "event", Event("content", stops.flush())     # the held tail was not a stop string
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
@@ -2981,6 +3144,14 @@ class Service:
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+        if markup_retried is not None:
+            done["tool_markup_retry"] = markup_retried
+        if hold.armed and declared:                        # the reply the client got ends in markup that is no call
+            tail_markup = dead_markup_tail(hold.reply_text())
+            if tail_markup is not None:
+                done["unread_tool_markup"] = {"reason": tail_markup[1],
+                                              "chars": len(hold.reply_text()) - tail_markup[0],
+                                              "names": markup_names(hold.reply_text()[tail_markup[0]:])[:3]}
         yield "done", done
 
 
@@ -3068,6 +3239,7 @@ class Service:
                             self.status.update(st)
                         self.last_request_at = time.time()
                         rate.clear()
+                    self._lora_recheck(sampling, settle=par)          # (Lapilli) a change that landed while it waited
                     before = getattr(self.engine, "last", None)
                     if live is not None:
                         live.state = "prompt"

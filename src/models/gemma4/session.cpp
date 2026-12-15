@@ -23,6 +23,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/log.hpp"
+#include "basalt/lora/adapter.hpp"   // (Lapilli) kScratchRows
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/models/gemma4/kernels.hpp"
 #include "basalt/program/expert_spill.hpp"
@@ -54,6 +55,8 @@ namespace wg = basalt::kernels::wgemm;
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 // with the KV pool: the device memory a slot's own graphs take while it runs, counted in the pool's budget
 constexpr uint64_t kSessionGraphs = 48ull << 20;
+// (Lapilli) the adapters' scratches (a prompt chunk's rows, a batch window's, a side window's): within what the server counts
+static_assert(kChunk + kBatchRows + kRows <= basalt::lora::kScratchRows, "the adapters' scratches outgrow the server's count");
 
 // The forward scratch every session of the model shares (one call at a time: each call syncs its stream before it
 // returns, and a batch window syncs every session's stream before it starts) for R rows, and the batch windows' graphs.
@@ -78,6 +81,8 @@ struct Shared {
     float* blog = nullptr;                                                              // a batch's logits [R][V]
     int32_t* io = nullptr;                                                              // tokens [R], positions [R]
     model::BatchShared batch;
+    LoraScratch lora;          // (Lapilli) the adapters of a window's rows: their mixes and h (none until one is placed)
+    uint64_t lora_gen = 0;     // the model's adapters the batch graphs captured with them were made for
     PromptPath prompt;
     std::unique_ptr<Shared> side;
     const Gemma4Model* owner = nullptr;   // registered the prompt path as the image encoder's lender
@@ -176,7 +181,9 @@ struct Drafts {
 
 class Session final : public model::BatchSession {
 public:
-    explicit Session(Gemma4Model& m) : m_(m), g_(m.geo()) {}
+    explicit Session(Gemma4Model& m) : m_(m), g_(m.geo()) {
+        for (int s = 0; s < bk::lora::kMixed; ++s) mix_.who[s] = -1, mix_.scale[s] = 0.0f;
+    }
     ~Session() override {
         if (stream_) cudaStreamSynchronize(stream_);
         graphs_.clear();
@@ -250,8 +257,9 @@ public:
             }
         }
         logits_ = (float*) (pooled ? carve(logit_bytes) : alloc(logit_bytes, ok));
-        if (pooled) {   // what a running slot takes from the pool at least, its window graphs counted in it
-            pooled_.set_unmapped(kSessionGraphs);
+        if (pooled) {   // what a running slot takes from the pool at least, its window graphs counted in it ((Lapilli) twice
+                        // when the start kept room for adapters: the graphs of windows with adapters stand beside the others)
+            pooled_.set_unmapped(m_.lora_room() ? 2 * kSessionGraphs : kSessionGraphs);
             m_.set_least(pooled_.least_backing());
         }
         if (const DrafterWeights* dw = m_.drafter()) {
@@ -341,6 +349,15 @@ public:
 
     int batch_rows() const override { return sh_->R; }
 
+    // (Lapilli) the adapters this session's next requests run with (model/adapter.hpp; lora.hpp): the attention's output of
+    // every layer; a window of rows without adapters runs as before, on its graphs of before
+    model::Result set_adapters(const bk::lora::Mix& m) override {
+        for (int s = 0; s < bk::lora::kMixed && m.who[s] >= 0; ++s)
+            if (!m_.lora().placed(m.who[s])) return {model::Status::Error, "gemma4: no adapter " + std::to_string(m.who[s]) + " is placed"};
+        mix_ = m;
+        return {};
+    }
+
 protected:
     // the hooks of the shared driver (model/batch_driver.hpp)
     const char* batch_name() const override { return "gemma4"; }
@@ -360,7 +377,27 @@ protected:
     }
     bool batch_stage(const model::BatchView& v, model::GraphLru<core::CapturedGraph>::Key& key, std::string& err) override {
         if (TierExperts* ex = m_.experts(); ex && !ex->begin_window(v.stream, err)) return false;
-        key.push_back((uint64_t) stage(v.w.tokens.data(), v.w.rows, 0, v.w.positions.data()));
+        // (Lapilli) the rows' adapters, segment by segment: a window that holds some has its own graph, keyed by which
+        lora_mask_ = 0;
+        if (m_.lora().any())
+            for (int i = 0; i < v.n && !lora_mask_; ++i) lora_mask_ = static_cast<const Session*>(v.ss[i])->mix_.who[0] >= 0;
+        if (lora_mask_) {
+            row_mix_.resize((size_t) v.w.rows);
+            for (int i = 0; i < v.n; ++i)
+                std::fill_n(row_mix_.begin() + v.w.segs[(size_t) i].row0, v.w.segs[(size_t) i].rows, static_cast<const Session*>(v.ss[i])->mix_);
+            lora_mask_ = m_.lora().mask(row_mix_.data(), v.w.rows);
+        }
+        if (lora_mask_) {
+            if (!lora_ready(err)) return false;
+            if (sh_->lora_gen != m_.lora().generation()) {   // graphs captured with adapters that have changed since go
+                sh_->lora_gen = m_.lora().generation();
+                const auto adapted = [](const model::GraphLru<core::CapturedGraph>::Key& k) { return !k.empty() && (k[0] >> 60) == kLoraKey >> 60; };
+                sh_->batch.graphs.erase_if(adapted);
+                sh_->batch.seen.erase_if(adapted);
+            }
+            key.push_back(kLoraKey | lora_mask_);
+        }
+        key.push_back((uint64_t) stage(v.w.tokens.data(), v.w.rows, 0, v.w.positions.data(), lora_mask_ ? row_mix_.data() : nullptr));
         return true;
     }
     bool batch_forward(const model::BatchView& v, std::string&) override {
@@ -425,7 +462,7 @@ public:
             const int n = (int) std::min<int64_t>({r.n_tokens - t0, (at / kChunk + 1) * kChunk - at,
                                                    windows_only ? (int64_t) kRows : (int64_t) kChunk});   // (Lapilli) windows_only
             if (n > kRows) {   // the prompt path
-                if (!sh_->prompt.begin(ps, err)) return {model::Status::Error, "gemma4: " + err};
+                if (!sh_->prompt.set_lora(m_.lora(), mix_, err) || !sh_->prompt.begin(ps, err)) return {model::Status::Error, "gemma4: " + err};
                 struct End {
                     PromptPath& p;
                     ~End() { p.end(); }
@@ -443,7 +480,12 @@ public:
             } else if (r.beside) {   // the side scratch, launched direct (a graph holds the scratch it was captured on)
                 if (!sh_->side) return {model::Status::Error, "gemma4: a chunk beside the windows of a start without them"};
                 x_ = sh_->side.get();
-                const int64_t keys = stage(r.tokens + t0, n, at, nullptr);
+                lora_mask_ = lora_solo(n);   // (Lapilli) the read's adapters, on the side scratch's own
+                if (lora_mask_ && !lora_ready(err)) {
+                    x_ = sh_.get();
+                    return {model::Status::Error, "gemma4: " + err};
+                }
+                const int64_t keys = stage(r.tokens + t0, n, at, nullptr, lora_mask_ ? row_mix_.data() : nullptr);
                 body(n, 0, keys, logits_, tap_);
                 x_ = sh_.get();
                 if (!check(err) || cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "gemma4: the prompt failed"};
@@ -487,7 +529,7 @@ public:
         hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
         stale_ = true;   // until the rows are in
         std::string berr;
-        if (!sh_->prompt.begin(stream_, berr)) return {model::Status::Error, "gemma4: " + berr};
+        if (!sh_->prompt.set_lora(m_.lora(), mix_, berr) || !sh_->prompt.begin(stream_, berr)) return {model::Status::Error, "gemma4: " + berr};
         struct End {
             PromptPath& p;
             ~End() { p.end(); }
@@ -860,7 +902,7 @@ private:
 
     // A call's tokens and positions to the card (pos0.., or every row's own in `positions`); returns the full layers'
     // launch bound.
-    int64_t stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions) {
+    int64_t stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions, const bk::lora::Mix* mixes = nullptr) {
         const int slot = (int) (stage_n_++ % kStage);
         core::window_sync::host_sync(stage_ev_[slot]);
         const int R = x_->R;
@@ -872,6 +914,11 @@ private:
             last = std::max<int64_t>(last, io[R + i]);
         }
         cudaMemcpyAsync(x_->io, io, (size_t) 2 * R * 4, cudaMemcpyHostToDevice, stream_);
+        if (mixes != nullptr) {   // (Lapilli) the rows' adapters: the kernels read them at the launch or the graph's replay
+            bk::lora::Mix* mh = mix_ring_ + (size_t) slot * kBatchRows;
+            std::copy_n(mixes, rows, mh);
+            cudaMemcpyAsync(x_->lora.mix, mh, (size_t) rows * sizeof(bk::lora::Mix), cudaMemcpyHostToDevice, stream_);
+        }
         cudaEventRecord(stage_ev_[slot], stream_);
         return full_keys_of(last);
     }
@@ -888,9 +935,11 @@ private:
     }
 
     bool launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {
-        const int64_t keys = stage(tokens, rows, pos0, nullptr);
+        lora_mask_ = lora_solo(rows);   // (Lapilli) 0 for the model alone: the window and its key as before
+        if (lora_mask_ && !lora_ready(err)) return false;
+        const int64_t keys = stage(tokens, rows, pos0, nullptr, lora_mask_ ? row_mix_.data() : nullptr);
         lookups_ += (int64_t) rows * g_.n_used * g_.n_layers;
-        const uint64_t key = ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows;
+        const uint64_t key = ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows | ((uint64_t) lora_mask_ << 56);
         auto it = graphs_.find(key);
         if (it != graphs_.end()) return it->second.launch(stream_, err) && check(err);
         if (direct_.insert(key).second) {   // a shape's first window runs direct
@@ -987,6 +1036,10 @@ private:
                 }
                 wg::gemm(c, x.act, rows, x.ws, stream_);
             }
+            if (lora_mask_) {   // (Lapilli) the rows' adapters on q, k and v (on a layer whose values are its keys, k's is both)
+                const LoraOut o[3] = {{x.q, qd, (int) qd}, {x.k, kd, (int) kd}, {x.v, kd, (int) kd}};
+                m_.lora().apply(l, LoraGroup::Qkv, lora_mask_, bk::lora::X::BF16, x.act, E, E, rows, x.lora, o, s.one ? 2 : 3, stream_);
+            }
             Prep p;
             p.q = x.q, p.k = x.k, p.v = x.v, p.ldq = qd, p.ldk = kd, p.ldv = kd;
             p.pos = pos;
@@ -1004,6 +1057,10 @@ private:
             a.act = x.act;
             attn_rows(a, qd, rows);
             product(w.o, x.tmp, E, rows);
+            if (lora_mask_) {   // (Lapilli) the rows' adapters on the attention's output: B (A x) added to its rows, before the residual
+                const LoraOut o{x.tmp, E, E};
+                m_.lora().apply(l, LoraGroup::O, lora_mask_, bk::lora::X::BF16, x.act, qd, (int) qd, rows, x.lora, &o, 1, stream_);
+            }
             // the MLP
             add_norm(x.x, x.tmp, w.post_attn, g_.rms_eps, rows, E, stream_);
             wg::norm_pack(x.x, w.ffn_norm, g_.rms_eps, E, rows, x.act, nullptr, stream_);
@@ -1016,8 +1073,16 @@ private:
                 c.n = 2;
                 wg::gemm(c, x.act, rows, x.ws, stream_);
             }
+            if (lora_mask_) {   // (Lapilli) on gate and up, before the GELU
+                const LoraOut o[2] = {{x.g, F, g_.n_ff}, {x.u, F, g_.n_ff}};
+                m_.lora().apply(l, LoraGroup::GateUp, lora_mask_, bk::lora::X::BF16, x.act, E, E, rows, x.lora, o, 2, stream_);
+            }
             gelu_pack(x.g, x.u, rows, g_.n_ff, F, F, x.act, stream_);
             product(w.down, x.mlp, E, rows);
+            if (lora_mask_) {   // (Lapilli) on down, from the GELU's rows the product read
+                const LoraOut o{x.mlp, E, E};
+                m_.lora().apply(l, LoraGroup::Down, lora_mask_, bk::lora::X::BF16, x.act, F, g_.n_ff, rows, x.lora, &o, 1, stream_);
+            }
             FfnEnd fe;
             fe.x = x.x, fe.mlp = x.mlp, fe.n_post = w.post_ffw, fe.scalar = w.scalar, fe.eps = g_.rms_eps;
             if (g_.moe()) {   // the router reads the residual unweighted-normed; the experts its pre_ffw2 norm
@@ -1214,8 +1279,40 @@ private:
     core::PooledKv pooled_;                  // with the KV pool: the full layers' cells, the rings and the logits
     std::shared_ptr<Shared> sh_;
     Shared* x_ = nullptr;                    // the scratch this session's forward runs on: sh_'s, or its side one
-    std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: full layers' bound, head rows, rows
+    std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: full layers' bound, head rows, rows ((Lapilli) adapters)
     std::set<uint64_t> direct_;                        // the shapes whose first window has run
+    // (Lapilli) adapters: this session's mix (set_adapters), the adapters of the window being staged (0: none), the rows'
+    // mixes, their pinned staging (a slot of kBatchRows a stage slot) and the model's adapters this session's graphs were made for
+    bk::lora::Mix mix_{};
+    uint8_t lora_mask_ = 0;
+    std::vector<bk::lora::Mix> row_mix_;
+    bk::lora::Mix* mix_ring_ = nullptr;
+    uint64_t lora_gen_ = 0;
+    static constexpr uint64_t kLoraKey = 0xA000000000000000ull;   // a batch graph key's first word when its rows hold adapters
+    // the rows of a window of this session alone: its mix on each when it holds adapters; which (0: none)
+    uint8_t lora_solo(int rows) {
+        if (mix_.who[0] < 0 || !m_.lora().any()) return 0;
+        row_mix_.assign((size_t) rows, mix_);
+        return m_.lora().mask(&mix_, 1);
+    }
+    // the room the window's adapters need on its scratch, and this session's graphs made with adapters that have changed since
+    bool lora_ready(std::string& err) {
+        if (!mix_ring_) {
+            if (cudaMallocHost((void**) &mix_ring_, (size_t) kStage * kBatchRows * sizeof(bk::lora::Mix)) != cudaSuccess) {
+                (void) cudaGetLastError();
+                mix_ring_ = nullptr;
+                err = "lora: no pinned memory for the adapters' mixes";
+                return false;
+            }
+            pinned_.push_back(mix_ring_);
+        }
+        if (lora_gen_ != m_.lora().generation()) {
+            lora_gen_ = m_.lora().generation();
+            for (auto it = graphs_.begin(); it != graphs_.end();) it = (it->first >> 56) != 0 ? graphs_.erase(it) : std::next(it);
+            for (auto it = direct_.begin(); it != direct_.end();) it = (*it >> 56) != 0 ? direct_.erase(it) : std::next(it);
+        }
+        return x_->lora.ready(x_->R, m_.lora().hr(), err);
+    }
     const model::BatchView* view_ = nullptr;
     float* logits_ = nullptr;
     float* lp_ = nullptr;

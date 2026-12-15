@@ -11,13 +11,16 @@ const std::vector<int32_t>* Runtime::idle_ids(int b) const {
     return bs[(size_t) b].cached && !bs[(size_t) b].ids.empty() ? &bs[(size_t) b].ids : nullptr;
 }
 
-std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media) const {
+std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, uint64_t mix) const {
     std::vector<SlotMeet> out(bs.size());
     const auto bytes = [this](int32_t id) { return token_bytes(id); };
     for (size_t b = 0; b < bs.size(); ++b) {
         const std::vector<int32_t>* h = idle_ids((int) b);
         if (h == nullptr) continue;
         out[b].held = (int64_t) h->size();
+        // (Lapilli) a conversation another mix of adapters wrote covers none of this prompt: its cells give other words
+        const basalt::core::ReadAs& as = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
+        if (as.mix != mix) continue;
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
         int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
@@ -87,8 +90,20 @@ void Runtime::prompt_command(const std::string& cmd) {
         }
         p = it->second;
     }
+    // (Lapilli) `PMATCH <handle> lora=n:force,...`: what the slots hold of it under that mix of adapters (none: the model alone)
+    uint64_t mix = 0;
+    if (const size_t at = cmd.find(" lora="); at != std::string::npos) {
+        LoraMix m;
+        std::string e;
+        if (!lora.parse(cmd.substr(at + 6, cmd.find(' ', at + 6) - (at + 6)), m, e)) {
+            std::printf("ERR %s\n", e.c_str());
+            std::fflush(stdout);
+            return;
+        }
+        mix = lora.key(m);
+    }
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
-    for (const SlotMeet& m : slot_meets(p.ids, p.media))
+    for (const SlotMeet& m : slot_meets(p.ids, p.media, mix))
         reply += " " + std::to_string((long long) m.match) + ":" + std::to_string((long long) m.held) +
                  (m.turn ? ":turn" : "");
     std::printf("%s\n", reply.c_str());

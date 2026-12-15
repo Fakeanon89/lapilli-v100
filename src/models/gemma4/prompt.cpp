@@ -323,7 +323,20 @@ void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream
     }
     if (tokens) cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
     cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
+    if (lora_mask_) {   // (Lapilli) the read's mix, a row each, for the adapters' kernels
+        std::fill_n(lora_s_.mix_h, rows, lora_mix_);
+        cudaMemcpyAsync(lora_s_.mix, lora_s_.mix_h, (size_t) rows * sizeof(basalt::kernels::lora::Mix), cudaMemcpyHostToDevice, st);
+    }
     cudaEventRecord(staged_, st);
+}
+
+bool PromptPath::set_lora(const Gemma4Lora& lora, const basalt::kernels::lora::Mix& mix, std::string& err) {
+    lora_ = &lora;
+    lora_mix_ = mix;
+    lora_mask_ = mix.who[0] < 0 ? 0 : lora.mask(&mix, 1);
+    if (lora_mask_ == 0) return true;
+    cudaEventSynchronize(staged_);   // the scratch may move: whatever the last chunk staged is read
+    return lora_s_.ready(kChunk, lora.hr(), err);
 }
 
 void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced) {
@@ -371,6 +384,11 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
                                          {w.v.w, w.v.rows, w.v.scale, v_, kd}};
             fp8::gemm_segmented(qkv, s.one ? 2 : 3, E, act_, rows, fp8::Epilogue::Store, st);
         }
+        if (lora_mask_) {   // (Lapilli) the read's adapters on q, k and v, from the attention's normed input in FP32
+            if (!v70_) bk::rms_norm_rows(x_, w.attn_norm, rows, E, eps, xn_, st);
+            const LoraOut o[3] = {{q_, qd, (int) qd}, {k_, kd, (int) kd}, {v_, kd, (int) kd}};
+            lora_->apply(l, LoraGroup::Qkv, lora_mask_, basalt::kernels::lora::X::F32, xn_, E, E, rows, lora_s_, o, s.one ? 2 : 3, st);
+        }
         Prep p;
         p.q = q_, p.k = k_, p.v = v_, p.ldq = qd, p.ldk = kd, p.ldv = kd, p.pos = pos;
         p.q_norm = w.q_norm, p.k_norm = w.k_norm, p.rope = w.rope, p.eps = eps, p.sh = s, p.kv_type = m.kv_type();
@@ -397,12 +415,24 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             fp8::quantize(q_, rows, qd, qd, act_, st);
             fp8::gemm(w.o.w, E, qd, w.o.scale, act_, rows, tmp_, E, fp8::Epilogue::Store, st);
         }
+        if (lora_mask_) {   // (Lapilli) the read's adapters on the attention's output: B (A q) added to its rows, before the residual
+            const LoraOut o{tmp_, E, E};
+            lora_->apply(l, LoraGroup::O, lora_mask_, basalt::kernels::lora::X::F32, q_, qd, (int) qd, rows, lora_s_, &o, 1, st);
+        }
+        // (Lapilli) and on gate and up before the GELU, from the MLP's normed input in FP32
+        const auto lora_gate_up = [&] {
+            if (!lora_mask_) return;
+            if (!v70_ || m.mlp_nvfp4()) bk::rms_norm_rows(x_, w.ffn_norm, rows, E, eps, xn_, st);
+            const LoraOut o[2] = {{g_, F, g.n_ff}, {u_, F, g.n_ff}};
+            lora_->apply(l, LoraGroup::GateUp, lora_mask_, basalt::kernels::lora::X::F32, xn_, E, E, rows, lora_s_, o, 2, st);
+        };
         add_norm(x_, tmp_, w.post_attn, eps, rows, E, st);
         // the MLP
         if (m.mlp_nvfp4()) {
             fp4d::rms_norm_quantize(x_, w.ffn_norm, eps, rows, E, a4m_, gsm_, nullptr, st);
             fp4d::product(w.gate.w, w.gate.scale, F, E, a4m_, gsm_, rows, g_, F, false, st);
             fp4d::product(w.up.w, w.up.scale, F, E, a4m_, gsm_, rows, u_, F, false, st);
+            lora_gate_up();
             gelu_mul(g_, u_, rows, g.n_ff, F, F, g_, st);
             fp4d::quantize(g_, rows, F, F, a4m_, gsm_, st);
             fp4d::product(w.down.w, w.down.scale, E, F, a4m_, gsm_, rows, mlp_, E, false, st);
@@ -412,6 +442,7 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             const Mat* const gu[2] = {&w.gate, &w.up};
             float* const to[2] = {g_, u_};
             v70_products(gu, to, 2, E, rows, st);
+            lora_gate_up();
             gelu_mul(g_, u_, rows, g.n_ff, F, F, g_, st);
             q8::quantize(g_, rows, F, F, v70_xq_, st);
             const Mat* const down = &w.down;
@@ -420,9 +451,14 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             fp8::rms_norm_quantize(x_, w.ffn_norm, eps, rows, E, act_, nullptr, st);
             const fp8::Segment gu[2] = {{w.gate.w, w.gate.rows, w.gate.scale, g_, F}, {w.up.w, w.up.rows, w.up.scale, u_, F}};
             fp8::gemm_segmented(gu, 2, E, act_, rows, fp8::Epilogue::Store, st);
+            lora_gate_up();
             gelu_mul(g_, u_, rows, g.n_ff, F, F, g_, st);
             fp8::quantize(g_, rows, F, F, act_, st);
             fp8::gemm(w.down.w, E, F, w.down.scale, act_, rows, mlp_, E, fp8::Epilogue::Store, st);
+        }
+        if (lora_mask_) {   // (Lapilli) and on down, from the GELU's rows in FP32
+            const LoraOut o{mlp_, E, E};
+            lora_->apply(l, LoraGroup::Down, lora_mask_, basalt::kernels::lora::X::F32, g_, F, g.n_ff, rows, lora_s_, &o, 1, st);
         }
         FfnEnd fe;
         fe.x = x_, fe.mlp = mlp_, fe.n_post = w.post_ffw, fe.scalar = w.scalar, fe.eps = eps;

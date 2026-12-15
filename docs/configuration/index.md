@@ -5,7 +5,7 @@ Every setting: server options, engine flags, and the sampling fields. Effects on
 
 - [How settings are given](#how-settings-are-given) · [Automatic settings](#automatic-settings) · [Server](#server) · [Model and GPUs](#model-and-gpus)
 - [Context and KV](#context-and-kv-cache) · [Expert cache](#expert-cache-and-memory) · [Prompt](#prompt-processing) · [Drafting](#drafting)
-- [Slots](#slots) · [Conversation cache](#conversation-cache) · [Vision](#vision) · [Control vectors](#control-vectors)
+- [Slots](#slots) · [Conversation cache](#conversation-cache) · [Vision](#vision) · [Control vectors](#control-vectors) · [Adapters](#adapters)
 - Pages: [models and the router](models.md), [sampling](sampling.md), [adaptive tier](adaptive.md), [examples](examples.md), [diagnostics](diagnostics.md) (diagnostic and measurement flags, `basalt-bench`, `basalt-plan`, environment variables)
 - `basalt-probe`: [probe](../probe.md)
 
@@ -239,3 +239,18 @@ A split or a peer's prompt stage keeps it on every card: each stage applies the 
 | `control-vector-layer-range` | engine | `A B` | 1 to last layer | Flash-Next only. Layers it applies to, inclusive. |
 | `cvec-mode` | engine | `add`, `project` | `add` | Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v. |
 | `cvec-dir` | engine | `per-layer`, `single:L` | `per-layer` | Flash-Next only. Each layer's own direction, or layer L's everywhere. |
+
+## Adapters
+
+LoRA adapters beside the model, chosen by each request (llama.cpp's `lora` field) or by a model name of their own: [LoRA
+adapters](../lora.md). Gemma 4 only, on every matrix of a layer but its experts (q, k, v and the attention's output; gate, up
+and down of the dense MLP). In a config file, paths are relative to the file.
+
+| Setting | Where | Type, values | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `lora` | model entry | `[NAME=]FILE`, repeatable; in a file also `{"NAME": "FILE"}` or `{"NAME": {"path": "FILE", "scale": S}}` | none | A GGUF adapter or a PEFT folder. Requests that choose nothing apply it at 1.0, as in llama.cpp. Numbered from 0 in the order given. |
+| `lora-scaled` | model entry | `[NAME=]FILE:SCALE`, repeatable | none | The same at a scale from -10 to 10; the scale starts after the last colon. |
+| `lora-init-without-apply` | model entry | switch | off | Load the adapters at scale 0: the model's own name answers without them. |
+| `lora-alias` | model entry | `NAME=ADAPTER[:SCALE][,...]`, repeatable; in a file also `{"NAME": {"ADAPTER": SCALE}}` | none | Another model name that answers with these adapters (1.0 when no scale is given). One copy of the weights. |
+| `lora-text-only` | model entry | switch | off | Take an adapter that also changes the vision tower, for its text part alone. |
+| `lora-vram-mib` | engine | MiB | what the adapters of the start take | VRAM the first card keeps for the adapters. The server works it out from their files when you give none; give more to load adapters later by `POST /v1/load_lora_adapter` (one that does not fit is refused with the number to give). A number too small for the adapters of the start stops the model's start. |

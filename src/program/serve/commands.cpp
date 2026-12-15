@@ -284,6 +284,20 @@ Flow Runtime::dispatch() {
         stats_tick(true);   // the cards' expert slots moved
         return Flow::next;
     }
+    if (line.rfind("LORA ", 0) == 0) {   // (Lapilli) LORA LOAD / LORA DROP, between requests (lora_book.hpp)
+        std::string reply, lerr;
+        basalt::model::LoadedModel* m = loaded_model();
+        if (m == nullptr) lerr = "lora: this engine cannot apply adapters";
+        else if (batch_on()) lerr = "lora: not while requests are running: the server places adapters between them";   // their tables move
+        else {
+            const BusyScope busy_scope("lora");
+            lora.command(line, *m, [this](int n) { return lora_in_use(n); }, reply, lerr);
+        }
+        if (!lerr.empty()) std::printf("ERR %s\n", lerr.c_str());
+        else std::printf("%s\n", reply.c_str());
+        std::fflush(stdout);
+        return Flow::next;
+    }
     if (line == "TRACE") {   // a flight-recorder dump on request, at any time (the reader thread set the state)
         // only an idle engine waits here: a wait while slots decode would make every active slot's gap as long
         // as the dump write, and its rounds run on this thread; gaps_flush after a later window answers instead.

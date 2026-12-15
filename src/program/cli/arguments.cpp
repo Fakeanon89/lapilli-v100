@@ -46,6 +46,7 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         else if (a == "--diag-tier-ram") o.diag_tier_ram = std::atoi(next("--diag-tier-ram"));
         else if (a == "--diag-tier-vram") o.diag_tier_vram = std::atoi(next("--diag-tier-vram"));
         else if (a == "--diag-tier-frozen") o.diag_tier_frozen = true;
+        else if (a == "--diag-sleep-refuse") o.diag_sleep_refuse = true;
         else if (a == "--diag-serial-prompt") o.diag_serial_prompt = true;
         else if (a == "--exact-resume") o.exact_resume = true;
         else if (a == "--diag-logits") o.diag_logits = next("--diag-logits");
@@ -117,6 +118,7 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         else if (a == "--ppl-base") o.ppl_base = next("--ppl-base");
         else if (a == "--ppl-out") o.ppl_out = next("--ppl-out");
         else if (a == "--vram-reserve-mib") { o.vram_reserve_mib = std::atoi(next("--vram-reserve-mib")); o.vram_reserve_given = true; }
+        else if (a == "--lora-vram-mib") o.lora_vram_mib = std::max(std::atoi(next("--lora-vram-mib")), 0);   // (Lapilli) adapters
         else if (a == "--max-running" && batches) o.max_running = std::max(std::atoi(next("--max-running")), 0);
         else if (a == "--grammar") {
             const std::string v = next("--grammar");

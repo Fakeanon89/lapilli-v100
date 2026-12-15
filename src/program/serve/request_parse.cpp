@@ -53,6 +53,8 @@ Flow Request::parse() {
     req_head = 0;           // head=K: the prompt's last K ids open the reply, and the chat's next turn writes them another way
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
+    req_lora_text.clear();   // (Lapilli) lora=n:force,...: the adapters this request runs with (none when absent)
+    req_lora = lora_none();
     req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
     // the chunk teacher-forced through verify windows of T tokens, every token committed
@@ -89,6 +91,7 @@ Flow Request::parse() {
             else if (key == "head") req_head = std::atoll(tok.c_str() + eq + 1);
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "lora") req_lora_text = tok.substr(eq + 1);
             else if (key == "temperature") req_temperature = fv;
             else if (key == "think_temp") req_think_temperature = fv;
             else if (key == "think_close") req_think_close = std::atoi(tok.c_str() + eq + 1);
@@ -185,6 +188,10 @@ Flow Request::parse() {
         if (!slots_ok) bias_error = "continuous batching is not supported";
         const bool ok = slots_ok && basalt::core::parse_logit_bias(req_bias_text, (int) runtime_.n_vocab, req_bias, bias_error);
         if (!ok) { std::printf("ERR logit_bias: %s\n", bias_error.c_str()); return Flow::next; }
+    }
+    if (!req_lora_text.empty()) {   // (Lapilli) adapters this engine placed, at forces it takes (lora_book.hpp)
+        std::string lora_error;
+        if (!runtime_.lora.parse(req_lora_text, req_lora, lora_error)) { std::printf("ERR %s\n", lora_error.c_str()); return Flow::next; }
     }
 
     if (geni && endp != nullptr) {

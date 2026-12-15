@@ -258,6 +258,9 @@ struct Options {
     bool quality_mod_set = false;
     unsigned long long seed = 0;         // --seed N: the sampling seed of every decode request (0: the engine seeds from the clock)
     int depth_decode = 0;                // --depth-decode N: tokens written after each -p prompt (0: one, the prefill alone)
+    std::string lora;                    // (Lapilli) --lora FILE: an adapter the engine places after its start (LORA LOAD 0)
+    std::string lora_scale = "1";        // (Lapilli) --lora-scale F: every request runs it at F (0: loaded, requests without it)
+    bool lora_scale_set = false;
 };
 
 void usage(const std::string& engine) {
@@ -293,6 +296,11 @@ void usage(const std::string& engine) {
         "  --seed N           sampling seed (N >= 1) sent with every decode request, so the sampled fixtures\n"
         "                     (conv, prose) give the same text on every run; without it each request is seeded\n"
         "                     from the clock\n"
+        "  --lora FILE        a LoRA adapter (GGUF, or a PEFT folder) each engine places once started; every request\n"
+        "                     then runs it at --lora-scale F (default 1; 0: the adapter placed, the requests without it):\n"
+        "                     the speed fixtures, --quality and --kld alike. Compare --quality with a reference of the\n"
+        "                     same adapter at the same scale (tools/quality_suite/llama_ref.py), --kld with a base\n"
+        "                     llama-perplexity wrote with --lora-scaled FILE:F\n"
         "\n"
         "community row\n"
         "  --community        the fixed preset \"community-1\" for the public benchmark table: the three decode\n"
@@ -434,6 +442,14 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
             o.quality_boot = std::atoi(next("--quality-boot").c_str());
             o.quality_mod_set = true;
         }
+        else if (a == "--lora") o.lora = next("--lora");   // (Lapilli) adapters
+        else if (a == "--lora-scale") {
+            o.lora_scale = next("--lora-scale");
+            o.lora_scale_set = true;
+            char* end = nullptr;
+            const float f = std::strtof(o.lora_scale.c_str(), &end);
+            if (end == o.lora_scale.c_str() || *end != '\0' || !(f >= -10.0f && f <= 10.0f)) { err = "--lora-scale needs a number from -10 to 10"; return false; }
+        }
         else if (a == "--depth-decode") {
             const std::string v = next("--depth-decode");
             if (!all_digits(v.c_str()) || std::atoi(v.c_str()) < 1) { err = "--depth-decode needs an integer >= 1"; return false; }
@@ -480,7 +496,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
                         : o.quality ? "--quality" : o.kld ? "--kld" : o.quality_mod_set ? "--quality / --kld options"
                         : !o.spec.empty() ? "--spec" : !o.engine.empty() ? "--engine"
                         : o.seed ? "--seed" : o.no_windows ? "--no-windows"
-                        : o.depth_decode ? "--depth-decode"
+                        : o.depth_decode ? "--depth-decode" : !o.lora.empty() ? "--lora"
                         : o.format != "md" ? "-o" : nullptr;   // engine flags (--set, others) are refused in main, which can ask the engine
         if (bad != nullptr) {
             err = std::string("--community runs the fixed preset: ") + bad + " would make the row incomparable";
@@ -491,6 +507,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
         if (o.passthrough.empty() && o.sets.empty() && !community_submitter_error(o, err).empty()) return false;
     }
     if (!o.community_dir.empty() && !o.community) { err = "--community-dir needs --community"; return false; }
+    if (o.lora_scale_set && o.lora.empty()) { err = "--lora-scale needs --lora FILE"; return false; }
     if (o.reps < 1) { err = "-r needs N >= 1"; return false; }
     if (o.format != "md" && o.format != "json") { err = "-o takes md or json"; return false; }
     if (o.kld_chunks < 1 || o.kld_t < 1) { err = "--kld and --kld-t need values >= 1"; return false; }
@@ -544,6 +561,21 @@ constexpr size_t kDecodeCount = std::size(kDecode);
 constexpr long long kPrefillBase = 16384;   // the base body's depth in tokens
 constexpr long long kCommunityPrefillShort = 16384, kCommunityPrefillLong = 65536;   // the community preset's depths
 constexpr long long kPrefillBaseDecode = 32;
+
+// (Lapilli) the GEN key of --lora: adapter 0 at --lora-scale (nothing without --lora, or at 0)
+std::string lora_key(const Options& o) {
+    if (o.lora.empty() || std::strtof(o.lora_scale.c_str(), nullptr) == 0.0f) return {};
+    return " lora=0:" + o.lora_scale;
+}
+
+// (Lapilli) --lora's adapter onto a started engine (LORA LOAD 0): its requests then name it with lora_key. True without --lora.
+bool place_lora(Engine& eng, const Options& o, std::string& err) {
+    if (o.lora.empty()) return true;
+    std::vector<std::string> reply;
+    if (!eng.command("LORA LOAD 0 0 " + o.lora, "LORA ", reply, err)) return false;
+    basalt::log::info("basalt-bench", "adapter %s at scale %s: %s", o.lora.c_str(), o.lora_scale.c_str(), reply.empty() ? "" : reply.back().c_str());
+    return true;
+}
 
 std::string sampling_keys(double temperature, unsigned long long seed) {
     std::string k;
@@ -1090,6 +1122,10 @@ int main(int argc, char** argv) {
             basalt::log::error("basalt-bench", "%s (engine log: %s)", err.c_str(), log_path.c_str());
             return 1;
         }
+        if (!place_lora(eng, o, err)) {   // (Lapilli) the adapter, placed once the engine is up; its requests name it with lora=
+            basalt::log::error("basalt-bench", "%s (engine log: %s)", err.c_str(), log_path.c_str());
+            return 1;
+        }
         {   // fixtures of another tokenizer would fail at the first request with ids past the vocabulary
             int64_t max_id = -1;
             for (const auto& v : decode_ids)
@@ -1164,7 +1200,7 @@ int main(int argc, char** argv) {
                 Result r;
                 r.name = kDecode[i].name;
                 r.run = run;
-                std::string keys = sampling_keys(kDecode[i].temperature, o.seed);
+                std::string keys = sampling_keys(kDecode[i].temperature, o.seed) + lora_key(o);
                 if (kDecode[i].grammar != nullptr) {
                     keys += " grammar=";
                     keys += kDecode[i].grammar;
@@ -1201,7 +1237,7 @@ int main(int argc, char** argv) {
                 r.run = run;
                 r.depth = depth;
                 const bool write = o.depth_decode > 0 && depth != kPrefillBase;
-                std::string keys = write ? sampling_keys(0.0, o.seed) : std::string(" top_p=0.95 top_k=20");
+                std::string keys = (write ? sampling_keys(0.0, o.seed) : std::string(" top_p=0.95 top_k=20")) + lora_key(o);
                 if (write && eng.info.count("eos_ids") && !eng.info["eos_ids"].empty()) {   // all N tokens: the ends banned
                     std::string bias;
                     for (const auto& id : split(eng.info["eos_ids"], ',')) bias += (bias.empty() ? "" : ",") + id + ":-100";
@@ -1287,7 +1323,8 @@ int main(int argc, char** argv) {
                 Engine eng;
                 const auto t0 = Clock::now();
                 basalt::log::info("basalt-bench", "starting the engine for the quality suite (%zu conversations)", convs.size());
-                if (!eng.start(engine_bin, qa, (fs::path(work) / "engine-quality.log").string(), quality.err)) {
+                if (!eng.start(engine_bin, qa, (fs::path(work) / "engine-quality.log").string(), quality.err) ||
+                    !place_lora(eng, o, quality.err)) {   // (Lapilli) and --lora's adapter, which every scored stream runs
                     basalt::log::error("basalt-bench", "%s", quality.err.c_str());
                 } else {
                     if (info.empty()) info = eng.info;
@@ -1307,7 +1344,7 @@ int main(int argc, char** argv) {
                         std::vector<int64_t> ids;
                         ids.reserve(static_cast<size_t>(b - a));
                         for (int64_t k = a; k < b; ++k) ids.push_back(static_cast<int64_t>(ref.tokens[static_cast<size_t>(k)]));
-                        const std::string keys = fmt(" score=%lld score_top=%d ppl_t=16", (long long) first_pos, o.quality_top);
+                        const std::string keys = fmt(" score=%lld score_top=%d ppl_t=16", (long long) first_pos, o.quality_top) + lora_key(o);
                         Done d;
                         if (!eng.request(keys, 1, ids, d)) {
                             quality.err = fmt("conv %lld: %s", (long long) c, d.err.c_str());
@@ -1389,7 +1426,8 @@ int main(int argc, char** argv) {
             Engine eng;
             const auto t0 = Clock::now();
             basalt::log::info("basalt-bench", "starting the engine for the wikitext KLD gate");
-            if (!eng.start(engine_bin, qa, (fs::path(work) / "engine-kld.log").string(), kld.err)) {
+            if (!eng.start(engine_bin, qa, (fs::path(work) / "engine-kld.log").string(), kld.err) ||
+                !place_lora(eng, o, kld.err)) {   // (Lapilli) and --lora's adapter, which every chunk runs
                 basalt::log::error("basalt-bench", "%s", kld.err.c_str());
             } else {
                 if (info.empty()) info = eng.info;
@@ -1402,7 +1440,7 @@ int main(int argc, char** argv) {
                 for (size_t k = 0; k < chunks.size(); ++k) {
                     std::vector<int64_t> ids(chunks[k].begin(), chunks[k].begin() + first + 1);
                     Done d;
-                    const std::string keys = fmt(" ppl=%zu ppl_t=%d", k, o.kld_t);
+                    const std::string keys = fmt(" ppl=%zu ppl_t=%d", k, o.kld_t) + lora_key(o);
                     if (!eng.request(keys, (long long) n_ctx - 1 - first, ids, d)) {
                         kld.err = fmt("chunk %zu: %s", k, d.err.c_str());
                         ok = false;
@@ -1647,6 +1685,8 @@ int main(int argc, char** argv) {
                    "each measured cold\n",
                    pre_tps[0], pre_s[0], pre_tps[1], pre_s[1], dec_tok / (dec_ms / 1000.0), dec_tok, dec_ms / 1000.0);
     }
+    if (o.format == "md" && !o.lora.empty())   // (Lapilli) what every request of every engine ran
+        rep += fmt("\nadapter: %s at scale %s (every request: the speed fixtures, --quality, --kld)\n", o.lora.c_str(), o.lora_scale.c_str());
     if (o.format == "md" && do_quality) {
         rep += fmt("\nquality suite: %s (role=%s, top=%d, max_context=%d, boot=%d%s)\n",
                    quality.ref_path.c_str(), basalt::program::quality::role_filter_name(quality.role),
@@ -1716,6 +1756,8 @@ int main(int argc, char** argv) {
         j.end_obj();
         j.key("peer_tier"); j.str(peer_line);
         j.key("engine_args"); j.str(engine_args_text);
+        j.key("lora"); j.str(o.lora);   // (Lapilli) the adapter every request ran (empty: none), at lora_scale
+        j.key("lora_scale"); j.num(o.lora.empty() ? 0.0 : std::strtod(o.lora_scale.c_str(), nullptr));
         j.key("lossy");   // the flags that change the model's output; empty for a run of the model as it is
         j.begin_arr();
         for (const auto& f : split(lossy, ',')) j.str(f);

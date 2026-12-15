@@ -275,7 +275,7 @@ private:
     // whole part.
     static constexpr int64_t kBesideChunkFloor = 4096;
     bool any_loan{};
-    static constexpr int64_t kStepChunks[] = {6144, 4096, 3072, 2048, 1536, 1024, 512};
+    static constexpr int64_t kStepChunks[] = {6144, 4096, 3072, 2048, 1536, 1024, 512, 256};
     int64_t split_chunk_max{};
     bool split_ready{};
     std::vector<uint32_t> split_hist{};   // the routed entries the stages counted in the last split read
@@ -585,6 +585,7 @@ private:
     void relend();
     bool home_given_up(int64_t live, std::string& e);
     bool vram_command(const std::string& cmd, std::string& e, bool for_sleep, std::string* reply = nullptr);
+    int64_t min_loan_chunk() const;   // the smallest chunk a prompt loan is planned for
     int64_t cache_floor_slots();
     int64_t lend_floor_slots(const PfPart& p, int64_t chunk, const basalt::core::ExpertCache& cache);
     int64_t split_floor_slots();
@@ -707,7 +708,13 @@ private:
     basalt::kernels::SamplerParams solo_sp_{};
     int64_t solo_drawn_pos_ = -1;
     int32_t solo_drawn_anchor_ = -1;
-    int solo_drawn_n_ = 0;
+    int solo_drawn_n_ = 0, solo_drawn_slot_ = -1;
+    uint64_t df_settle_failed_gen_ = 0;
+    void clear_solo_proposal() {
+        solo_n_ = solo_drawn_n_ = 0;
+        solo_drawn_slot_ = solo_drawn_anchor_ = -1;
+        solo_drawn_pos_ = -1;
+    }
     basalt::core::DraftCumAdapt solo_cum_{draft_table()};
     // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
     bool solo_rule_on_ = false;

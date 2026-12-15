@@ -45,15 +45,20 @@ class Slot:
     svc: object | None = None
     names: list[str] = field(default_factory=list)
     max_context: int = 0
+    # (Lapilli) the names its adapters give it (--lora-alias), with the adapters each applies: known from the start, so a
+    # request for one waits for the model as a request for its own name does
+    aliases: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def answers_to(self, name: str) -> bool:
-        return name == self.name or name == self.file or name in self.names
+        return name == self.name or name == self.file or name in self.names or any(name == a for a, _ in self.aliases)
 
 
 class Registry:
-    def __init__(self, entries: list[tuple[str, str] | tuple[str, str, int]]):
-        """`entries`: (name, model file name[, configured max_context]) of each configured model, in order."""
-        self.slots = [Slot(e[0], e[1], max_context=int(e[2]) if len(e) > 2 else 0) for e in entries]
+    def __init__(self, entries: list[tuple]):
+        """`entries`: (name, model file name[, configured max_context[, (Lapilli) aliases]]) of each configured model, in
+        order; aliases: (name, [adapters]) of its --lora-alias options."""
+        self.slots = [Slot(e[0], e[1], max_context=int(e[2]) if len(e) > 2 else 0, aliases=list(e[3]) if len(e) > 3 else [])
+                      for e in entries]
         self.cv = threading.Condition()
         self.done = False                       # every slot has left `starting`
         self.fatal: str | None = None           # a failure of the whole start, not of one model: the server ends
@@ -125,6 +130,11 @@ class Registry:
             checked = sum(s.state != STARTING for s in self.slots)
             return {"state": "ready" if self.done else "starting", "total": len(self.slots), "checked": checked,
                     "failed": [{"model": s.name, "error": s.error} for s in self.slots if s.state == FAILED]}
+
+    def alias_placeholders(self, slot: Slot, created: float) -> list[dict]:
+        """(Lapilli) The rows /v1/models has for the names a slot's adapters give it, before its registration."""
+        row = self.placeholder(slot, created)
+        return [{**row, "id": alias, "parent": slot.name, "root": ",".join(adapters)} for alias, adapters in slot.aliases]
 
     def placeholder(self, slot: Slot, created: float) -> dict:
         """A model row of /v1/models for a slot with no Service: straight from the config, with its state. The

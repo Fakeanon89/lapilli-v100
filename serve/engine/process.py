@@ -118,6 +118,7 @@ def _attach_wake(ev, q: queue.Queue):
     ev.add_callback(cb)
     return lambda: ev.remove_callback(cb)
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
+from serve.api.lora import REQUEST_KEY as LORA_KEY, engine_key as lora_key, key_of as lora_word
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, parse_line as logprob_line, \
     token as logprob_token
 from serve.engine import lifeline, suspend
@@ -212,7 +213,8 @@ def relay_auto_flags(line: str) -> bool:
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
 PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
-                  "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "ENC ", "VIDEO ") + CONSOLE_LINES
+                  "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "ENC ", "VIDEO ",
+                  "LORA ") + CONSOLE_LINES
 
 
 def log_unparsed(line: str, log) -> None:
@@ -274,7 +276,7 @@ def _number(v) -> bool:
 FATAL_PREFIXES = ("ERR verify: timed out at layer ", "ERR verify batch: timed out at layer ",
                   "ERR verify: an earlier window never finished", "ERR verify batch: an earlier window never finished")
 # Engine ERR texts that are the request's fault (a 400); any other ERR of a request is an engine failure (a 500).
-REQUEST_ERRS = ("prompt (", "bad request:", "sampling ", "logit_bias:", "grammar:", "ppl:",
+REQUEST_ERRS = ("prompt (", "bad request:", "sampling ", "logit_bias:", "grammar:", "ppl:", "lora:",
                 "a token id is outside the vocabulary", "this engine was started without --vision",
                 "the prompt cannot end in an image")
 
@@ -986,6 +988,43 @@ class ProcessEngine:
             self._kill_silent(self.proc)
             raise EngineDied(why)
 
+    def lora(self, command: str, timeout: float = 120.0) -> dict:
+        """(Lapilli) `LORA LOAD <n> <text_only 0|1> <path>` or `LORA DROP <n>` (src/program/serve/lora_book.hpp): the reply's
+        words, {"number": n, "rank": ..., "note": ...}. Caller holds the service FIFO and the control lines, and no request
+        runs. ValueError carries the engine's refusal."""
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        try:
+            self._send(command)
+        except EngineDied:
+            self._retire("the LORA command failed")
+            raise
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+            except queue.Empty:
+                self._retire("the LORA command timed out")
+                raise EngineDied("the engine did not answer the LORA command") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            line = line.strip()
+            if line.startswith("ERR"):
+                raise ValueError(line[4:].strip() or "the engine refused the LORA command")
+            if line.startswith("LORA "):
+                head, _, note = line.partition(" note=")
+                words = head.split()
+                out = {"number": int(words[1])}
+                for kv in words[2:]:
+                    k, _, v = kv.partition("=")
+                    out[k] = v if k == "fingerprint" else int(v) if v.lstrip("-").isdigit() else (v or True)
+                if note:
+                    out["note"] = note
+                return out
+            if time.monotonic() > deadline:
+                self._retire("the LORA command timed out")
+                raise EngineDied("the engine did not answer the LORA command")
+
     def eos_ids(self) -> set[int]:
         """The ids the engine ends a reply on (INFO eos_ids=a,b)."""
         return {int(i) for i in str(self.info.get("eos_ids") or "").split(",") if i}
@@ -1007,6 +1046,8 @@ class ProcessEngine:
             except queue.Empty:
                 self._retire(f"the {what} command timed out")
                 raise EngineDied(f"the engine did not answer the {what} command") from None
+            if line is _WAKE:
+                continue
             if line is None:
                 raise EngineDied("the engine ended")
             line = line.strip()
@@ -1110,6 +1151,8 @@ class ProcessEngine:
                 except queue.Empty:
                     self._retire(f"the {what} command timed out")
                     raise EngineDied(f"the engine did not answer the {what} command") from None
+                if line is _WAKE:
+                    continue
                 if line is None:
                     raise EngineDied("the engine ended")
                 line = line.strip()
@@ -1212,7 +1255,7 @@ class ProcessEngine:
         sf_mode = sampling.get("script_filter")
         sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk") else ""
         out = keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
-            + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY))
+            + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY)) + lora_key(sampling.get(LORA_KEY))
         if any(c in out for c in "\r\n\x00"):      # (Lapilli) one line, whatever a key holds: never a second command
             raise ValueError("bad request: a sampling field holds a line break")
         return out
@@ -1712,7 +1755,7 @@ class ProcessEngine:
                 meet, epoch, turns = [], [], set()
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
-                meet, turns = self._meet(handle, self.gen)
+                meet, turns = self._meet(handle, self.gen, lora_word(keys))
                 epoch = snap
                 # (Lapilli) PMATCH compares the held prompt alone, not what this request wrote after it: without this, as soon as a neighbour
                 # ended, the slot that holds both looked like a longer conversation, and all of it was read again in another
@@ -2196,10 +2239,11 @@ class ProcessEngine:
         except (IndexError, ValueError):
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
 
-    def _meet(self, handle: int, born: int) -> tuple[list[int], set[int]]:
+    def _meet(self, handle: int, born: int, lora: str = "") -> tuple[list[int], set[int]]:
         """The tokens each slot covers and the slots whose latest turn this prompt keeps. The caller holds the
-        control lines. The engine's counts of what each idle slot holds also correct ours."""
-        self._send(f"PMATCH {handle}")
+        control lines. The engine's counts of what each idle slot holds also correct ours. (Lapilli) `lora`: the request's
+        ` lora=...` word: a slot another mix of adapters wrote covers none of it."""
+        self._send(f"PMATCH {handle}{lora}")
         line = self._drain_control("PMATCH", born=born)
         if line is None:
             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")

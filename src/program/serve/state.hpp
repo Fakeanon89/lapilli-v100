@@ -6,6 +6,7 @@
 #include "batch_plan.hpp"
 #include "console_stats.hpp"
 #include "decode_gaps.hpp"
+#include "lora_book.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_prefault.hpp"
@@ -320,7 +321,20 @@ public:
     size_t check_pool{};
     uint64_t check_bytes{};
     uint64_t check_clock{};
-    bool cvec_cached{};
+    basalt::core::ReadAs cvec_cached{false, 0};   ///< what the solo session's cells were written with
+    /// (Lapilli) The adapters LORA LOAD placed (lora_book.hpp), and the mix each running request set on its session: the
+    /// solo path's, then slot by slot.  A drop waits until no running request's mix holds the adapter.
+    LoraBook lora;
+    LoraMix lora_solo_mix = lora_none();
+    std::vector<LoraMix> lora_slot_mix;
+    bool lora_in_use(int number) const {
+        if (solo_busy && lora_uses(lora_solo_mix, number)) return true;
+        for (size_t b = 0; b < bs.size() && b < lora_slot_mix.size(); ++b)
+            if (bs[b].active && lora_uses(lora_slot_mix[b], number)) return true;
+        return false;
+    }
+    /// (Lapilli) The model the sessions belong to, for the adapters' commands; null where there is none.
+    virtual basalt::model::LoadedModel* loaded_model() { return nullptr; }
     std::optional<basalt::core::ConversationCache> conversations;
     /// (Lapilli) One slot and neither tier on: the conversation a request displaces goes to the one place in RAM
     /// (park_untiered).  A start without a slot list is one slot too: a V100 under Windows, a model that has no others.
@@ -356,7 +370,7 @@ public:
     // the RAM the images on their way to the disk hold at one time (conversation_queue_takes)
     uint64_t disk_queue_cap() const { return (uint64_t) o.conversation_cache_disk_queue_mib << 20; }
     uint64_t disk_floor{};
-    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec);
+    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, const basalt::core::ReadAs& cvec);
     int64_t pp_total{};
     int64_t pp_from{};
     int64_t pp_next_check{};
@@ -397,7 +411,7 @@ public:
         int64_t held = 0;    ///< the tokens it holds
         bool turn = false;   ///< the prompt keeps the latest turn, even if the client omitted the reply's thinking
     };
-    std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media) const;
+    std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media, uint64_t mix = 0) const;
     /// Holds a prompt and returns its handle.
     uint64_t hold_prompt(HeldPrompt&& p);
     /// PROMPTI [img] <id,id,...>, from the input thread: held and answered.
@@ -444,7 +458,7 @@ public:
         bool cached = false;           ///< idle, and its sessions still hold `ids`
         double idle_busy = 0;          ///< the busy clock (busy_now) when it last became idle holding `ids`
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
-        bool cvec = true;              ///< the control vector setting `ids` were read with
+        basalt::core::ReadAs cvec;     ///< what `ids` were read with: the control vector setting, (Lapilli) the adapters
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
@@ -561,7 +575,8 @@ public:
     struct SoloBook {
         std::vector<int32_t> live;
         std::vector<ImgKey> live_imgs;
-        bool live_ok = false, cvec = true;
+        bool live_ok = false;
+        basalt::core::ReadAs cvec;
         std::vector<ConvCheckpoint> checks;
     };
     SoloBook* solo_out{};
@@ -582,7 +597,7 @@ public:
         }
     }
     std::vector<ConvCheckpoint>& solo_checks() { return solo_out != nullptr ? solo_out->checks : checks; }
-    bool solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
+    basalt::core::ReadAs solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
     bool solo_busy{};                    ///< a request reads or decodes in the solo session
     double solo_idle_busy{};             ///< the busy clock when the solo conversation last became idle
     double solo_park_noted = -1;         ///< as BSlot::park_noted

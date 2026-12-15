@@ -6,7 +6,7 @@ import json
 import math
 import os
 import re
-import select
+import selectors
 import socket
 import sys
 import threading
@@ -15,6 +15,7 @@ import uuid
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from serve.api import responses as responses_api
@@ -29,6 +30,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
 from serve.engine.process import WakeEvent
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
+from serve.api.lora import CHECK_KEY as LORA_CHECK_KEY, REQUEST_KEY as LORA_KEY, Adapters, LoraError, cannot_apply, kept_mib
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
@@ -70,6 +72,9 @@ NOT_IMPLEMENTED_FAMILIES = (
 )
 
 
+_UNREAD_BACKOFF_S = 0.5                             # wait before re-peeking a socket that still holds unread bytes
+
+
 def unimplemented_family(path: str) -> str | None:
     """The OpenAI family `path` belongs to that this server does not implement, or None.  Segment-wise: `/v1/files`
     answers for `/v1/files/file-1/content` and not for `/v1/filestore`."""
@@ -89,7 +94,11 @@ OWN_PAGE_ROUTES = {
     "/api/totals-reset": "totals can be reset",
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trace": "a trace dump can be written",
+    "/lora-adapters": "the adapters can be changed",            # (Lapilli) serve/api/lora.py
+    "/v1/load_lora_adapter": "the adapters can be changed",
+    "/v1/unload_lora_adapter": "the adapters can be changed",
 }
+NO_ADAPTERS = Adapters([])                     # (Lapilli) what a model without adapters answers a `lora` field with
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
 CAPABILITIES = ["answer_now", "logprobs", "documents"]
@@ -422,15 +431,23 @@ def make_handler(target: Service | Router):
 
         def _watch_client(self, cancel: threading.Event) -> None:
             """Cancel the request when its client hangs up: a readable socket with nothing to read is EOF (the
-            request is fully read, so data is not a hang-up). Uses a socketpair to wake on done/cancel without polling."""
+            request is fully read, so data is not a hang-up). Uses a selector and socketpair to wake on done/cancel
+            without polling, and backs off while unread bytes remain in the receive buffer."""
             done = self.watch_done = WakeEvent()
             sock = self.connection
 
             def watch():
-                wake_r = wake_w = None
+                if done.is_set() or cancel.is_set():
+                    return
+                sel = wake_r = wake_w = None
                 detach_done = detach_cancel = None
+                wake_ready = False
                 try:
                     wake_r, wake_w = socket.socketpair()
+                    sel = selectors.DefaultSelector()
+                    sel.register(wake_r, selectors.EVENT_READ)
+                    wake_ready = True
+                    sel.register(sock, selectors.EVENT_READ)
                     def wake():
                         try:
                             wake_w.send(b"\x00")
@@ -442,39 +459,66 @@ def make_handler(target: Service | Router):
                         cancel.add_callback(wake)
                         detach_cancel = lambda: cancel.remove_callback(wake)
                     while not done.is_set() and not cancel.is_set():
-                        readable, _, _ = select.select([sock, wake_r], [], [])
-                        if wake_r in readable:
+                        events = sel.select()
+                        if any(key.fileobj is wake_r for key, _ in events):
                             return
-                        if sock in readable and sock.recv(1, socket.MSG_PEEK) == b"":
-                            cancel.set()
-                            return
-                except (ConnectionError, TimeoutError):
-                    cancel.set()
+                        if any(key.fileobj is sock for key, _ in events):
+                            try:
+                                peek = sock.recv(1, socket.MSG_PEEK)
+                            except BlockingIOError:
+                                continue
+                            if peek == b"":
+                                if not done.is_set():
+                                    cancel.set()
+                                return
+                            # Unread bytes sit in the receive buffer (trailing data or pipelined request):
+                            # keep watching wake_r while backing off so level-triggered readiness cannot busy-spin.
+                            sel.unregister(sock)
+                            if sel.select(timeout=_UNREAD_BACKOFF_S):
+                                return
+                            if done.is_set() or cancel.is_set():
+                                return
+                            sel.register(sock, selectors.EVENT_READ)
                     return
-                except (OSError, ValueError):
-                    pass
+                except (ConnectionError, TimeoutError):
+                    if not done.is_set():
+                        cancel.set()
+                    return
+                except (OSError, ValueError, TypeError):
+                    if wake_ready:
+                        return
                 finally:
                     if detach_done is not None:
                         detach_done()
                     if detach_cancel is not None:
                         detach_cancel()
+                    if sel is not None:
+                        try:
+                            sel.close()
+                        except OSError:
+                            pass
                     for s in (wake_r, wake_w):
                         if s is not None:
                             try:
                                 s.close()
                             except OSError:
                                 pass
-                # Fallback if socketpair/select is unavailable (e.g. a mock connection without a socket fd)
-                while not done.wait(0.5) and not cancel.is_set():
+                # Fallback if socketpair/selector is unavailable
+                while not cancel.is_set() and not done.wait(_UNREAD_BACKOFF_S):
                     try:
-                        readable, _, _ = select.select([sock], [], [], 0)
-                        gone = bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
+                        with selectors.DefaultSelector() as probe:
+                            probe.register(sock, selectors.EVENT_READ)
+                            readable = bool(probe.select(timeout=0))
+                        gone = readable and sock.recv(1, socket.MSG_PEEK) == b""
+                    except BlockingIOError:
+                        gone = False
                     except (ConnectionError, TimeoutError):
                         gone = True
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, TypeError):
                         return
                     if gone:
-                        cancel.set()
+                        if not done.is_set():
+                            cancel.set()
                         return
 
             threading.Thread(target=watch, daemon=True, name="client-watch").start()
@@ -758,6 +802,16 @@ def make_handler(target: Service | Router):
             elif path == "/props":
                 if self._authorized():
                     self._props()
+            elif path == "/lora-adapters":                   # (Lapilli) llama.cpp's list of the model's adapters
+                if self._authorized():
+                    name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+                    if name is not None:
+                        router.await_model(name)
+                    svc = router.shown() if name is None else router.service_for(name)
+                    if svc is None:
+                        self._json(404, {"error": {"message": "model not found"}})
+                    else:
+                        self._json(200, svc.lora.view() if svc.lora is not None else [])
             elif path == "/slots":
                 if self._authorized():
                     shown = router.shown()
@@ -821,6 +875,8 @@ def make_handler(target: Service | Router):
                 if path == "/api/voice/talk" or path.startswith("/api/voice/talk/"):
                     return self._voice_talk(path[len("/api/voice/talk/"):])
                 req = read_json(self._body(body_limit) or b"{}")
+                if path in ("/lora-adapters", "/v1/load_lora_adapter", "/v1/unload_lora_adapter"):
+                    return self._lora_route(path, req)               # (Lapilli) llama.cpp's body is a list
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path in ("/sleep", "/wake"):
@@ -1127,14 +1183,22 @@ def make_handler(target: Service | Router):
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
-                    self.svc = router.shown()
+                    shown = router.shown()
+                    gone = shown.lora.gone_reason(requested) if getattr(shown, "lora", None) is not None else None
+                    if gone is not None:   # (Lapilli) an adapter's name, taken away since: a 404, never the model alone
+                        return self._gone_adapter(path, gone)
+                    self.svc = shown
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
-                self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
+                # (Lapilli) a name the adapters give the model (--lora-alias) is a served name: the reply says it
+                alias = requested if (isinstance(requested, str) and self.svc.lora is not None
+                                      and requested in self.svc.lora.alias_names()) else None
+                self.svc.request_ctx.alias = alias
+                self.svc.request_ctx.model = alias or self.svc.model  # the served name, never an unknown requested one
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     if path == "/v1/responses":
@@ -1457,6 +1521,13 @@ def make_handler(target: Service | Router):
             self._cors()
             self.end_headers()
 
+        def _gone_adapter(self, path, text):
+            """(Lapilli) 404 for the name of an adapter POST /v1/load_lora_adapter gave and that is gone, in the API's shape."""
+            if path.startswith("/v1/messages"):
+                self._json(404, {"type": "error", "error": {"type": "not_found_error", "message": text}})
+            else:
+                self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
+
         def _unknown_model(self, path, name):
             """404 for a name that serves nothing, or no name where several models are configured, in the shape of the
             API called. A request naming no model reaches here only through `Router.service_for`."""
@@ -1534,6 +1605,7 @@ def make_handler(target: Service | Router):
             with self._beating(req.get("stream"), messages):
                 self.svc.load()
                 req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
+                self._lora_into(req, req)                                  # (Lapilli) and a bad lora
                 ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                      image_access=self._image_access(), fit=req.get("fit_max_tokens") is True,
                                                      cont=cont)
@@ -1726,11 +1798,12 @@ def make_handler(target: Service | Router):
                 raise ResponsesError(str(e), "stop") from None
             self._open_live(responses_api.new_id("resp"), req)
             include = req.get("include") if isinstance(req.get("include"), list) else []
-            asm = self.asm = responses_api.Assembler(req, self.svc.model, 0, names,
+            asm = self.asm = responses_api.Assembler(req, self.svc.reply_name(), 0, names,
                                                      "reasoning.encrypted_content" in include, rid=self.live.id)
             self._take_turn(bool(req.get("stream")), messages=messages)
             with self._beating(req.get("stream")):
                 self.svc.load()
+                self._lora_into(req, req)                              # (Lapilli) a bad lora is a 400 before streaming
             try:
                 with self._beating(req.get("stream"), messages):
                     ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
@@ -1777,10 +1850,73 @@ def make_handler(target: Service | Router):
                 raise ValueError("grammar, grammar_schema: a request cannot hold both tools and a grammar")
             return explicit
 
+        def _lora_route(self, path: str, req) -> None:
+            """(Lapilli) The adapters' routes (serve/api/lora.py): llama.cpp's POST /lora-adapters, the scales for everyone
+            (an adapter its list leaves out goes to 0; running requests keep theirs), and vLLM's POST /v1/load_lora_adapter
+            and /v1/unload_lora_adapter, at the first gap (Service.lora_change). The model: `?model=` (or "model" in an
+            object), else the one shown."""
+            name = (parse_qs(urlsplit(self.path).query).get("model") or [None])[0]
+            if name is None and isinstance(req, dict):
+                name = req.get("model")
+            if name is not None:
+                router.await_model(name)
+            svc = router.shown() if name is None else router.service_for(name)
+            if svc is None:
+                return self._json(404, {"error": {"message": "model not found"}})
+            try:
+                if path == "/lora-adapters":
+                    if svc.lora is None:
+                        raise LoraError("lora: this model has no adapters (--lora, or POST /v1/load_lora_adapter)")
+                    svc.lora.set_scales(req)
+                    return self._json(200, {"success": True})
+                if not isinstance(req, dict):
+                    raise LoraError("send a JSON object")
+                lora_name = req.get("lora_name")
+                replicas = router.replicas_for(svc)          # every engine of the model, at one gap
+                if path == "/v1/load_lora_adapter":
+                    if svc.lora is None:                     # a model started without --lora takes them too
+                        path_of = getattr(svc.engine, "model_path", None)
+                        adapters = Adapters([], folder=(Path(path_of).resolve().parent / "lora") if path_of else None)
+                        for r in replicas:
+                            r.lora = adapters
+                    real = svc.lora.api_path(req.get("lora_path"))
+                    if isinstance(lora_name, str) and router.service_for(lora_name) is not None:
+                        raise LoraError(f"lora: the name {lora_name} is taken", 409)
+                    kept = kept_mib(svc.engine)              # the VRAM the engines keep for adapters: checked now, and at the gap
+                    svc.lora.room_check(lora_name, real, kept)
+                    a, note = svc.lora_change(lambda engines: svc.lora.load(engines, lora_name, real, kept), replicas)
+                    return self._json(200, {"status": "ok", "id": a.number, "name": a.name, "rank": a.rank,
+                                            **({"note": note} if note else {}),
+                                            "message": f"Success: LoRA adapter '{a.name}' added successfully."})
+                if svc.lora is None:
+                    raise LoraError(f"lora: no adapter named {lora_name!r}. Loaded: none", 404)
+                svc.lora.to_unload(lora_name)                # a 404 or a 409 at once, before the wait for a gap
+                a = svc.lora_change(lambda engines: svc.lora.unload(engines, lora_name), replicas)
+                return self._json(200, {"status": "ok", "message": f"Success: LoRA adapter '{a.name}' removed successfully."})
+            except LoraError as e:
+                self._json(e.status, {"error": {"type": "invalid_request_error" if e.status == 400 else "conflict"
+                                                if e.status == 409 else "not_found_error", "message": str(e)}})
+
+        def _lora_into(self, req, sampling: dict) -> None:
+            """(Lapilli) The request's adapters (serve/api/lora.py) into its `sampling`: llama.cpp's `lora` field, else the
+            name it asked for, else the scales for everyone; and what its run checks again. A LoraError (a 400) before any
+            stream; an engine that cannot apply them is judged once it has started."""
+            lora = self.svc.lora
+            if lora is None and req.get("lora") is None:
+                sampling[LORA_KEY], sampling[LORA_CHECK_KEY] = [], None     # a model without adapters, a request without any
+                return
+            mix, check = (lora or NO_ADAPTERS).resolve(req.get("lora"), getattr(self.svc.request_ctx, "alias", None))
+            info = getattr(self.svc.engine, "info", None)
+            why = cannot_apply(info) if mix and isinstance(info, dict) and "context" in info else None
+            if why is not None:
+                raise LoraError(why)
+            sampling[LORA_KEY], sampling[LORA_CHECK_KEY] = mix, check
+
         def _sampling_from_raw(self, req, kobold: bool) -> dict:
             """The raw APIs' sampling fields into the engine's sampling dict; checked_sampling validates it.
             `kobold` adds the KoboldCpp/Horde field names (rep_pen, max_length as max_tokens elsewhere...)."""
             s = {}
+            self._lora_into(req, s)                                # (Lapilli) the adapters, as on the chat routes
             g = req.get
             for k in ("temperature", "top_p", "min_p", "top_k", "presence_penalty", "frequency_penalty",
                       "repetition_penalty", "penalty_last_n", "seed", "tfs", "typical", "top_a",
@@ -1877,7 +2013,7 @@ def make_handler(target: Service | Router):
 
             def chunk(text_piece, finish=None):
                 return {"id": self.live.id, "object": "text_completion.chunk", "created": int(time.time()),
-                        "model": self.svc.model,
+                        "model": self.svc.reply_name(),
                         "choices": [{"index": 0, "text": text_piece or "", "finish_reason": finish}]}
 
             if not stream:
@@ -1891,7 +2027,7 @@ def make_handler(target: Service | Router):
                 stop_hit = d.get("stop_sequence")
                 body_text = prompt + full + suffix if echo and suffix else (prompt + full if echo else full)
                 out = {"id": self.live.id, "object": "text_completion", "created": int(time.time()),
-                       "model": self.svc.model,
+                       "model": self.svc.reply_name(),
                        "choices": [{"index": 0, "text": body_text, "finish_reason": finish_reason(d["finish"]),
                                     "stop_reason": stop_hit}],
                        "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
@@ -2051,6 +2187,7 @@ def make_handler(target: Service | Router):
             self._take_turn(bool(req.get("stream")), messages=messages)
             with self._beating(req.get("stream"), messages):
                 self.svc.load()
+                self._lora_into(req, req)                              # (Lapilli) a bad lora is a 400 before streaming
                 ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                      image_access=self._image_access(), fit=req.get("fit_max_tokens") is True)
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))

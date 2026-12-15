@@ -22,7 +22,9 @@ ENTRY_KEYS = {"model", "alias", "gpu", "gpu-mode", "gpu-share", "vision", "visio
               "max-context", "kv", "temperature", "top-p", "top-k", "min-p", "presence-penalty",
               "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "reasoning-effort",
               "reasoning-budget-tokens", "thinking-loop-tokens", "thinking-max-codeblocks", "answer-room", "grammar", "fit-max-tokens",
-              "video-max-tokens"}
+              "video-max-tokens",
+              # (Lapilli) LoRA adapters and the names they give the model (docs/lora.md)
+              "lora", "lora-scaled", "lora-alias", "lora-init-without-apply", "lora-text-only"}
 # server options that apply per model and leave "server"
 MODEL_OPTIONS = ENTRY_KEYS | {"idle-sleep", "idle-unload", "min-free-vram-mib"}
 

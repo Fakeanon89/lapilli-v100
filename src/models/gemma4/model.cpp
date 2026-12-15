@@ -13,6 +13,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/lora/adapter.hpp"
 #include "basalt/kernels/head_index_build.hpp"   // (Lapilli, V100)
 #include "basalt/core/mapped_table.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -480,7 +481,8 @@ model::Result Gemma4Model::plan(const model::LoadRequest& req, core::LoadPlan& r
     program::log_vram_reserve("basalt gemma4", reserve);
     const uint64_t asked = (uint64_t) reserve.mib * kMiB;
     card_spare_ = asked > vision_modules ? asked - vision_modules : 0;   // [vision]
-    const uint64_t spare = card_spare_ + vision_room;
+    const uint64_t spare = card_spare_ + vision_room + ((uint64_t) req.lora_vram_mib << 20);   // (Lapilli) the adapters' tables
+    lora_room_ = req.lora_vram_mib > 0;
     const uint64_t n_sess = (uint64_t) std::max(req.sessions, 1);
     // the experts' least: top-k slots in every layer and a prompt's staging of every expert (two layers' worth)
     const ExpertRoom room = expert_room();
@@ -689,6 +691,24 @@ void Gemma4Model::refill() {
                            err.c_str());
         std::abort();
     }
+}
+
+// (Lapilli) adapters (lora.hpp): placed and dropped between requests, on the main card
+void Gemma4Model::lora_model(basalt::lora::Model& out) const { Gemma4Lora::sites(geo(), out); }
+
+model::Result Gemma4Model::lora_load(int number, const basalt::lora::Fitted& fitted, uint64_t fingerprint) {
+    (void) fingerprint;   // the engine keys the conversations by it; the tables are what the model needs
+    core::OnDevice on(device());
+    std::string err;
+    if (!lora_.load(number, fitted, geo(), err)) return {model::Status::Refused, err};
+    return {};
+}
+
+model::Result Gemma4Model::lora_drop(int number) {
+    core::OnDevice on(device());
+    std::string err;
+    if (!lora_.drop(number, err)) return {model::Status::Error, err};
+    return {};
 }
 
 }  // namespace basalt::models::gemma4

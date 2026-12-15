@@ -382,7 +382,7 @@ void full_session(int fmt, int mode, int experts) {
             check(src.bytes()>0 && direct.write(src,err),"write from the session");
             check(direct.queued_bytes()==0,"a write from the session queues no image");
             std::vector<int32_t> p=ids; p.push_back(1);
-            const auto m=direct.best(p.data(),p.size(),images,true);
+            const auto m=direct.best(p.data(),p.size(),images,read_as(true));
             check(m.tokens==(int64_t)ids.size(),"the written conversation matches");
             SavedConversation loaded;
             check(direct.load(m,loaded,err),"whole-image read of the session's write");

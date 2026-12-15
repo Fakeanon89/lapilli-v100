@@ -24,7 +24,7 @@ TOOLS = ("tools/tokenizer.py", "tools/model_file.py", "tools/migrations/config_v
          # and Tinfield with it (serve/models_install.py)
          "tools/gguf_reader.py", "tools/gguf_writer.py", "tools/ggufq.py")
 FILES = ("requirements.txt", "LICENSE", "THIRD_PARTY_LICENSES", "README.md")
-TREES = ("serve", "data/profiles", "data/draft-vocab", "data/bench", "docs", "tools/convert")
+TREES = ("serve", "data/profiles", "data/draft-vocab", "data/bench", "data/lora", "docs", "tools/convert")   # (Lapilli) data/lora: the adapters' names
 SKIP_DIRS = {"__pycache__", "tests", "img", "community", "assets"}   # docs/img, docs/community, docs/assets are web-only
 SKIP_SUFFIXES = (".pyc",)
 

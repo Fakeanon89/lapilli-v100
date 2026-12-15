@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/core/conversation_buffer.hpp"
+#include "basalt/core/read_as.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -406,7 +407,7 @@ struct SavedConversation {
     ConversationCheckpoint live;
     std::vector<ConversationCheckpoint> checkpoints;
     std::vector<ConversationKv> kv; // main layers followed by the draft layer
-    bool cvec = true;
+    ReadAs cvec;   ///< what its cells were written with (the control vector, the adapters)
     /// an idle batch slot's conversation moved out of VRAM (ConversationCache::put_slot): outside the byte budget
     bool from_slot = false;
     bool recycle_segments = false; // an untiered park with an interchangeable fresh-capture layout
@@ -592,7 +593,7 @@ public:
     }
 
     template<class Token>
-    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec) const {
+    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, const ReadAs& cvec) const {
         Match best;
         // Ties prefer the most recently parked branch. The caller prefers its
         // already-active state when that offers the same prefix length.
@@ -612,7 +613,7 @@ public:
     /// Index of a budgeted park that can restore the outgoing conversation and its checkpoints.
     /// A longer image needs a checkpoint at the exact live boundary; matching a slice of its tokens is not enough.
     std::optional<size_t> covers_park(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                                     const std::vector<ConversationCheckpoint>& checkpoints, bool cvec) const {
+                                     const std::vector<ConversationCheckpoint>& checkpoints, const ReadAs& cvec) const {
         if (ids.empty()) return std::nullopt;
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
@@ -630,7 +631,7 @@ public:
 
     /// Re-park the image found by covers_park without copying its payload or losing its hits.
     size_t refresh_park(size_t index, const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                        const std::vector<ConversationCheckpoint>& checkpoints, bool cvec) {
+                        const std::vector<ConversationCheckpoint>& checkpoints, const ReadAs& cvec) {
         const auto at = entries_.begin() + (std::ptrdiff_t) index;
         std::rotate(at, at + 1, entries_.end());
         auto& newest = entries_.back();
@@ -640,7 +641,7 @@ public:
 
     /// (Lapilli) fn(tokens) for every conversation kept with this steering and no picture, the last one kept first.
     template <class Fn>
-    void each_text(bool cvec, Fn fn) const {
+    void each_text(const ReadAs& cvec, Fn fn) const {
         for (size_t i = entries_.size(); i-- > 0;)
             if (entries_[i].cvec == cvec && entries_[i].live.imgs.empty()) fn(entries_[i].live.ids);
     }
@@ -756,7 +757,7 @@ public:
     // checkpoints, or whose deepest checkpoint the outgoing chain does not hold (another conversation that only
     // shares the system prompt's root with it), is kept. keep_newest preserves the image being re-parked.
     size_t drop_superseded(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                           const std::vector<ConversationCheckpoint>& checkpoints, bool cvec,
+                           const std::vector<ConversationCheckpoint>& checkpoints, const ReadAs& cvec,
                            size_t recycle_limit = 0, bool keep_newest = false) {
         auto held = [&](const ConversationCheckpoint& c) {
             if (c.ids == ids && c.imgs == images) return true;
@@ -838,11 +839,17 @@ private:
         if (range_lock_ == nullptr) return;
         if (on) {
             const size_t cap = cap_of_ ? cap_of_() : 0;   // what the tier may hold locked, as the machine stands
+            bool refused = false;
             each_kv_range(e, [&](const void* p, size_t n) {
-                if (locked_ >= cap) return;
+                if (refused || locked_ >= cap) return;
                 const size_t ask = std::min(n, cap - locked_);
                 const size_t got = range_lock_->lock(p, ask);
-                if (got == 0) return;
+                if (got == 0) {
+                    // The OS refused to lock any bytes; stop asking for the rest of this park so a refusal
+                    // does not repeat the failing syscall for every chunk.
+                    refused = true;
+                    return;
+                }
                 locked_ranges_[p] = got;
                 locked_ += got;
             });

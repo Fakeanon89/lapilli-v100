@@ -350,6 +350,8 @@ conversation's own tokens.
   [direct
   link](https://huggingface.co/jesdga/Gemma-4-Basalt/resolve/aec7c37c4ed2c0066d56d8597aa064f0114c81e6/Gemma-4-26B-A4B-it-NVFP4-F8.basalt)
 - **Needs**: one V100 32 GB
+- **LoRA adapters**: GGUF or PEFT, with llama.cpp's options and request field, a second model name for the model with its
+  adapter: [docs/lora.md](docs/lora.md)
 
 ```bat
 hf download jesdga/Gemma-4-Basalt Gemma-4-26B-A4B-it-NVFP4-F8.basalt --revision aec7c37c4ed2c0066d56d8597aa064f0114c81e6 --local-dir models

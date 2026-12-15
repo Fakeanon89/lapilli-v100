@@ -158,6 +158,33 @@ python3 tools/quality_suite/score.py ref.safetensors test.bin [--role assistant|
 
 `project` writes, per requested row, the log-probability of every stored id, the leftover and the argmax over the full vocabulary.
 
+## With a LoRA adapter
+
+`llama_project` takes llama.cpp's adapter options in every mode: `--lora FILE` (scale 1) and `--lora-scaled FILE:SCALE`, repeatable
+and comma-separated; the scale starts after the last colon, so `C:\lora\a.gguf:0.5` works. Every model it loads takes them through
+llama.cpp's own adapter path; a scale of 0 leaves an adapter out, as llama.cpp does. It needs a llama.cpp with
+`llama_set_adapters_lora`.
+
+To compare Basalt and llama.cpp with the same adapter, both are scored against llama.cpp's own distributions, without and with the
+adapter: `llama_project reference` writes, for every requested row, the model's likeliest ids cut as `extract.py` cuts vLLM's
+(down to a cumulative probability of 1 - 1e-6, at most 256, the rest as the leftover), and `llama_ref.py` makes a reference file of
+it, with the conversations and rows of the reference the request came from.
+
+```sh
+python3 tools/quality_suite/make_req.py ref.safetensors req.bin [--smoke]
+llama_project reference MODEL-BF16.gguf req.bin base.bin 99 2048
+llama_project reference MODEL-BF16.gguf req.bin lora.bin 99 2048 --lora ADAPTER.gguf
+python3 tools/quality_suite/llama_ref.py ref.safetensors base.bin ref-base.safetensors --model-name "MODEL BF16, llama.cpp COMMIT" [--smoke]
+python3 tools/quality_suite/llama_ref.py ref.safetensors lora.bin ref-lora.safetensors --model-name "MODEL BF16 + ADAPTER at 1, llama.cpp COMMIT" [--smoke]
+basalt-bench --model PACK.basalt --quality ref-base.safetensors
+basalt-bench --model PACK.basalt --quality ref-lora.safetensors --lora ADAPTER.gguf --lora-scale 1
+```
+
+`basalt-bench --lora FILE` places the adapter in every engine it starts (the speed fixtures, `--quality`, `--kld`) and runs every
+request with it at `--lora-scale` (default 1); `basalt_score.py` takes the same `--lora` and `--lora-scale`. The adapted KLD and
+top-1 should match the unadapted ones within the error bar. The wikitext gate works the same way: make the base with
+`llama-perplexity ... --kl-divergence-base FILE --lora ADAPTER.gguf`, then `basalt-bench --kld --kld-base FILE --lora ADAPTER.gguf`.
+
 ## Paired A/B
 
 ```sh

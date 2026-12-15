@@ -312,6 +312,11 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_window_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_window_rows_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_window_rows_test COMMAND qwen4exp_window_rows_test)
+  # layer-split post-cache VRAM budget, slot clamping, min borrowable cache and prompt OOM advice (host only)
+  add_executable(qwen4exp_split_budget_test tests/models/qwen4exp/load/split_budget_test.cpp)
+  target_include_directories(qwen4exp_split_budget_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_split_budget_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_split_budget_test COMMAND qwen4exp_split_budget_test)
   # the geometry a pack's metadata states: the two shapes, the refusals and the knobs (host only)
   add_executable(qwen4exp_meta_test tests/models/qwen4exp/meta_test.cpp)
   target_include_directories(qwen4exp_meta_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -328,6 +333,10 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_dflash2_checks_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_dflash2_checks_test PRIVATE model_file artifact warnings)
   basalt_cpu_test(NAME qwen4exp_dflash2_checks_test COMMAND qwen4exp_dflash2_checks_test)
+  add_executable(qwen4exp_dflash2_proposal_test tests/models/qwen4exp/dflash2_proposal_test.cpp)
+  target_include_directories(qwen4exp_dflash2_proposal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+  target_link_libraries(qwen4exp_dflash2_proposal_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_dflash2_proposal_test COMMAND qwen4exp_dflash2_proposal_test)
   # the host bytes a server locks after the expert cache is sized: the experts' RAM copy and the checkpoint pool (host only)
   add_executable(qwen4exp_pin_plan_test tests/models/qwen4exp/pin_plan_test.cpp)
   target_include_directories(qwen4exp_pin_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -415,15 +424,21 @@ target_include_directories(gemma4_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc
 target_link_libraries(gemma4_kernels PUBLIC ${_gpu_runtime_target})
 add_library(model_gemma4 STATIC src/models/gemma4/adapter.cpp src/models/gemma4/pack.cpp src/models/gemma4/model.cpp
   src/models/gemma4/prompt.cpp src/models/gemma4/session.cpp src/models/gemma4/vision.cpp src/models/gemma4/vision_encoder.cpp
-  src/models/gemma4/experts.cpp)
+  src/models/gemma4/experts.cpp src/models/gemma4/lora.cpp)
 target_include_directories(model_gemma4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(model_gemma4 PUBLIC model engine_session gemma4_kernels expert_tier tiers kernels kernels_cpu head_index window_gemm prefill_fp8 prefill_fp4 prefill_mxfp8 prefill_q8 core
-  vision_cuda ${_gpu_runtime_target})
+  vision_cuda lora lora_kernels ${_gpu_runtime_target})
 if(BUILD_TESTING)
   add_executable(gemma4_kernels_parity src/models/gemma4/kernels/kernels_parity.cpp)
   target_include_directories(gemma4_kernels_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(gemma4_kernels_parity PRIVATE gemma4_kernels kernels prefill_mxfp8 ${_gpu_runtime_target})
   basalt_gpu_test(NAME gemma4_kernels_parity COMMAND gemma4_kernels_parity)
+  # (Lapilli) Gemma 4's adapters on the attention's output: placed from an adapter's pairs, against FP64 (lora.hpp)
+  add_executable(gemma4_lora_test tests/models/gemma4_lora_test.cpp src/models/gemma4/lora.cpp)
+  target_include_directories(gemma4_lora_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+  target_link_libraries(gemma4_lora_test PRIVATE lora lora_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME gemma4_lora_test COMMAND gemma4_lora_test)
+  set_tests_properties(gemma4_lora_test PROPERTIES SKIP_RETURN_CODE 77)
   # (Lapilli, v0.13) the attention over a cache laid out as the KV pool lays it out: the V100's kernels read it
   add_executable(gemma4_pool_parity src/models/gemma4/kernels/pool_parity.cpp)
   target_link_libraries(gemma4_pool_parity PRIVATE gemma4_kernels kernels prefill_mxfp8 ${_gpu_runtime_target})
@@ -799,6 +814,13 @@ target_link_libraries(basalt-dequant PRIVATE artifact)
 basalt_embed_manifest(basalt-dequant)
 # this file is nothing but the CLI entry point, and its inherited guard spells that as a "selftest"
 target_compile_definitions(basalt-dequant PRIVATE DEQUANT_SELFTEST)
+
+# ---- LoRA adapters: a GGUF or PEFT adapter read, checked and fitted to a model's matrices (host only; the names of
+# data/lora/names.json, which tools/lora/names.py takes from the converters)
+add_library(lora STATIC src/lora/common.cpp src/lora/safetensors.cpp src/lora/names.cpp src/lora/peft.cpp src/lora/gguf.cpp
+                        src/lora/read.cpp src/lora/fit.cpp src/lora/pack.cpp)
+target_include_directories(lora PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(lora PUBLIC artifact platform warnings)
 if(BUILD_TESTING)
   # the reader refuses a duplicate tensor name at open, naming it (a synthetic GGUF: no model, no GPU)
   add_executable(gguf_reader_test tests/artifact/gguf_reader_test.cpp)
@@ -1038,6 +1060,10 @@ set_target_properties(kernels_tile PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_A
 target_include_directories(kernels_tile PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kernels_tile PUBLIC core ${_gpu_runtime_target})
 target_link_libraries(kernels PUBLIC core artifact kernels_tile)
+# (Lapilli) the LoRA kernels: adapters' B (A x) added to a product's output rows, a mix of adapters a row (no model calls them yet)
+add_library(lora_kernels STATIC src/kernels/cuda/lora.cu)
+target_include_directories(lora_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(lora_kernels PUBLIC ${_gpu_runtime_target} warnings)
 # (Lapilli, V100) the index a drafter's picks come from, built once at load through cuBLAS
 add_library(head_index STATIC src/kernels/head_index_build.cpp src/kernels/head_recent.cpp)
 target_include_directories(head_index PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
@@ -1267,11 +1293,12 @@ add_library(serve_shared STATIC src/program/serve/commands.cpp
             src/program/serve/request_prefill.cpp
             src/program/serve/request_restore.cpp
             src/program/serve/prompt_handles.cpp
+            src/program/serve/lora_book.cpp
             src/program/serve/session_engine.cpp
             src/program/cli/tokens.cpp
             src/program/cli/help.cpp)
 target_include_directories(serve_shared PUBLIC include PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
-target_link_libraries(serve_shared PUBLIC tiers model engine_session grammar tokenizer spec trace_recorder ${_gpu_runtime_target})
+target_link_libraries(serve_shared PUBLIC tiers model engine_session grammar tokenizer spec trace_recorder lora ${_gpu_runtime_target})
 
 add_executable(basalt src/program/generate.cpp
                        src/program/generate/adapter.cpp
@@ -1556,6 +1583,12 @@ target_include_directories(route_tail_skip_parity PRIVATE ${_gpu_include_directo
 target_link_libraries(route_tail_skip_parity PRIVATE kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME route_tail_skip_parity COMMAND route_tail_skip_parity)
 set_tests_properties(route_tail_skip_parity PROPERTIES SKIP_RETURN_CODE 77)
+# (Lapilli) the LoRA kernels against FP64, and a row's bits alone and in windows of 2 to 300 rows (GPU, synthetic, no model;
+# --bench times them at Gemma 4's o, rank 8, and at large ranks)
+add_executable(lora_parity tests/kernels/lora_parity.cpp)
+target_link_libraries(lora_parity PRIVATE lora_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME lora_parity COMMAND lora_parity)
+set_tests_properties(lora_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 if(BASALT_BUILD_BENCH)
   add_executable(dense_window_bench tests/kernels/dense_window_bench.cpp)
   target_link_libraries(dense_window_bench PRIVATE kernels mmq ${_gpu_runtime_target})
@@ -1701,6 +1734,8 @@ basalt_embed_manifest(community_row_test)
 basalt_cpu_test(NAME community_row_test COMMAND community_row_test)
 set_tests_properties(community_row_test PROPERTIES TIMEOUT 60)
 if(Python3_Interpreter_FOUND)
+  # data/lora/names.json says what the converters' tables say (tools/lora/names.py reads their syntax trees)
+  basalt_cpu_test(NAME lora_names_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/lora/names.py --check)
   if(BASALT_MODEL_QWEN4EXP)
   basalt_gpu_test(NAME generate_prompt_test
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/generate_prompt_test.py
@@ -1794,6 +1829,17 @@ if(NOT _iq_python STREQUAL "")
   set_tests_properties(iq_parity_fixtures PROPERTIES FIXTURES_SETUP iq_fixture_data SKIP_RETURN_CODE 3)
   basalt_gpu_test(NAME iq_parity COMMAND iq_parity ${CMAKE_CURRENT_BINARY_DIR}/iq_fixture)
   set_tests_properties(iq_parity PROPERTIES FIXTURES_REQUIRED iq_fixture_data SKIP_RETURN_CODE 3)
+  # the LoRA readers and their fit on synthetic adapters (tools/lora/synthetic.py writes them into the build folder): the
+  # same adapter as PEFT and as GGUF, every refusal, files cut short and changed (no GPU, no download)
+  basalt_cpu_test(NAME lora_fixtures
+           COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tools/lora/synthetic.py --out ${CMAKE_CURRENT_BINARY_DIR}/lora_fixture)
+  set_tests_properties(lora_fixtures PROPERTIES FIXTURES_SETUP lora_fixture_data)
+  add_executable(lora_reader_test tests/lora/lora_reader_test.cpp)
+  target_link_libraries(lora_reader_test PRIVATE lora)
+  basalt_embed_manifest(lora_reader_test)
+  basalt_cpu_test(NAME lora_reader_test COMMAND lora_reader_test ${CMAKE_CURRENT_BINARY_DIR}/lora_fixture
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/lora/names.json)
+  set_tests_properties(lora_reader_test PROPERTIES FIXTURES_REQUIRED lora_fixture_data TIMEOUT 300)
   # the converter's own tests (the checkpoint repack, the pack sections, the requantizers): plain unittest, host only
   basalt_cpu_test(NAME convert_tests COMMAND ${_iq_python} -m unittest discover -s tools/convert -p "test_*.py"
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -2129,7 +2175,7 @@ endif()
 # INT8 KV storage vs a host reference and vs the FP16 path (GPU, synthetic, no model).
 add_executable(kv_q8_parity tests/models/qwen4exp/kernels/kv_q8_parity.cpp)
 target_include_directories(kv_q8_parity PRIVATE ${_gpu_include_directories})
-target_link_libraries(kv_q8_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+target_link_libraries(kv_q8_parity PRIVATE model_qwen4exp_kernels model_qwen4exp_prefill ${_gpu_runtime_target})
 basalt_gpu_test(NAME kv_q8_parity COMMAND kv_q8_parity)
 
 # Decode attention for a few queries vs qsa_decode_attn_batch + the gate, bitwise (GPU, synthetic, no model).
@@ -2603,6 +2649,15 @@ target_link_libraries(park_prompt_drain_order_test PRIVATE warnings Threads::Thr
 basalt_embed_manifest(park_prompt_drain_order_test)
 basalt_cpu_test(NAME park_prompt_drain_order_test COMMAND park_prompt_drain_order_test)
 set_tests_properties(park_prompt_drain_order_test PROPERTIES TIMEOUT 120 PROCESSORS 4)
+
+# A stdlib mirror of the serving core's split-pipeline teardown ordering: the real pipe is TU-local and
+# SessionRuntime needs a loaded model plus two cards, so the test re-creates the ownership graph itself.
+# No engine link, no GPU.
+add_executable(split_pipe_teardown_order_test tests/concurrency/split_pipe_teardown_order_test.cpp)
+target_link_libraries(split_pipe_teardown_order_test PRIVATE warnings Threads::Threads)
+basalt_embed_manifest(split_pipe_teardown_order_test)
+basalt_cpu_test(NAME split_pipe_teardown_order_test COMMAND split_pipe_teardown_order_test)
+set_tests_properties(split_pipe_teardown_order_test PROPERTIES TIMEOUT 120 PROCESSORS 4)
 
 if(BASALT_MODEL_QWEN4EXP)
 # the n-gram table read straight from the SSD. The selftest needs only the CPU and a temp file.
