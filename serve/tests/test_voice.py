@@ -379,8 +379,9 @@ class Running(Case):
         v.change({"on": True, "language": "fr"})
         log = io.StringIO()
         with mock.patch.dict(os.environ, {"FAKE_SPEECH_STIFLED": "1"}), contextlib.redirect_stdout(log):
+            # the ear that hears it, started first as hear() does: its restart with one thread may end before hear() returns
+            first = v.ear()
             self.assertEqual(v.hear(sound(1.0, 900), "fr")["text"], "1.0 s fr.")      # written all the same
-            first = v.ear_now[2]
             for _ in range(200):
                 if v.ear_now and v.ear_now[2] is not first:
                     break

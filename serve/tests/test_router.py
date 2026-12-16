@@ -139,6 +139,12 @@ class Base(unittest.TestCase):
         t.start()
         return t
 
+    def idle(self):
+        """No request counted as running. The server counts one as ended only after its answer is sent (handler._end_request,
+        then Router.leave): a test that unloads a model right after an answer waits for this, or it may be told "busy"."""
+        with self.router.cv:
+            return self.router.running == 0
+
     def wait_until(self, what, timeout=10.0):
         end = time.time() + timeout
         while time.time() < end:
@@ -280,6 +286,7 @@ class PoolRouting(Base):
         self.assertFalse(self.engines["A"].alive())
         self.engines["A replica"].fail = None
         self.assertEqual(self.chat("A")[0], 200)
+        self.wait_until(self.idle)                                  # the answer read: the request is still counted a moment
         self.assertEqual(self.post("/v1/unload", {"model": "A"})[0], 200)
         self.assertFalse(any(self.engines[name].alive() for name in ("A", "A replica")))
 

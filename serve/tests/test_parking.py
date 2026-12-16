@@ -296,6 +296,7 @@ class Parking(Base):
         self.assertEqual(self.chat("A")[0], 200)
         self.assertEqual(self.chat("B")[0], 200)
         self.assertIs(self.router.current, self.svcs["B"])
+        self.wait_until(self.idle)                                  # the answer read: the request is still counted a moment
         status, body = self.post("/v1/unload", {"model": "B"})
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body)["status"], "unloaded")
@@ -308,6 +309,7 @@ class Parking(Base):
         self.assertEqual(self.chat("C")[0], 200)
         self.assertIs(self.router.current, self.svcs["C"])
         self.assertEqual(self.events.count(("end", "B")), 1)
+        self.wait_until(self.idle)
         status, body = self.post("/unload", {})
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body)["status"], "unloaded")
