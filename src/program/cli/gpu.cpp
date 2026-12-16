@@ -41,9 +41,7 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
         const size_t named = spec.kind == bp::GpuSpec::Kind::List ? spec.list.size()
                              : spec.kind == bp::GpuSpec::Kind::All ? visible.size() : 1;
         const bp::GpuMode picked = bp::default_gpu_mode(mode, named, adapter->gpu_modes());
-        if (picked != mode)
-            default_note = "gpu-mode peer: the default with " + std::to_string(named) + " cards for " + o.model_name +
-                           " (its experts on the cards after the main one, as Lapilli v0.7); gpu-mode sets it";
+        if (picked != mode) default_note = bp::default_gpu_mode_note(named, o.model_name, o.arch);
         mode = picked;
     }
     bp::GpuChoice choice = bp::choose_gpus(spec, mode, o.gpu_share, visible, known);

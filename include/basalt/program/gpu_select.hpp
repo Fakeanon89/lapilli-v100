@@ -86,6 +86,11 @@ struct GpuModes {
 /// choice then asks for a mode).
 GpuMode default_gpu_mode(GpuMode mode, size_t named, const GpuModes& modes);
 
+/// (Lapilli) The start's line when default_gpu_mode picked peer for `named` cards. It names the model as the registry does
+/// (`model`, the community rows' name) and, for a pack the registry does not know, by its architecture (`arch`, the name the
+/// engine's own lines give it), never with a blank.
+std::string default_gpu_mode_note(size_t named, const std::string& model, const std::string& arch);
+
 /// Empty when `model` runs the choice's mode on that many cards of `visible`; else the refusal naming the model and the
 /// modes it runs, or the peer card its peer kernels are not built for.
 std::string check_gpu_modes(const GpuChoice& choice, const std::string& model, const GpuModes& modes,

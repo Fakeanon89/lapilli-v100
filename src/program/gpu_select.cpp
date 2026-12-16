@@ -191,6 +191,13 @@ GpuMode default_gpu_mode(GpuMode mode, size_t named, const GpuModes& modes) {
     return mode == GpuMode::One && named >= 2 && modes.peer_default ? GpuMode::Peer : mode;
 }
 
+std::string default_gpu_mode_note(size_t named, const std::string& model, const std::string& arch) {
+    // (v0.16) a pack the registry does not know (a variant whose expert count no row has) keeps its architecture's name,
+    // the one the engine's other start lines give it; a registry name stays the community rows' own
+    return "gpu-mode peer: the default with " + std::to_string(named) + " cards for " + (model.empty() ? arch : model) +
+           " (its experts on the cards after the main one, as Lapilli v0.7); gpu-mode sets it";
+}
+
 bool gpu_cards_alike(const GpuCard& a, const GpuCard& b) {
     const auto near = [](double x, double y) { return x <= 0 || y <= 0 || std::fabs(x - y) <= 0.10 * std::max(x, y); };
     return near(a.mem_gbps, b.mem_gbps) && near((double) a.vram, (double) b.vram);

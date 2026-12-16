@@ -184,6 +184,15 @@ int main() {
             CHECK(default_gpu_mode(GpuMode::One, 2, dense) == GpuMode::One);      // a dense model still asks for one
             CHECK(default_gpu_mode(GpuMode::One, 2, hy4) == GpuMode::One);        // upstream's rows: no default
             CHECK(default_gpu_mode(GpuMode::Split, 2, flash_tier) == GpuMode::Split);   // a mode given stays
+            // (v0.16) its line names the model: the registry's name, else the architecture's, never a blank. The catalog's packs
+            // that run peer by default, as startup.cpp names them (identity.model when the registry knows the shape, else
+            // empty): Flash-Next and Tinfield-1 (a fine-tune of the same shape, known as Qwen3.8-Flash-Next), Hy4-flash, and the
+            // DeepSeek-V4.1-Flash 1017 Coder, whose 192 experts a layer match no registry row (its other start lines say "deepseek41").
+            const std::string tail = " (its experts on the cards after the main one, as Lapilli v0.7); gpu-mode sets it";
+            CHECK_STR(default_gpu_mode_note(2, "Qwen3.8-Flash-Next", "qwen4exp"), "gpu-mode peer: the default with 2 cards for Qwen3.8-Flash-Next" + tail);
+            CHECK_STR(default_gpu_mode_note(2, "Hy4-flash", "hy4flash"), "gpu-mode peer: the default with 2 cards for Hy4-flash" + tail);
+            CHECK_STR(default_gpu_mode_note(2, "", "deepseek41"), "gpu-mode peer: the default with 2 cards for deepseek41" + tail);
+            CHECK_STR(default_gpu_mode_note(4, "", "qwen4exp"), "gpu-mode peer: the default with 4 cards for qwen4exp" + tail);
             CHECK_STR(check_gpu_modes(pick("0,1", v, "peer"), "Hy4-flash", tier), "");
             // two cards alike: bandwidth and memory within 10 % (an unknown value matches)
             CHECK(gpu_cards_alike(v[1], v[2]));
