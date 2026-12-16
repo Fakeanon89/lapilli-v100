@@ -1,7 +1,10 @@
 """(Lapilli, v0.14, the voice) The companions as processes: started, ready, used, stopped, and what is said when one dies. The
 programs are stand-ins that answer what the real ones answered (fixtures/voice); the listening companion is the real one, with a
 stand-in for its ONNX packages."""
+import contextlib
+import io
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -280,6 +283,46 @@ class Pocket(Case):
         self.addCleanup(p.stop)
         with self.assertRaisesRegex(K.CompanionError, "stopped"):
             p.start("nobody")
+        self.assertEqual(self.starts(), 1)                                   # another end than a port taken: said at once, not tried again
+
+    def starts(self) -> int:
+        """How many times pocket-tts was started: the line Process._spawn writes before each start."""
+        lines = (self.dir / "p.log").read_text(encoding="utf-8", errors="replace").splitlines()
+        return sum(1 for x in lines if x.startswith("--- ") and x.endswith(" pocket-tts"))
+
+    def taken(self):
+        """Another program's port, as the first ones free_port() gives: free when free_port() looked, taken before pocket-tts binds it."""
+        other = socket.socket()
+        self.addCleanup(other.close)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):                           # Windows: no program may bind it beside this one
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        other.bind(("127.0.0.1", 0))
+        other.listen(1)
+        return other.getsockname()[1]
+
+    def test_a_port_taken_meanwhile(self):
+        """free_port() closes the port it found before pocket-tts binds it. Taken meanwhile, pocket-tts stops at once (its last line
+        "ERROR: Address already in use (os error 98)"): it starts again on another port, and the server's log says both."""
+        taken, real = self.taken(), K.free_port
+        given = iter([taken])
+        with mock.patch.object(K, "free_port", side_effect=lambda: next(given, None) or real()), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            p = self.started(self.server(), "estelle")
+        self.assertNotEqual(p.port, taken)
+        self.assertEqual(len(b"".join(p.say("un deux"))), (3 + 2 + 8) * 3840)       # the voice answers, on the second port
+        self.assertIn(f"[server] voice: pocket-tts: port {taken} was taken by another program, it starts again on port {p.port}", said.getvalue())
+        self.assertEqual(self.starts(), 2)
+
+    def test_three_ports_taken(self):
+        """Three times at most: then the end is said as it is."""
+        taken = self.taken()
+        p = self.server()
+        self.addCleanup(p.stop)
+        with mock.patch.object(K, "free_port", return_value=taken), contextlib.redirect_stdout(io.StringIO()) as said:
+            with self.assertRaisesRegex(K.CompanionError, r"pocket-tts stopped \(exit code 1\): ERROR: Address already in use"):
+                p.start("estelle")
+        self.assertEqual(self.starts(), 3)
+        self.assertEqual(said.getvalue().count("was taken by another program"), 2)
 
 
 class Wav(unittest.TestCase):

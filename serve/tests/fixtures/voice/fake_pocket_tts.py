@@ -1,6 +1,8 @@
 """A stand-in for Kyutai's pocket-tts serve: what the real one answers (3.3.0, recorded 2026-12-12): a chunked WAV whose header
 leaves first and says a length of 2e9, then 80 ms of sound a chunk, the sentence between 0.24 s of silence and 0.64 s; one
-request at a time; a client that leaves stops it. Here a word is one chunk: the first at 3000, the second at 3010, and so on."""
+request at a time; a client that leaves stops it. Here a word is one chunk: the first at 3000, the second at 3010, and so on.
+On a port another program holds, it stops as the real one does (its Linux build, measured 2026-12-16): its last line
+"ERROR: Address already in use (os error 98)", exit code 1."""
 import argparse
 import json
 import os
@@ -65,4 +67,9 @@ class H(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-ThreadingHTTPServer((a.host, a.port), H).serve_forever()
+try:
+    server = ThreadingHTTPServer((a.host, a.port), H)
+except OSError as e:
+    print(f"ERROR: Address already in use (os error {e.errno})" if e.errno in (98, 48, 10048) else f"ERROR: {e}", file=sys.stderr, flush=True)
+    sys.exit(1)
+server.serve_forever()

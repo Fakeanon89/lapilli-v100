@@ -5,7 +5,7 @@ voice conversation needs it and stopped with the server however it ends (serve/e
                  microphone; its own Python, its own pipes, no port;
   Speech         speech.cpp, one model a process: the ear, or Qwen3-TTS's voices, on the processor or on a card; its own pipes, no port;
   PocketServer   Kyutai's pocket-tts serve: the voices of the processor, one at a time (a second to change); it listens on 127.0.0.1
-                 only, on a port picked free at each start.
+                 only, on a port picked free at each start (picked again if another program takes it first).
 
 Both programs are used as their authors publish their source. Nothing here waits for the chat model nor makes it wait."""
 from __future__ import annotations
@@ -41,6 +41,11 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+# What a program says when the port it was given is taken: pocket-tts 3.3.0's last line under Linux, "ERROR: Address already in use
+# (os error 98)" (measured 2026-12-16). Under Windows the words are the system's, in its language, and the code is 10048 (not measured)
+PORT_TAKEN = ("address already in use", "os error 10048")
 
 
 def clean_env(**more) -> dict:
@@ -419,11 +424,21 @@ class PocketServer(HttpProcess):
         return path
 
     def start(self, voice: str, timeout: float = 60.0) -> None:
-        self.port, self.voice = free_port(), voice
-        self._spawn(self.program + ["serve", "--host", "127.0.0.1", "--port", str(self.port), "--config", str(self.config()),
-                                    "--default-voice", str(self.folder / "voices" / f"{voice}.safetensors")],
-                    clean_env(HF_HUB_OFFLINE="1"))
-        self._wait_ready(timeout)
+        """free_port() closes the port it found, and pocket-tts binds it only once its model is read: another program can take it
+        meanwhile, and pocket-tts then stops. It starts again on another port, three times at most; any other end is said as it is."""
+        self.voice, port = voice, free_port()
+        for attempt in range(3):
+            self.port = port
+            self._spawn(self.program + ["serve", "--host", "127.0.0.1", "--port", str(port), "--config", str(self.config()),
+                                        "--default-voice", str(self.folder / "voices" / f"{voice}.safetensors")],
+                        clean_env(HF_HUB_OFFLINE="1"))
+            try:
+                return self._wait_ready(timeout)
+            except CompanionError as e:
+                if attempt == 2 or not any(w in str(e).lower() for w in PORT_TAKEN):
+                    raise
+            port = free_port()
+            print(f"[server] voice: {self.name}: port {self.port} was taken by another program, it starts again on port {port}", flush=True)
 
     def say(self, text: str, timeout: float = 60.0):
         """The text spoken: 16-bit mono samples at `rate`, in pieces, as they are made. Closing the generator stops the
