@@ -313,7 +313,8 @@ const CHOIX_MOTEUR = {
       return tr("The model looks tokens up in a table of its file. In RAM, long prompts are read faster when the drive is slow. ", "Le modèle cherche chaque jeton dans une table de son fichier. En RAM, les longs messages se lisent plus vite quand le disque est lent. ") +
         (l == null ? tr(`It takes up to ${n}\u00a0GB.`, `Elle y prend jusqu'à ${n}\u00a0Go.`)
           : assez ? tr(`It takes up to ${n}\u00a0GB (${nf(Math.round(l))}\u00a0GB free).`, `Elle y prend jusqu'à ${n}\u00a0Go (${nf(Math.round(l))}\u00a0Go libres).`)
-          : tr(`It takes up to ${n}\u00a0GB, and ${nf(Math.round(l))}\u00a0GB are free: not enough.`, `Elle y prend jusqu'à ${n}\u00a0Go, et il en reste ${nf(Math.round(l))}\u00a0: pas assez.`));
+          : trN(Math.round(l), `It takes up to ${n}\u00a0GB, and ${nf(Math.round(l))}\u00a0GB is free: not enough.`, `It takes up to ${n}\u00a0GB, and ${nf(Math.round(l))}\u00a0GB are free: not enough.`,
+                `Elle y prend jusqu'à ${n}\u00a0Go, et il en reste ${nf(Math.round(l))}\u00a0: pas assez.`, `Elle y prend jusqu'à ${n}\u00a0Go, et il en reste ${nf(Math.round(l))}\u00a0: pas assez.`));
     }},
 };
 // (v0.16) the choices shown as a radio group (the others are switches), and the group of each
@@ -2588,7 +2589,8 @@ function dessinerJauge() {
   $("o-jauge").textContent = connu ? tr(`${environ ? "about " : ""}${nf(utilise)} / ${nf(total)} tokens`, `${environ ? "environ " : ""}${nf(utilise)} / ${nf(total)}\u00a0jetons`) : "";
   $("jauge-barre-boite").dataset.niveau = haut ? "haut" : "";
   $("jauge-barre").style.width = `${pct}%`;
-  $("jauge-note").innerHTML = connu ? morceaux([tr(`${environ ? "about " : ""}${pct}% used`, `${environ ? "environ " : ""}${pct}\u00a0% utilisés`), tr(`${nf(Math.max(0, total - utilise))} remaining`, `${nf(Math.max(0, total - utilise))} restants`)])
+  const reste = Math.max(0, total - utilise);         // (v0.16) French counts under 2 as one: "0 restant"
+  $("jauge-note").innerHTML = connu ? morceaux([tr(`${environ ? "about " : ""}${pct}% used`, `${environ ? "environ " : ""}${pct}\u00a0% utilisés`), trN(reste, `${nf(reste)} remaining`, `${nf(reste)} remaining`, `${nf(reste)} restant`, `${nf(reste)} restants`)])
     : esc(c && c.messages.length ? tr("Known after the next response.", "Connu après la prochaine réponse.") : tr("Known after the first response.", "Connu après la première réponse."));
   // the button, and under it what it would do now: said, not left to a tooltip on a greyed button
   const plan = planCompaction(c, "manuel");
@@ -3379,13 +3381,13 @@ function activite() {
     }
   } else if (phase === "reflexion") {
     const s = enCours.debutRefl ? (maintenant - enCours.debutRefl) / 1000 : 0;
-    txt = [enCours.maintenantDemande ? tr("End of thinking requested", "Fin de la réflexion demandée") : tr("Thinking", "Réflexion"), tr(`${nf(s, 0)} s`, `${nf(s, 0)}\u00a0s`), tr(`${nf(jetons)} tokens`, `${nf(jetons)}\u00a0jetons`), vitesse ? tr(`${nf(vitesse, 1)} tokens/s`, `${nf(vitesse, 1)}\u00a0jetons/s`) : null];
+    txt = [enCours.maintenantDemande ? tr("End of thinking requested", "Fin de la réflexion demandée") : tr("Thinking", "Réflexion"), tr(`${nf(s, 0)} s`, `${nf(s, 0)}\u00a0s`), trN(jetons, `${nf(jetons)} token`, `${nf(jetons)} tokens`, `${nf(jetons)}\u00a0jeton`, `${nf(jetons)}\u00a0jetons`), vitesse ? tr(`${nf(vitesse, 1)} tokens/s`, `${nf(vitesse, 1)}\u00a0jetons/s`) : null];
     if (!enCours.maintenantDemande) bouton = `<button type="button" class="btn btn--doux" data-repondre-maintenant title="${tr("Stop thinking and answer right away", "Arrêter de réfléchir et répondre tout de suite")}">${ic("maintenant", "ic ic--p")}${tr("Answer now", "Répondre maintenant")}</button>`;
   } else if (phase === "outil") {
     const o = aDesOutils(m) ? m.outils[m.outils.length - 1] : null;
-    txt = [tr("Tool call", "Appel d'outil"), o && o.nom ? o.nom : null, tr(`${nf(jetons)} tokens`, `${nf(jetons)}\u00a0jetons`), vitesse ? tr(`${nf(vitesse, 1)} tokens/s`, `${nf(vitesse, 1)}\u00a0jetons/s`) : null];
+    txt = [tr("Tool call", "Appel d'outil"), o && o.nom ? o.nom : null, trN(jetons, `${nf(jetons)} token`, `${nf(jetons)} tokens`, `${nf(jetons)}\u00a0jeton`, `${nf(jetons)}\u00a0jetons`), vitesse ? tr(`${nf(vitesse, 1)} tokens/s`, `${nf(vitesse, 1)}\u00a0jetons/s`) : null];
   } else {
-    txt = [tr("Writing", "Écriture"), tr(`${nf(jetons)} tokens`, `${nf(jetons)}\u00a0jetons`), vitesse ? tr(`${nf(vitesse, 1)} tokens/s`, `${nf(vitesse, 1)}\u00a0jetons/s`) : null];
+    txt = [tr("Writing", "Écriture"), trN(jetons, `${nf(jetons)} token`, `${nf(jetons)} tokens`, `${nf(jetons)}\u00a0jeton`, `${nf(jetons)}\u00a0jetons`), vitesse ? tr(`${nf(vitesse, 1)} tokens/s`, `${nf(vitesse, 1)}\u00a0jetons/s`) : null];
   }
   box.dataset.phase = phase;
   const cle = JSON.stringify([phase, txt, barreLue == null ? null : Math.round(barreLue * 100), bouton ? 1 : 0]);
@@ -3567,8 +3569,9 @@ async function demander(c, rattrapage = false, suite = null) {
   const meta = [];
   if (m.arretee) meta.push(tr("Stopped", "Arrêtée"));
   if (m.erreur) meta.push(tr("Error", "Erreur"));
-  if (n != null) meta.push(tr(`${nf(n)} tokens`, `${nf(n)}\u00a0jetons`));
-  else if (enCours.morceaux) meta.push(tr(`about ${nf(enCours.morceaux + (avant ? avant.ecrits : 0))} tokens`, `environ ${nf(enCours.morceaux + (avant ? avant.ecrits : 0))}\u00a0jetons`));
+  const environJ = enCours.morceaux + (avant ? avant.ecrits : 0);     // (v0.16) each word agrees with its count: "1 token", "environ 1 jeton"
+  if (n != null) meta.push(trN(n, `${nf(n)} token`, `${nf(n)} tokens`, `${nf(n)}\u00a0jeton`, `${nf(n)}\u00a0jetons`));
+  else if (enCours.morceaux) meta.push(trN(environJ, `about ${nf(environJ)} token`, `about ${nf(environJ)} tokens`, `environ ${nf(environJ)}\u00a0jeton`, `environ ${nf(environJ)}\u00a0jetons`));
   if (m.suites) meta.push(m.suites === 1 ? tr("continued", "reprise") : tr(`continued ${m.suites} times`, `reprise ${m.suites} fois`));
   const vit = timings && timings.predicted_per_second ? timings.predicted_per_second
     : n && enCours.premier && maintenant - enCours.premier > 250 ? n / ((maintenant - enCours.premier) / 1000) : null;

@@ -173,7 +173,11 @@ const Imagier = (() => {
     const L = lim(), m = modele(reglages.modele);
     if (!(l >= L.side_min && l <= L.side_max && h >= L.side_min && h <= L.side_max)) return tr(`Each side from ${L.side_min} to ${L.side_max} pixels.`, `Chaque côté doit faire de ${L.side_min} à ${L.side_max}\u00a0pixels.`);
     if (l * h > L.area_max) return tr(`At most ${nf(L.area_max / 1e6, 1)} megapixels, ${taillePx(2400, 1792)} for example.`, `Au plus ${nf(L.area_max / 1e6, 1)}\u00a0mégapixels, par exemple ${taillePx(2400, 1792)}.`);
-    if (m.area_max && l * h > m.area_max) return tr(`The ${m.label} model makes ${m.kind === "video" ? "videos" : "images"} of ${nf(m.area_max / 1e6, 1)} megapixels at most here.`, `Ici, le modèle ${m.label} crée des ${m.kind === "video" ? "vidéos" : "images"} de ${nf(m.area_max / 1e6, 1)}\u00a0mégapixels au plus.`);
+    if (m.area_max && l * h > m.area_max) {      // (v0.16) the word agrees with the figure shown (French: under 2 is one; English: a decimal is many)
+      const mp = Math.round(m.area_max / 1e5) / 10, en = `The ${m.label} model makes ${m.kind === "video" ? "videos" : "images"} of ${nf(mp, 1)} megapixels at most here.`;
+      return trN(mp, en, en, `Ici, le modèle ${m.label} crée des ${m.kind === "video" ? "vidéos" : "images"} de ${nf(mp, 1)}\u00a0mégapixel au plus.`,
+                 `Ici, le modèle ${m.label} crée des ${m.kind === "video" ? "vidéos" : "images"} de ${nf(mp, 1)}\u00a0mégapixels au plus.`);
+    }
     return "";
   }
   // (measured) an edit model reads its references TOGETHER at up to "refs_area_max" pixels (the server publishes it:
@@ -269,7 +273,9 @@ const Imagier = (() => {
       if (document.activeElement !== $("im-largeur")) $("im-largeur").value = reglages.largeur;
       if (document.activeElement !== $("im-hauteur")) $("im-hauteur").value = reglages.hauteur;
       const non = refusTaille(l, h);
-      $("im-libre-note").textContent = non || tr(`${nf(l * h / 1e6, 1)} megapixels; each side is a multiple of ${L.multiple}.`, `${nf(l * h / 1e6, 1)}\u00a0mégapixels\u202f; chaque côté est un multiple de ${L.multiple}.`);
+      const mp = Math.round(l * h / 1e5) / 10, en = `${nf(mp, 1)} megapixels; each side is a multiple of ${L.multiple}.`;   // (v0.16) the word agrees with the figure shown
+      $("im-libre-note").textContent = non || trN(mp, en, en, `${nf(mp, 1)}\u00a0mégapixel\u202f; chaque côté est un multiple de ${L.multiple}.`,
+                                                  `${nf(mp, 1)}\u00a0mégapixels\u202f; chaque côté est un multiple de ${L.multiple}.`);
       $("im-libre-note").classList.toggle("im-faux", !!non);
     }
     for (const b of $("im-nombre").children) b.disabled = +b.dataset.v > L.count_max;
@@ -329,14 +335,17 @@ const Imagier = (() => {
       boite.appendChild(b);
     }
     $("o-im-refs").textContent = refs.length ? tr(`${nf(refs.length)} of ${nf(plafond)}`, `${nf(refs.length)} sur ${nf(plafond)}`) : requis ? tr("required", "obligatoire") : tr("optional", "facultatif");
-    const reduite = echelleRefs(m) < 1;
+    const reduite = echelleRefs(m) < 1, mpRefs = Math.round((m.refs_area_max || 0) / 1e4) / 100;      // (v0.16) the figure shown, its word agreeing with it
     $("im-refs-note").textContent = video
       ? (refs.length > plafond ? tr("A video starts from one image: remove the others.", "Une vidéo part d'une seule image\u00a0: retire les autres.")
         : refs.length ? tr("The video starts from this image: say in the prompt what happens next.", "La vidéo part de cette image\u00a0: dis dans la description ce qui se passe ensuite.")
         : tr("To bring an image to life, add it here: the video starts from it.", "Pour animer une image, ajoute-la ici\u00a0: la vidéo part de cette image."))
       : !m.edit
       ? tr("Editing needs the vision projector (mmproj) in the server's text_encoders folder.", "Pour modifier une image, il faut le projecteur de vision (mmproj) dans le dossier text_encoders du serveur.")
-      : reduite ? tr(`Say in the prompt what to change. This model reads its references together at up to ${nf(m.refs_area_max / 1e6, 2)} megapixels here: they are made smaller when sent.`, `Dis dans la description ce qu'il faut changer. Ici, ce modèle lit ses références ensemble, jusqu'à ${nf(m.refs_area_max / 1e6, 2)}\u00a0mégapixels\u00a0: elles sont réduites à l'envoi.`)
+      : reduite ? trN(mpRefs, `Say in the prompt what to change. This model reads its references together at up to ${nf(mpRefs, 2)} megapixels here: they are made smaller when sent.`,
+                      `Say in the prompt what to change. This model reads its references together at up to ${nf(mpRefs, 2)} megapixels here: they are made smaller when sent.`,
+                      `Dis dans la description ce qu'il faut changer. Ici, ce modèle lit ses références ensemble, jusqu'à ${nf(mpRefs, 2)}\u00a0mégapixel\u00a0: elles sont réduites à l'envoi.`,
+                      `Dis dans la description ce qu'il faut changer. Ici, ce modèle lit ses références ensemble, jusqu'à ${nf(mpRefs, 2)}\u00a0mégapixels\u00a0: elles sont réduites à l'envoi.`)
       : refs.length ? tr("Say in the prompt what to change, or how to combine them.", "Dis dans la description ce qu'il faut changer, ou comment les combiner.")
       : requis ? tr("This model edits an image you give it: add it here, then say in the prompt what to change.", "Ce modèle modifie une image que tu lui donnes\u00a0: ajoute-la ici, puis dis dans la description ce qu'il faut changer.")
       : tr("To change an image or combine several, add them here and say what to do in the prompt.", "Pour changer une image ou en combiner plusieurs, ajoute-les ici et dis quoi faire dans la description.");

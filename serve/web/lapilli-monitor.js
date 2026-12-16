@@ -366,9 +366,9 @@ const Moniteur = (() => {
       ton = e === "reflexion" ? "reflexion" : null;
       const max = enCours && reglages.longueur > 0 ? reglages.longueur : 0;
       part = max ? (live.generated || 0) / max : 0;
-      detail = [tr(`${nf(live.generated)} tokens written`, `${nf(live.generated)}\u00a0${trN(live.generated, "token written", "tokens written", "jeton écrit", "jetons écrits")}`), live.tok_s ? tr(`${nf(live.tok_s, 1)} tokens/s`, `${nf(live.tok_s, 1)}\u00a0jetons/s`) : null, live.elapsed_s != null ? tr(`${nf(live.elapsed_s, 1)} s`, `${nf(live.elapsed_s, 1)}\u00a0s`) : null];
+      detail = [trN(live.generated, `${nf(live.generated)} token written`, `${nf(live.generated)} tokens written`, `${nf(live.generated)}\u00a0jeton écrit`, `${nf(live.generated)}\u00a0jetons écrits`), live.tok_s ? tr(`${nf(live.tok_s, 1)} tokens/s`, `${nf(live.tok_s, 1)}\u00a0jetons/s`) : null, live.elapsed_s != null ? tr(`${nf(live.elapsed_s, 1)} s`, `${nf(live.elapsed_s, 1)}\u00a0s`) : null];
     } else if (dern) {
-      detail = [tr(`Last response: ${nf(dern.output_tokens)} tokens${dern.decode_tok_s ? ` at ${nf(dern.decode_tok_s, 1)} tokens/s` : ""}`, `Dernière réponse\u00a0: ${nf(dern.output_tokens)}\u00a0${trN(dern.output_tokens, "token", "tokens", "jeton", "jetons")}${dern.decode_tok_s ? ` à ${nf(dern.decode_tok_s, 1)}\u00a0jetons/s` : ""}`), ilYa(dern.time * 1000)];
+      detail = [tr(`Last response: ${nf(dern.output_tokens)} ${trN(dern.output_tokens, "token", "tokens", "jeton", "jetons")}${dern.decode_tok_s ? ` at ${nf(dern.decode_tok_s, 1)} tokens/s` : ""}`, `Dernière réponse\u00a0: ${nf(dern.output_tokens)}\u00a0${trN(dern.output_tokens, "token", "tokens", "jeton", "jetons")}${dern.decode_tok_s ? ` à ${nf(dern.decode_tok_s, 1)}\u00a0jetons/s` : ""}`), ilYa(dern.time * 1000)];
     } else {
       detail = [tr("Waiting for a question", "En attente d'une question")];
     }
@@ -385,7 +385,7 @@ const Moniteur = (() => {
     $("vc-ecr-note").textContent = ecrit ? tr("now", "maintenant") : dern ? tr("last response", "dernière réponse") : "";
     $("vs-ecr").innerHTML = morceaux([
       slots.total > 1 ? tr(`${nf(slots.total)} slots · ${nf(slots.active)} busy`, `${nf(slots.total)}\u00a0créneaux · ${nf(slots.active)} ${trN(slots.active, "busy", "busy", "occupé", "occupés")}`) : null,
-      ecrit ? tr(`${nf(live.generated)} tokens so far`, `${nf(live.generated)}\u00a0${trN(live.generated, "token", "tokens", "jeton", "jetons")} pour l'instant`) : dern ? tr(`${nf(dern.output_tokens)} tokens`, `${nf(dern.output_tokens)}\u00a0${trN(dern.output_tokens, "token", "tokens", "jeton", "jetons")}`) : tr("no response yet", "pas encore de réponse"),
+      ecrit ? tr(`${nf(live.generated)} ${trN(live.generated, "token", "tokens", "jeton", "jetons")} so far`, `${nf(live.generated)}\u00a0${trN(live.generated, "token", "tokens", "jeton", "jetons")} pour l'instant`) : dern ? tr(`${nf(dern.output_tokens)} ${trN(dern.output_tokens, "token", "tokens", "jeton", "jetons")}`, `${nf(dern.output_tokens)}\u00a0${trN(dern.output_tokens, "token", "tokens", "jeton", "jetons")}`) : tr("no response yet", "pas encore de réponse"),
       ecrit ? null : dern && dern.drafts_offered ? tr(`drafts ${pct(dern.drafts_accepted / dern.drafts_offered)} accepted`, `${pct(dern.drafts_accepted / dern.drafts_offered)} des brouillons acceptés`) : null]);
     graphe($("g-ecr"), {titre: tr("Writing speed over the last minute", "Vitesse d'écriture sur la dernière minute"), series: [{nom: tr("Writing", "Écriture"), c: C.ecriture, v: h.tok_s}], unite: tr("tokens/s", "jetons/s"), plancher: 10});
     // reading: this message, otherwise the last long one (a short one is read in an instant)
@@ -469,7 +469,7 @@ const Moniteur = (() => {
       faits($("derniere-faits"), [
         ["Message", tr(`${nf(dern.prompt_tokens)} tokens`, `${nf(dern.prompt_tokens)}\u00a0${trN(dern.prompt_tokens, "token", "tokens", "jeton", "jetons")}`)],
         [tr("Reused from the cache", "Réutilisés depuis le cache"), dern.prompt_tokens ? `${nf(dern.reused || 0)} · ${pctFin((dern.reused || 0) / dern.prompt_tokens)}` : null],
-        [tr("Read", "Lus"), lect != null ? tr(`${nf(lus)} at ${nf(lect)} tokens/s`, `${nf(lus)} à ${nf(lect)}\u00a0jetons/s`) : tr(`${nf(lus)} tokens`, `${nf(lus)}\u00a0${trN(lus, "token", "tokens", "jeton", "jetons")}`)],
+        [tr("Read", "Lus"), lect != null ? tr(`${nf(lus)} at ${nf(lect)} tokens/s`, `${nf(lus)} à ${nf(lect)}\u00a0jetons/s`) : tr(`${nf(lus)} ${trN(lus, "token", "tokens", "jeton", "jetons")}`, `${nf(lus)}\u00a0${trN(lus, "token", "tokens", "jeton", "jetons")}`)],
         [tr("First token", "Premier jeton"), dern.ttft_s != null ? tr(`after ${secondes(dern.ttft_s)}`, `après ${secondes(dern.ttft_s)}`) : null],
         [tr("Written", "Écrits"), `${nf(dern.output_tokens)}${dern.decode_tok_s ? tr(` at ${nf(dern.decode_tok_s, 1)} tokens/s`, ` à ${nf(dern.decode_tok_s, 1)}\u00a0jetons/s`) : ""}`],
         [tr("Drafts accepted", "Brouillons acceptés"), dern.drafts_offered ? tr(`${nf(dern.drafts_accepted)} of ${nf(dern.drafts_offered)} · ${pct(dern.drafts_accepted / dern.drafts_offered)}`, `${nf(dern.drafts_accepted)} sur ${nf(dern.drafts_offered)} · ${pct(dern.drafts_accepted / dern.drafts_offered)}`) : null],
@@ -544,7 +544,7 @@ const Moniteur = (() => {
       titre: `#${numero(r.id)} · ${quand(r.time * 1000, true)}`,
       parts: [r.reused || 0, Math.max(0, (r.prompt_tokens || 0) - (r.reused || 0)), r.output_tokens || 0],
       extra: [{valeur: secondes(r.duration_s), nom: tr("duration", "durée")}]}));
-    colonnes($("g-jetons"), {titre: tr("Tokens per response", "Jetons par réponse"), items, parts, fmt: (v) => tr(`${nf(v)} tokens`, `${nf(v)}\u00a0${trN(v, "token", "tokens", "jeton", "jetons")}`), hauteur: 180, vide: tr("No responses yet", "Pas encore de réponse"),
+    colonnes($("g-jetons"), {titre: tr("Tokens per response", "Jetons par réponse"), items, parts, fmt: (v) => tr(`${nf(v)} ${trN(v, "token", "tokens", "jeton", "jetons")}`, `${nf(v)}\u00a0${trN(v, "token", "tokens", "jeton", "jetons")}`), hauteur: 180, vide: tr("No responses yet", "Pas encore de réponse"),
                               basEtiquette: (it) => it.titre.split(" · ")[0]});
   }
 
@@ -1134,7 +1134,7 @@ const Moniteur = (() => {
       (ti.pool
         ? ligne(tr("GPU 0", "Carte\u00a00"), C.gpu0, t.main, [tr("one pool for every layer", "une réserve commune à toutes les couches"), tr("the experts used most first", "les experts les plus utilisés d'abord"), ex.homes[0] ? tr(`${nf(Math.round(ex.homes[0]))} there now`, `${nf(Math.round(ex.homes[0]))} présents maintenant`) : null], "places")
         : ligne(tr("GPU 0", "Carte\u00a00"), C.gpu0, t.main, ti.main_copies
-          ? [parCouche(t.main), tr("copies of the experts used most", "des copies des experts les plus utilisés"), tr("swapped while it writes", "échangées pendant l'écriture"), tr(`${nf(Math.round(ex.homes[0]))} ready now`, `${nf(Math.round(ex.homes[0]))} prêtes maintenant`)]
+          ? [parCouche(t.main), tr("copies of the experts used most", "des copies des experts les plus utilisés"), tr("swapped while it writes", "échangées pendant l'écriture"), trN(Math.round(ex.homes[0]), `${nf(Math.round(ex.homes[0]))} ready now`, `${nf(Math.round(ex.homes[0]))} ready now`, `${nf(Math.round(ex.homes[0]))} prête maintenant`, `${nf(Math.round(ex.homes[0]))} prêtes maintenant`)]
           : [parCouche(t.main), tr("kept only there", "gardés seulement là")], ti.main_copies ? "places" : "experts")) +
       (t.peer.experts || !ti.pool ? ligne(tr("GPU 1", "Carte\u00a01"), C.gpu1, t.peer, [parCouche(t.peer), tr("it computes them and sends the result over PCIe", "elle les calcule et renvoie le résultat par PCIe")]) : "") +
       ligne("RAM", C.ram, t.ram, [parCouche(t.ram), ...(ti.main_copies && t.main.experts ? [tr(`${nf(Math.round(ex.homes[2]))} only there`, `${nf(Math.round(ex.homes[2]))} seulement là`)] : []), ...ramDit]) +

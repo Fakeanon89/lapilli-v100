@@ -393,7 +393,10 @@ const VoixCarte = (() => {
     if (choix._cle !== neuf) {
       choix._cle = neuf;
       choix.replaceChildren(option("auto", tr("Automatic, from what is free", "Automatique, là où c'est libre")), ...(cle === "ear_place" || r[cle] === "cpu" ? [option("cpu", tr("Processor", "Processeur"))] : []),
-        ...etat.cards.map((c) => option(`card:${c.index}`, tr(`Card ${c.index}${c.chat ? " (the model)" : ""}, ${nf(c.free_mib / 1024, 1)} GB free`, `Carte ${c.index}${c.chat ? " (modèle)" : ""}, ${nf(c.free_mib / 1024, 1)}\u00a0Go libres`))));
+        ...etat.cards.map((c) => {
+          const go = Math.round(c.free_mib / 102.4) / 10, en = `Card ${c.index}${c.chat ? " (the model)" : ""}, ${nf(go, 1)} GB free`;   // (v0.16) the word agrees with the figure shown
+          return option(`card:${c.index}`, trN(go, en, en, `Carte ${c.index}${c.chat ? " (modèle)" : ""}, ${nf(go, 1)}\u00a0Go libre`, `Carte ${c.index}${c.chat ? " (modèle)" : ""}, ${nf(go, 1)}\u00a0Go libres`));
+        }));
       if (r[cle].startsWith("card:") && !etat.cards.some((c) => `card:${c.index}` === r[cle])) choix.append(option(r[cle], tr(`Card ${r[cle].slice(5)}`, `Carte ${r[cle].slice(5)}`)));
     }
     choix.value = r[cle]; choix.disabled = fixe(cle);
