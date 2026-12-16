@@ -372,6 +372,20 @@ const Apropos = (() => {
     // the cards the code shows or hides: their section and its line in the column follow
     new MutationObserver(presences).observe(d, {subtree: true, attributes: true, attributeFilter: ["hidden"]});
     presences();
+    // An action bar grows when its state gets a line (after Save or Apply). At the end of the scroll, where it hides no line, it
+    // would then hide the last ones until a scroll: the panel stays at its end instead. Anywhere else nothing moves (the bar covers
+    // what is still below, as before), nor for a bar that comes into view (a section shown, the window opened).
+    const hauteurs = new WeakMap();
+    const barres = new ResizeObserver((entrees) => {
+      const z = zone();
+      for (const en of entrees) {
+        const pied = en.target, h = pied.getBoundingClientRect().height, avant = hauteurs.get(pied) || 0;
+        hauteurs.set(pied, h);
+        if (!avant || h <= avant + 0.5) continue;
+        if (z.scrollTop + z.clientHeight >= z.scrollHeight - (h - avant) - 2) z.scrollTop = z.scrollHeight;   // it was at its end
+      }
+    });
+    for (const pied of d.querySelectorAll(".carte > .carte__pied")) barres.observe(pied);
     TEL.addEventListener("change", () => { if (ouvert_ && !TEL.matches) d.dataset.ecran = "rubrique"; });
   }
 

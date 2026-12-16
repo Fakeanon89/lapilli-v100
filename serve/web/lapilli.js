@@ -844,7 +844,8 @@ $("m-appliquer").onclick = async () => {
     dessinerReglagesMoteur();
     relever();                                     // the pastille: waiting or loading at once
   } catch (e) {
-    refusMoteur = e.detail ? tr(`Not applied: ${sansPoint(e.detail)}.`, `Non appliqué\u00a0: ${sansPoint(e.detail)}.`) : e.message;
+    const raison = sansPoint(trServeur(sansPoint(e.detail)));   // (v0.16) the server's reason, in French too (SERVEUR_FR)
+    refusMoteur = e.detail ? tr(`Not applied: ${raison}.`, `Non appliqué\u00a0: ${raison}.`) : e.message;
   }
   lireReglagesMoteur();
 };
@@ -978,7 +979,8 @@ $("d-enregistrer").onclick = async () => {
     choixDefauts = {};
     lireProps();                                      // the chat drawer's "Model defaults" follow
   } catch (e) {
-    etatDefauts = e.detail ? tr(`Not saved: ${sansPoint(e.detail)}.`, `Non enregistré : ${sansPoint(e.detail)}.`) : e.message;
+    const raison = sansPoint(trServeur(sansPoint(e.detail)));   // (v0.16) the server's reason, in French too (SERVEUR_FR)
+    etatDefauts = e.detail ? tr(`Not saved: ${raison}.`, `Non enregistré : ${raison}.`) : e.message;
     genreDefauts = "echec";
   }
   envoiDefauts = false;
@@ -1572,7 +1574,7 @@ const Version = (() => {
       if (!r.ok) throw await refus(r);
       mesures.update = await r.json();
     } catch (e) {
-      annonce("erreur", tr("The setting could not be changed", "Impossible de changer le réglage"), e.detail || e.message, 8000);
+      annonce("erreur", tr("The setting could not be changed", "Impossible de changer le réglage"), trServeur(e.detail || e.message), 8000);
     } finally {
       enVol = false;
       dessiner(mesures.update);

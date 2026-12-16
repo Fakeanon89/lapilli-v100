@@ -186,8 +186,22 @@ const SERVEUR_FR = [
   [/^(the ear|the voice): not enough free memory in this machine(?: \(([\d.]+) GB needed, ([\d.]+) free\))?$/,
    (q, a, b) => `${QUI_FR[q]}\u00a0: pas assez de mémoire dans cette machine${a ? ` (il faut ${a.replace(".", ",")}\u00a0Go, il y a ${b.replace(".", ",")}\u00a0Go)` : ""}`],
   [/^(the ear|the voice|the listening companion|pocket-tts)[ :].*$/s, (q) => `${QUI_FR[q]} a échoué\u00a0: Moniteur › Journal dit pourquoi`],
+  // (v0.16) About › Default answers, a refused Save (serve/service.py set_answer_defaults, serve/engine/settings.py check_default):
+  // the key keeps its name, as in English
+  [/^(\w+) is set on the server's command line or in its config file: change it there$/,
+   (k) => `${k} vient de la ligne de commande du serveur ou de son fichier de config\u00a0: change-le là`],
+  [/^(temperature|top_p|top_k|min_p|presence_penalty|frequency_penalty|repetition_penalty): expected (.+), not (.+)$/s,
+   (k, att, v) => `${k}\u00a0: il faut ${ATTENDU_FR[att] || att}, pas ${nombreFr(v)}`],
+  [/^reasoning_budget_tokens: a whole number of tokens from 0 \(none\) to (\d+), not (.+)$/s,
+   (n, v) => `reasoning_budget_tokens\u00a0: un nombre entier de jetons, de 0 (sans limite) à ${Number(n).toLocaleString("fr-FR")}, pas ${nombreFr(v)}`],
+  [/^this server cannot keep answer defaults for this model$/, () => "ce serveur ne peut pas garder de réponses par défaut pour ce modèle"],
 ];
 const QUI_FR = {"the ear": "l'oreille", "the voice": "la voix", "the listening companion": "l'écoute", "pocket-tts": "la voix"};
+// (v0.16) what a sampling default expects (serve/config.py SAMPLING_KEYS), for the keys the page sets; a number with a decimal comma
+const ATTENDU_FR = {"a number >= 0 (0 = greedy)": "un nombre ≥ 0 (0\u00a0: toujours la même réponse)", "0 < top_p <= 1": "0 < top_p ≤ 1",
+                    "0 <= min_p <= 1": "0 ≤ min_p ≤ 1", "an integer >= 0 (0 or -1 = off: every token)": "un nombre entier ≥ 0 (0 ou -1\u00a0: tous)",
+                    "a number": "un nombre", "a number > 0 (1 = off)": "un nombre > 0 (1\u00a0: aucune)"};
+const nombreFr = (v) => /^-?\d+(\.\d+)?$/.test(v) ? v.replace(".", ",") : v;
 function trServeur(t) {
   if (LANGUE !== "fr" || !t) return t;
   const s = String(t);
