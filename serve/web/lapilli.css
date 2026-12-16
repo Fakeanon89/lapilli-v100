@@ -1536,7 +1536,7 @@ div.outil__cle { margin: 0 0 6px; }
 .rubrique__desc { font-size: 13.5px; line-height: 1.55; color: var(--encre-douce); text-wrap: pretty; }
 .rubrique__desc:empty { display: none; }
 .rubrique__desc.morceaux--propres { margin-left: -14px; }
-.rubrique__desc a { color: var(--accent-texte); }
+.rubrique__desc a { color: var(--accent-texte); white-space: nowrap; }   /* a link's name passes whole ("step-by-step" cut in two at 390 px) */
 
 /* its cards are groups: a rounded panel, a line between two settings, more air */
 .reglages .carte { padding: 20px 22px; border-radius: var(--r-g); box-shadow: none; gap: 16px; }
