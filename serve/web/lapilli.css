@@ -615,7 +615,9 @@ div.outil__cle { margin: 0 0 6px; }
 .lora__paire { display: grid; grid-template-columns: minmax(0, 1fr) 88px 26px; gap: 10px; align-items: center; }   /* the cross's column, empty or not */
 .lora__paire .entree { min-width: 0; width: 100%; }
 .lora__ligne--nom .lora__paire-plus { align-self: flex-start; }
-@media (max-width: 560px) {                      /* a phone: the name, then the file, then the scale and its cross */
+/* the name, then the file, then the scale and its cross: where the section is narrow (v0.16: the About window's section, no longer
+   the screen; its file was cut at 800 px, "gemma-4-26b-…-bf16-v2.gguf" wanting 197 px of 173) */
+@container (max-width: 640px) {
   .lora__ligne, .lora__liste--seul .lora__ligne { grid-template-columns: minmax(0, 1fr) max-content; }
   .lora__ligne .lora__champ:nth-child(1), .lora__ligne .lora__champ:nth-child(2) { grid-column: 1 / -1; }
   .lora__ligne .lora__champ--echelle { grid-column: 1; }
@@ -1597,7 +1599,6 @@ a.credit__nom:hover { color: var(--accent-texte); text-decoration: underline; te
 /* a tablet: the window takes the screen, the column narrows */
 @media (max-width: 1000px) {
   .reglages { width: calc(100vw - 24px); height: calc(100dvh - 24px); }
-  .reglages__cadre { grid-template-columns: 224px minmax(0, 1fr); }
   .reglages__defile { padding: 26px 24px 0; }
   .rubrique { padding-bottom: 30px; }
 }
@@ -1630,4 +1631,26 @@ a.credit__nom:hover { color: var(--accent-texte); text-decoration: underline; te
   .reglages .carte > .carte__pied { margin: 2px -16px -18px; padding: 12px 16px 14px; }
   .credit { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nom" "role" "droits"; }
   .credit__droits { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; text-align: left; gap: 6px 10px; margin-top: 4px; }
+}
+/* the page's notices, while the window is open: at the foot of the section, in its middle, over it (at the top right they covered the
+   window's cross at 1280 px, seen by the bench: the click on it waited for the notice to go); above a section's action bar */
+.reglages > .annonces { position: absolute; top: auto; left: 256px; right: 0; bottom: 22px; align-items: center; }
+.reglages:has(.rubrique--active > .carte:not([hidden]) > .carte__pied) > .annonces { bottom: 94px; }
+@media (max-width: 720px) {
+  .reglages > .annonces { left: 16px; right: 16px; top: 68px; bottom: auto; align-items: stretch; }
+}
+/* "What the model is told": as tall as its sentence, the original one shown while it is empty (cut at 800 px: 142 px for 130);
+   a long one scrolls past 360 px. Without field-sizing, room for that sentence where the section is narrow */
+.reglages .vx-style { field-sizing: content; max-height: 360px; }
+@supports not (field-sizing: content) {
+  @container (max-width: 640px) { .reglages .vx-style { min-height: 172px; } }
+}
+/* a narrow section on a tablet: the names' column only as wide as its longest name (220 px left the voice's "no, a conversation
+   loads them" 4 px past its card at 800 px); a phone puts each value under its name (above) */
+@media (min-width: 721px) {
+  @container (max-width: 560px) { .reglages .faits { grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); } }
+}
+/* fewer animations: the dimmed page too (the rule for every element does not reach ::backdrop) */
+@media (prefers-reduced-motion: reduce) {
+  .reglages::backdrop { animation: none; }
 }

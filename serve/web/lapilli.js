@@ -115,7 +115,9 @@ const VUES = ["discussion", "images", "moniteur", "experts"];
 let vue = "discussion";
 function montrerVue(nom, o = {}) {
   const [v, sous] = String(nom || "").split("/");     // #moniteur/requetes: the Monitor, on its Requests section
-  if (v === "apropos") { Apropos.ouvrir(sous || null, {depuisHash: !!o.depuisHash}); return; }
+  // the address is already the window's at a page's start: no step of its own in the history (on a phone, the cross went back to it)
+  if (v === "apropos") { Apropos.ouvrir(sous || null, {depuisHash: !!o.depuisHash || !!o.chargement}); return; }
+  const avant = vue;
   if (Apropos.ouvert()) Apropos.fermer({depuisHash: !!o.depuisHash});   // a view asked for (a link, Back): the window gives way
   vue = VUES.includes(v) ? v : "discussion";
   for (const b of document.querySelectorAll('.onglet[role="tab"]')) b.setAttribute("aria-selected", String(b.dataset.vue === vue));
@@ -125,7 +127,8 @@ function montrerVue(nom, o = {}) {
   if (vue === "moniteur") Moniteur.montrerSousVue(sous || Moniteur.sousVue(), false);   // without one, the last section seen
   const h = hashDeLaVue();
   if (location.hash !== h) history.replaceState(null, "", location.pathname + location.search + h);
-  if (vue === "discussion" && !estTactile()) $("saisie").focus();
+  // not when the address only comes back to the view in use (the About window closing on a phone): the hand stays on About
+  if (vue === "discussion" && !estTactile() && !(o.depuisHash && avant === vue)) $("saisie").focus();
   if (mesures) dessinerMesures(mesures);
   if (vue === "experts" && mesures && !mesures.experts_map) relever();   // its map now, not at the next reading
   if (vue === "images") Imagier.montrer();
@@ -1314,7 +1317,12 @@ async function relever() {
     if (r.status === 401) {
       poserPastille("horsligne", tr("API key required", "Clé d'API requise"));
       $("champ-cle").hidden = false;
-      if (!cleAvertie) { cleAvertie = true; annonce("alerte", tr("API key required", "Clé d'API requise"), tr("This server requires a key: add it under About.", "Ce serveur demande une clé\u00a0: ajoute-la dans «\u00a0À propos\u00a0»."), 8000); }
+      if (!cleAvertie) {
+        cleAvertie = true;
+        // (v0.16) its gesture: the field, in About's Page settings (the notice said where, and had only its cross)
+        annonce("alerte", tr("API key required", "Clé d'API requise"), tr("This server requires a key: add it under About.", "Ce serveur demande une clé\u00a0: ajoute-la dans «\u00a0À propos\u00a0»."), 8000,
+          {libelle: tr("Add the key", "Ajouter la clé"), faire: () => Apropos.ouvrir("page", {cible: "cle-api"})});
+      }
     } else if (!r.ok) {
       throw await refus(r);
     } else {
@@ -3686,7 +3694,7 @@ function exporter() {
   occupe(false);
   dessinerConvs();
   dessinerFil();
-  montrerVue(location.hash.slice(1) || "discussion");
+  montrerVue(location.hash.slice(1) || "discussion", {chargement: true});
   lireSante();
   lireProps();
   relever();

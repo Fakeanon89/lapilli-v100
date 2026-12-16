@@ -20,6 +20,11 @@ const Apropos = (() => {
   const positions = {};                    // each section's scroll, while the page lives
   let resultats = [], choisi = -1;         // the search's results and the one the arrows chose
   let efface = false;                      // an Esc has just cleared the search: its "cancel" leaves the window open
+  // the section asked for (the address, a link, the last one seen) whose cards the page fills only once the window is open
+  // (Engine settings, Voice: their reading starts there): the window shows another one meanwhile, then comes to it, unless the
+  // hand has chosen in between. A reload on #apropos/reglages opened Model and engine, seen by the bench (16/12)
+  let attendue = null, attendueCible = null, attendueJusqua = 0;
+  let version = "";                        // Lapilli's version, the last one read (a restart has none for a moment)
 
   const fen = () => $("apropos");
   const zone = () => $("vue-apropos");
@@ -37,8 +42,23 @@ const Apropos = (() => {
       const sans = !presente(id);
       if (lien(id).hidden !== sans) lien(id).hidden = sans;   // written only when it changes: the observer below sees every write
     }
-    if (ouvert_ && rubrique && !presente(rubrique)) choisir(premiere(), {remplacer: true});
+    if (!ouvert_) return;
+    if (attendue && presente(attendue)) {
+      const id = attendue, cible = attendueCible;
+      attendue = attendueCible = null;
+      if (performance.now() < attendueJusqua && id !== rubrique) { choisir(id, {cible, liste: TEL.matches && fen().dataset.ecran === "liste"}); return; }
+    }
+    if (rubrique && !presente(rubrique)) choisir(premiere(), {remplacer: true});
   }
+  /** The section asked for, when it is not there yet: the window goes to it as soon as its cards are (for 10 s at most). */
+  function attendre(veut, cible) {
+    const garde = memoire.lire("apropos.rubrique", null);
+    const souhait = veut && RUBRIQUES.includes(veut) ? veut : !veut && RUBRIQUES.includes(garde) ? garde : null;
+    attendue = souhait && !presente(souhait) ? souhait : null;
+    attendueCible = attendue ? cible || null : null;
+    attendueJusqua = performance.now() + 10000;
+  }
+  const laisser = () => { attendue = attendueCible = null; };   // the hand has chosen: nothing is awaited any more
   function premiere(veut) {
     if (veut && RUBRIQUES.includes(veut) && presente(veut)) return veut;
     const garde = memoire.lire("apropos.rubrique", null);
@@ -56,6 +76,7 @@ const Apropos = (() => {
       ouvert_ = true;
       if (hooks.ouverture) hooks.ouverture();   // what the page draws only while the window is open (the Models card), before choosing
       presences();
+      attendre(veut, o.cible);
       d.dataset.ecran = TEL.matches && !veut ? "liste" : "rubrique";
       // the hand on the chosen section's line (the arrows change it), not on the search field the dialog would take first: on a
       // tablet that field brings up the keyboard. The dialog gives it to an [autofocus] element when it opens (a focus() right
@@ -71,11 +92,13 @@ const Apropos = (() => {
         if (TEL.matches) { history.pushState(null, "", h); pousses = 1; } else history.replaceState(null, "", h);
       }
     } else if (TEL.matches && !veut && o.depuisHash) {     // Back from a section, on a phone: the list
+      laisser();
       pousses = Math.min(pousses, 1);                      // our steps in the history: the window's own, no longer the section's
       d.dataset.ecran = "liste";
       lien(rubrique || premiere()).focus({preventScroll: true});
       return;
     }
+    else attendre(veut, o.cible);                          // open already: a link to a section not there yet
     choisir(ouvert_ && o.voulue ? o.voulue : premiere(veut), {cible: o.cible, remplacer: true, liste: TEL.matches && !veut});
   }
 
@@ -123,6 +146,7 @@ const Apropos = (() => {
     if (!ouvert_) return;
     const d = fen();
     ouvert_ = false;
+    laisser();
     viderRecherche();
     if (d.open) d.close();     // (its "close" event finds the window closed already)
     document.body.append($("annonces"));
@@ -141,6 +165,7 @@ const Apropos = (() => {
   /** Back to the list of sections, on a phone. */
   function liste() {
     if (!TEL.matches) return;
+    laisser();
     if (pousses > 1) { history.back(); return; }     // the hash goes back to #apropos: the list shows there
     fen().dataset.ecran = "liste";
     history.replaceState(null, "", `${base()}#apropos`);
@@ -254,6 +279,7 @@ const Apropos = (() => {
   function aller(i) {
     const r = resultats[i];
     if (!r) return;
+    laisser();
     viderRecherche();
     choisir(r.rubrique, {cible: r.cible, pousser: TEL.matches && fen().dataset.ecran === "liste"});
   }
@@ -268,13 +294,17 @@ const Apropos = (() => {
 
   // ------------------------------------------------------------------ what the column says: who answers, and the live pills
   /** The model in service and its state ("ready", "loading"…), the version: lapilli.js, at each reading while the window is open. */
-  function identite({version, modele, etat, texte}) {
+  function identite({version: v, modele, etat, texte}) {
+    if (v) version = v;                    // kept through a restart: its readings have no engine for a moment (seen by the bench)
     $("ap-version").textContent = version ? `Lapilli ${version}` : "";
     $("ap-point").dataset.etat = etat || "inconnu";
+    // its pieces go to the line between them, never inside one ("Clé d'API / requise" was cut at 1280 px, in French); the model's
+    // name may go to the line at one of its hyphens
     const m = $("ap-modele");
     m.replaceChildren();
-    if (modele) { const b = document.createElement("b"); b.textContent = modele; m.append(b); }
-    if (texte) m.append(modele ? ` · ${texte}` : texte);
+    const morceau = (x, long) => { const sp = document.createElement("span"); sp.className = long ? "morceau morceau--long" : "morceau"; sp.append(x); m.append(sp); };
+    if (modele) { const b = document.createElement("b"); b.textContent = modele; morceau(b, true); }
+    for (const t of String(texte || "").split(" · ").map((x) => x.trim()).filter(Boolean)) morceau(t);
   }
   /** A section's pill: null (none), {texte} (a count), {genre: "allume", texte} (on), {genre: "point"} (a change not applied yet),
    *  {genre: "occupe"} (a restart), {genre: "anneau", p} (a download's percent). */
@@ -294,7 +324,7 @@ const Apropos = (() => {
     hooks = h;
     const d = fen();
     for (const id of RUBRIQUES) {
-      lien(id).addEventListener("click", () => choisir(id, {pousser: TEL.matches && d.dataset.ecran === "liste"}));
+      lien(id).addEventListener("click", () => { laisser(); choisir(id, {pousser: TEL.matches && d.dataset.ecran === "liste"}); });
     }
     $("ap-rubriques").addEventListener("keydown", (e) => {
       const vis = RUBRIQUES.filter((id) => !lien(id).hidden);
@@ -306,6 +336,7 @@ const Apropos = (() => {
       else if (e.key === "End") n = vis[vis.length - 1];
       if (!n) return;
       e.preventDefault();
+      laisser();
       if (TEL.matches) { lien(n).focus(); return; }   // a phone's list: the arrows move, Enter opens
       choisir(n);
       lien(n).focus();
