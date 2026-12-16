@@ -155,7 +155,7 @@ const VoixCarte = (() => {
     if (!etat) { $v("ligne").hidden = $v("corps").hidden = true; return; }
     $v("ligne").hidden = false;
     const r = etat.settings, marche = r.on, manque = etat.needs, j = etat.job, charge = j && !j.finished;
-    // (v0.16) About's column: « On » only when the server says the voice is on and lacks nothing
+    // (v0.16) About's column: "On" only when the server says the voice is on and lacks nothing
     Apropos.pastille("voix", marche && !(manque && manque.length) ? {genre: "allume", texte: tr("On", "Activée")} : null);
     const b = $v("on");
     b.setAttribute("aria-checked", String(marche));

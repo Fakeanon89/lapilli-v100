@@ -1,6 +1,6 @@
 /* (Lapilli v0.16) About, a window of its own.
  *
- * Asked for on 16/12/2026: About had become a long page of ten cards; a click on About now opens a window of the right size over
+ * About had become a long page of ten cards: a click on About now opens a window of the right size over
  * the view in use. The column on its left says who answers (the model in service), searches every setting (in both languages) and
  * lists the sections, each with a live pill; the panel on its right shows one section at a time. The cards inside are the page's
  * own, with their ids: lapilli.js, lapilli-modeles.js and lapilli-voix-carte.js fill them as before. A section whose cards that
@@ -22,7 +22,7 @@ const Apropos = (() => {
   let efface = false;                      // an Esc has just cleared the search: its "cancel" leaves the window open
   // the section asked for (the address, a link, the last one seen) whose cards the page fills only once the window is open
   // (Engine settings, Voice: their reading starts there): the window shows another one meanwhile, then comes to it, unless the
-  // hand has chosen in between. A reload on #apropos/reglages opened Model and engine, seen by the bench (16/12)
+  // hand has chosen in between (a reload on #apropos/reglages opened Model and engine)
   let attendue = null, attendueCible = null, attendueJusqua = 0;
   let version = "";                        // Lapilli's version, the last one read (a restart has none for a moment)
 

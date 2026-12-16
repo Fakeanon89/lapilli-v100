@@ -943,7 +943,7 @@ div.outil__cle { margin: 0 0 6px; }
 }
 
 /* ------------------------------------------------------------------ about */
-/* (v0.16) About is a window (below, « About, a window of its own ») : its cards' sentences keep the page's own spacing */
+/* (v0.16) About is a window (below, "About, a window of its own"): its cards' sentences keep the page's own spacing */
 .reglages p { margin: 0; }
 .faits { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 10px 20px; margin: 0; font-size: 14px; }
 .faits dt { color: var(--encre-douce); }
@@ -1405,7 +1405,7 @@ div.outil__cle { margin: 0 0 6px; }
 }
 
 /* ------------------------------------------------------------------ About, a window of its own (v0.16)
-   SA demande (16/12) : un clic sur About ouvre une fenêtre bien dimensionnée au lieu d'une page. A native <dialog> (the page
+   A click on About opens a window of the right size instead of a page. A native <dialog> (the page
    behind is inert, Esc and the focus trap come with it): the column of sections on the left (who answers, the search, the
    sections with their live pills), one section at a time on the right (its header, its groups of settings, the action bar
    that stays at the bottom). On a phone, two screens: the list, then the section. lapilli-apropos.js runs it. */
