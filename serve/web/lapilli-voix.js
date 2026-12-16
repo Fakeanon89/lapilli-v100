@@ -72,7 +72,7 @@ const Voix = (() => {
         if (!r.ok) throw await refus(r);
       }
       location.href = `https://${location.host}/#sure/${LANGUE}/${document.documentElement.dataset.theme === "dark" ? "dark" : "light"}`;
-    } catch (e) { annonce("erreur", tr("https could not be turned on", "Impossible d'allumer https"), trServeur(String(e.message || e)), 9000); }
+    } catch (e) { annonce("erreur", tr("https could not be turned on", "Impossible d'allumer https"), refusLu(e), 9000); }
   }
 
   function refusMicro(e) {

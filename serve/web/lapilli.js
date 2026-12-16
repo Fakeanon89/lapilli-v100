@@ -170,7 +170,15 @@ async function refus(r) {
   if (code === "unknown_request") texte = tr("The server no longer knows this response.", "Le serveur ne connaît plus cette réponse.");
   const err = new Error(texte || tr(`The server returned ${r.status}${message ? `: ${message}` : ""}.`, `Le serveur a répondu ${r.status}${message ? `\u00a0: ${message}` : ""}.`));
   err.code = code; err.statut = r.status; err.detail = message;
+  err.generique = !texte;                         // (v0.16) the sentence is the server's own words (refusLu translates them)
   return err;
+}
+
+// (v0.16) a refusal's sentence as refus() made it, with the server's own words in the page's language (SERVEUR_FR) when the
+// sentence is theirs: the reason is translated, not the sentence around it. The English page keeps the sentence as it was
+function refusLu(e) {
+  if (!e || LANGUE !== "fr" || !e.generique || !e.detail) return String((e && e.message) || e);
+  return `Le serveur a répondu ${e.statut}\u00a0: ${sansPoint(trServeur(sansPoint(e.detail)))}.`;
 }
 
 let sante = {model: "flash-next", max_context: 0, api_key: false, loaded: true};
@@ -384,7 +392,7 @@ function nomCourt(n, max = 30) {
   return `${t}…${q}`;
 }
 function texteFichier(f) {                             // a file of the folder as the list shows it
-  if (f.refused) return sansLora(f.refused);
+  if (f.refused) return sansLora(trServeur(f.refused));   // (v0.16) in French too (SERVEUR_FR)
   return f.kind === "peft" ? tr(`${nomCourt(f.file)} (PEFT folder)`, `${nomCourt(f.file)} (dossier PEFT)`) : nomCourt(f.file);
 }
 function infosAdaptateur(a, L, m) {                    // what is known of an adapter of the list: its size and rank, served or not
@@ -467,7 +475,7 @@ function dessinerLora(L, occupe) {
     ri.hidden = !infos.length;
     const l = laisses.find((x) => x.name === a.name), p = r.querySelector(".lora__laisse");
     p.hidden = !l;
-    p.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(l.why)}.`) : "";
+    p.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(trServeur(sansPoint(l.why)))}.`) : "";
   });
   $("m-lora-plus-ligne").hidden = fixe;
   $("m-lora-plus").disabled = gele || b.adapters.length >= 8 || !offerts.length;
@@ -509,7 +517,7 @@ function dessinerLora(L, occupe) {
     if (document.activeElement !== alias) alias.value = n.name;
     const l = laisses.find((x) => x.name === n.name), pl = r.querySelector(".lora__laisse");
     pl.hidden = !l;
-    pl.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(l.why)}.`) : "";
+    pl.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(trServeur(sansPoint(l.why)))}.`) : "";
     [...r.querySelectorAll(".lora__paire")].forEach((pr) => {
       const x = n.mix[+pr.dataset.j];
       pr.querySelector(".lora__paire-adaptateur").value = x.adapter;
@@ -749,9 +757,9 @@ function dessinerReglagesMoteur() {
     texte = refusMoteur; fermable = true;
   } else if (marque === resultatMoteur && marque !== resultatFerme) {
     fermable = true;
-    if (st.status === "ok") texte = tr(`Applied: ${resumeMoteur(st, false)}${st.note ? `, but ${sansPoint(st.note)}` : ""}.`, `Appliqué\u00a0: ${resumeMoteur(st, false)}${st.note ? `, mais ${sansPoint(st.note)}` : ""}.`);
-    else texte = tr(`Not applied: ${sansPoint(st.error) || "the engine did not start"}. `, `Non appliqué\u00a0: ${sansPoint(st.error) || "le moteur n'a pas démarré"}. `) + (st.restored === false
-      ? tr(`The previous settings did not start either: ${sansPoint(st.restore_error) || "no reason given"}.`, `Les réglages d'avant n'ont pas démarré non plus\u00a0: ${sansPoint(st.restore_error) || "aucune raison donnée"}.`)
+    if (st.status === "ok") texte = tr(`Applied: ${resumeMoteur(st, false)}${st.note ? `, but ${sansPoint(st.note)}` : ""}.`, `Appliqué\u00a0: ${resumeMoteur(st, false)}${st.note ? `, mais ${sansPoint(trServeur(sansPoint(st.note)))}` : ""}.`);
+    else texte = tr(`Not applied: ${sansPoint(st.error) || "the engine did not start"}. `, `Non appliqué\u00a0: ${sansPoint(trServeur(sansPoint(st.error))) || "le moteur n'a pas démarré"}. `) + (st.restored === false
+      ? tr(`The previous settings did not start either: ${sansPoint(st.restore_error) || "no reason given"}.`, `Les réglages d'avant n'ont pas démarré non plus\u00a0: ${sansPoint(trServeur(sansPoint(st.restore_error))) || "aucune raison donnée"}.`)
       : tr("The engine is back on its previous settings.", "Le moteur est revenu à ses réglages d'avant."));
   } else if (change) texte = tr("Not applied yet.", "Pas encore appliqué.");
   const genre = !fermable ? "" : refusMoteur || st.status === "failed" ? "echec" : "ok";
@@ -1276,10 +1284,11 @@ async function faireGeste(quoi, modele) {
         : tr(`${modele} loaded.`, `${modele} est chargé.`);
   } else {
     const msg = sansPoint((corps && corps.error && corps.error.message) || (r ? `HTTP ${r.status}` : tr("the server cannot be reached", "le serveur est injoignable")));
+    const msgFr = sansPoint(trServeur(msg));        // (v0.16) the server's reason in French too (SERVEUR_FR); the English page keeps it as is
     if (r && r.status === 409 && quoi === "unload") texte = tr("Not unloaded: a response is being written or waiting. Unload it when it has finished.", "Pas déchargé\u00a0: une réponse s'écrit ou attend. Décharge-le quand elle est finie.");
     else if (r && r.status === 401) texte = tr("This server requires an API key: add it under Page settings.", "Ce serveur demande une clé d'API\u00a0: ajoute-la dans Réglages de la page.");
-    else if (quoi === "unload") texte = tr(`Not unloaded: ${msg}.`, `Pas déchargé\u00a0: ${msg}.`);
-    else texte = tr(`${modele} did not load: ${msg}.`, `${modele} n'a pas chargé\u00a0: ${msg}.`);
+    else if (quoi === "unload") texte = tr(`Not unloaded: ${msg}.`, `Pas déchargé\u00a0: ${msgFr}.`);
+    else texte = tr(`${modele} did not load: ${msg}.`, `${modele} n'a pas chargé\u00a0: ${msgFr}.`);
   }
   geste.ok = ok;
   geste.apres = releveNumero;      // held until a reading that starts after this answer
@@ -2405,7 +2414,7 @@ async function compacter(c, attente = null, plan = planCompaction(c, "manuel")) 
     const r = await fetch("v1/chat/completions", {method: "POST", headers: entetes(true), body: JSON.stringify(corps), signal: controleur.signal});
     if (!r.ok) throw await refus(r);
     await lireFlux(r, (j) => {
-      if (j.error) throw new Error(j.error.message || tr("The engine reported an error.", "Le moteur a signalé une erreur."));
+      if (j.error) throw new Error(trServeur(j.error.message) || tr("The engine reported an error.", "Le moteur a signalé une erreur."));
       if (j.usage) usage = j.usage;
       const ch = (j.choices && j.choices[0]) || {};
       if (ch.finish_reason) fin = ch.finish_reason;
@@ -3504,7 +3513,7 @@ async function demander(c, rattrapage = false, suite = null) {
       if (!donnee || donnee === "[DONE]") return;
       let j;
       try { j = JSON.parse(donnee); } catch (e) { return; }
-      if (j.error) throw new Error(j.error.message || tr("The engine reported an error.", "Le moteur a signalé une erreur."));
+      if (j.error) throw new Error(trServeur(j.error.message) || tr("The engine reported an error.", "Le moteur a signalé une erreur."));
       if (j.usage) usage = j.usage;
       if (j.timings) timings = j.timings;
       const ch = (j.choices && j.choices[0]) || {};
@@ -3563,7 +3572,7 @@ async function demander(c, rattrapage = false, suite = null) {
     // the request instead of ending it (src/dense/session.cpp). For the page it is a response the context cut.
     else if (/no room for a draft block/i.test(String(e.message || ""))) { fin = "length"; m.pleinMoteur = true; }
     else {
-      m.erreur = String(e.message || e);
+      m.erreur = refusLu(e);
       // refused for lack of room with messages before this one: it is the conversation that no longer fits. What the
       // server says it weighs (its own count) is kept: a compaction can still make room and send the message again.
       if (e.statut === 400 && /context/i.test(`${e.code} ${e.detail}`) && vueModele(c.messages).filter((x) => !estNoeud(x) && x !== m).length > 1) {
