@@ -65,7 +65,7 @@ const Catalogue = (() => {
   }
   function planifier() {
     clearTimeout(minuterie);
-    const ms = enCours() ? (document.hidden ? 4000 : 1000) : (vue === "apropos" && !document.hidden ? 20000 : 0);
+    const ms = enCours() ? (document.hidden ? 4000 : 1000) : (Apropos.ouvert() && !document.hidden ? 20000 : 0);
     if (ms) minuterie = setTimeout(lire, ms);
   }
   function fin(job) {
@@ -475,20 +475,17 @@ const Catalogue = (() => {
     if (j && EN_COURS.includes(j.state)) {
       const p = progres(j);
       pieces = [tr(`${p.mot} ${j.label}`, `${p.mot} de ${j.label}`), `${nf(p.pct)}${LANGUE === "fr" ? "\u00a0%" : "%"}`];
+      Apropos.pastille("modeles", {genre: "anneau", p: p.pct, titre: `${pieces[0]} · ${pieces[1]}`});   // (v0.16) the column says it too
     } else {
       pieces = [tete.enService, tete.texte,
         tete.n > 1 ? tr(`${tete.n} on this server`, `${tete.n} sur ce serveur`) : "",
         offre ? tr(`${offre} to download`, `${offre} à télécharger`) : ""];
+      Apropos.pastille("modeles", tete.n > 0 ? {texte: nf(tete.n), titre: tr(`${tete.n} on this server`, `${tete.n} sur ce serveur`)} : null);
     }
     $("mo-resume").innerHTML = morceaux(pieces);
   }
-  function basculer(ouvrirLa = null) {
-    const b = $("mo-bascule");
-    const ouvert = ouvrirLa == null ? b.getAttribute("aria-expanded") !== "true" : ouvrirLa;
-    b.setAttribute("aria-expanded", String(ouvert));
-    $("mo-corps").hidden = !ouvert;
-    memoire.ecrire("modeles.replie", !ouvert);
-  }
+  // (v0.16) the card no longer folds: About's Models section is its own (its fold button left with the About page)
+  function basculer() { $("mo-corps").hidden = false; }
 
   function dessiner() {
     if (!$("carte-modeles")) return;
@@ -497,8 +494,7 @@ const Catalogue = (() => {
     dessinerResume();
   }
   function init() {
-    basculer(!memoire.lire("modeles.replie", false));
-    $("mo-bascule").addEventListener("click", () => basculer());
+    basculer();
     $("mo-catalogue-liste").addEventListener("click", (ev) => {
       const b = ev.target.closest("button[data-action]");
       const t = b && b.closest(".offre");
@@ -520,7 +516,7 @@ const Catalogue = (() => {
     $("tl-fermer").onclick = fermer;
     $("tl-utiliser").onclick = () => { const j = etat && etat.install_job, r = j && ligne(j.model); if (r && r.name) utiliser(r.name); };
     $("tl-effacer").onclick = () => { const j = etat && etat.install_job; if (j) effacer(j.model); };
-    document.addEventListener("visibilitychange", () => { if (!document.hidden && (enCours() || vue === "apropos")) lire(); else planifier(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && (enCours() || Apropos.ouvert())) lire(); else planifier(); });
     lire();                            // a download another tab started, or one under way before a reload
   }
   return {

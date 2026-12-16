@@ -155,6 +155,8 @@ const VoixCarte = (() => {
     if (!etat) { $v("ligne").hidden = $v("corps").hidden = true; return; }
     $v("ligne").hidden = false;
     const r = etat.settings, marche = r.on, manque = etat.needs, j = etat.job, charge = j && !j.finished;
+    // (v0.16) About's column: « On » only when the server says the voice is on and lacks nothing
+    Apropos.pastille("voix", marche && !(manque && manque.length) ? {genre: "allume", texte: tr("On", "Activée")} : null);
     const b = $v("on");
     b.setAttribute("aria-checked", String(marche));
     b.disabled = fixe("on");
@@ -437,7 +439,7 @@ const VoixCarte = (() => {
       else if (j.state === "cancelled") annonce("info", tr("The download was stopped", "Le téléchargement a été arrêté"), "", 6000);
     }
     travail = vif ? j.state : null;
-    if (vif && vue === "apropos") minuterie = setTimeout(lire, document.hidden ? 4000 : 1000);
+    if (vif && Apropos.ouvert()) minuterie = setTimeout(lire, document.hidden ? 4000 : 1000);
   }
 
   // ------------------------------------------------------------------------------------------------------------- the page
@@ -445,7 +447,7 @@ const VoixCarte = (() => {
   function releve(m) {                                // each reading of /metrics: the state again when it has changed
     const v = m && m.voice;
     if (!v) { if (etat) { etat = null; echec = ""; dessiner(); } revLue = null; return; }
-    if (v.rev !== revLue) { revLue = v.rev; if (vue === "apropos") lire(); }
+    if (v.rev !== revLue) { revLue = v.rev; if (Apropos.ouvert()) lire(); }
   }
   function brancherPage() {
     $v("on").onclick = () => {

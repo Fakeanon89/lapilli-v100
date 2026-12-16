@@ -44,11 +44,13 @@ function trN(n, enUn, enPlus, frUn, frPlus) {
 function traduirePage(racine = document) {
   if (LANGUE !== "fr") return;
   document.documentElement.lang = "fr";
-  for (const el of racine.querySelectorAll("[data-fr]")) el.textContent = el.dataset.fr;
+  // (v0.16) in the About window, the English words stay beside the French ones (data-en): its search finds a setting in both languages
+  const garder = (el, t) => { if (t && el.closest("#apropos") && !("en" in el.dataset)) el.dataset.en = t.trim(); };
+  for (const el of racine.querySelectorAll("[data-fr]")) { garder(el, el.textContent); el.textContent = el.dataset.fr; }
   // an element with icons or fields beside its words: only its own words change (its children stay the same elements)
   for (const el of racine.querySelectorAll("[data-fr-texte]")) {
     const n = [...el.childNodes].find(x => x.nodeType === 3 && x.textContent.trim());
-    if (n) n.textContent = n.textContent.replace(n.textContent.trim(), el.dataset.frTexte);
+    if (n) { garder(el, n.textContent); n.textContent = n.textContent.replace(n.textContent.trim(), el.dataset.frTexte); }
   }
   for (const el of racine.querySelectorAll("[data-fr-html]")) el.innerHTML = el.dataset.frHtml;
   // the welcome suggestions: the message a click sends, in the page's language

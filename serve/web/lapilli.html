@@ -29,6 +29,7 @@
 <script defer src="web/lapilli-voix.js"></script>
 <script defer src="web/lapilli-voix-moi.js"></script>
 <script defer src="web/lapilli-voix-carte.js"></script>
+<script defer src="web/lapilli-apropos.js"></script>
 <script defer src="web/lapilli.js"></script>
 </head>
 <body>
@@ -38,7 +39,8 @@
     <svg class="ic"><use href="web/lapilli-icons.svg#i-panneau"/></svg></button>
   <a class="marque" href="#" id="marque" aria-label="Lapilli, go to chat" data-fr-aria-label="Lapilli, aller à la discussion">
     <img src="web/lapilli-logo.svg" alt="" width="28" height="28"><span>Lapilli</span></a>
-  <nav class="onglets" role="tablist" aria-label="Views" data-fr-aria-label="Vues">
+  <nav class="onglets" aria-label="Views" data-fr-aria-label="Vues">
+    <div class="onglets__liste" role="tablist" aria-label="Views" data-fr-aria-label="Vues">
     <button class="onglet" role="tab" id="onglet-discussion" data-vue="discussion" title="Chat" data-fr-title="Discussion" aria-label="Chat" data-fr-aria-label="Discussion" aria-controls="vue-discussion" aria-selected="true">
       <svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-discussion"/></svg><span data-fr="Discussion">Chat</span></button>
     <button class="onglet" role="tab" id="onglet-images" data-vue="images" title="Images" aria-label="Images" aria-controls="vue-images" aria-selected="false" hidden>
@@ -47,7 +49,8 @@
       <svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-moniteur"/></svg><span data-fr="Moniteur">Monitor</span></button>
     <button class="onglet" role="tab" id="onglet-experts" data-vue="experts" title="Experts" aria-label="Experts" aria-controls="vue-experts" aria-selected="false" hidden>
       <svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-experts"/></svg><span>Experts</span></button>
-    <button class="onglet" role="tab" id="onglet-apropos" data-vue="apropos" title="About" data-fr-title="À propos" aria-label="About" data-fr-aria-label="À propos" aria-controls="vue-apropos" aria-selected="false">
+    </div>
+    <button class="onglet onglet--fenetre" type="button" id="onglet-apropos" data-vue="apropos" title="About" data-fr-title="À propos" aria-label="About" data-fr-aria-label="À propos" aria-haspopup="dialog" aria-controls="apropos" aria-expanded="false">
       <svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-info"/></svg><span data-fr="À propos">About</span></button>
   </nav>
   <span class="entete__espace"></span>
@@ -443,329 +446,437 @@
     </div>
   </section>
 
-  <!-- ================================ About ================================ -->
-  <section class="vue vue--defile" id="vue-apropos" role="tabpanel" aria-labelledby="onglet-apropos" hidden>
-    <div class="apropos">
-      <!-- (v0.8) Models: the server's models, then the catalog's others to download; the card folds (its header) -->
-      <div class="carte carte--repliable" id="carte-modeles" hidden>
-        <button class="carte__bascule" id="mo-bascule" type="button" aria-expanded="true" aria-controls="mo-corps">
-          <span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-cube"/></svg></span>
-          <span class="carte__titres">
-            <span class="carte__titre" data-fr="Modèles">Models</span>
-            <span class="carte__resume morceaux--propres" id="mo-resume"></span>
-          </span>
-          <svg class="ic chevron" aria-hidden="true"><use href="web/lapilli-icons.svg#i-chevron"/></svg>
-        </button>
-        <div class="carte__corps" id="mo-corps">
-          <div class="modeles" id="modeles-liste"></div>
-          <div class="etat-moteur" id="mo-etat-boite" hidden>
-            <svg class="ic" id="mo-etat-ic" hidden><use href="web/lapilli-icons.svg#i-succes"/></svg>
-            <span class="petit" id="mo-etat" role="status"></span>
-            <button class="btn btn--icone btn--mini" id="mo-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
+</main>
+
+<!-- ================================ About (v0.16 : une fenêtre à elle, lapilli-apropos.js) ================================
+     Une colonne (l'identité, la recherche, les rubriques) et un panneau qui montre une rubrique à la fois. Les cartes d'avant y sont
+     telles quelles, avec leurs identifiants : le code qui les remplit n'a pas changé. Une rubrique dont toutes les cartes sont
+     cachées par ce code (un serveur sans voix…) cache aussi sa ligne de la colonne. -->
+<dialog class="reglages" id="apropos" aria-labelledby="ap-titre">
+  <div class="reglages__cadre">
+    <div class="reglages__cote">
+      <div class="reglages__identite">
+        <span class="reglages__logo" aria-hidden="true"><img src="web/lapilli-logo.svg" alt="" width="30" height="30"></span>
+        <span class="reglages__nom"><span class="reglages__titre" id="ap-titre" data-fr="À propos">About</span><span class="reglages__version" id="ap-version"></span></span>
+        <button class="btn btn--icone reglages__fermer reglages__fermer--liste" id="ap-fermer-liste" type="button" aria-label="Close" data-fr-aria-label="Fermer" title="Close (Esc)" data-fr-title="Fermer (Échap)">
+          <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+      </div>
+      <p class="reglages__service" id="ap-service"><span class="reglages__point" id="ap-point" aria-hidden="true"></span><span class="reglages__modele" id="ap-modele"></span></p>
+      <label class="reglages__recherche">
+        <svg class="ic ic--p" aria-hidden="true"><use href="web/lapilli-icons.svg#i-chercher"/></svg>
+        <input class="reglages__chercher" id="ap-recherche" type="search" autocomplete="off" spellcheck="false" enterkeyhint="go" placeholder="Search settings" data-fr-placeholder="Chercher un réglage" aria-label="Search settings" data-fr-aria-label="Chercher un réglage" aria-controls="ap-resultats" aria-autocomplete="list">
+        <kbd class="reglages__touche" aria-hidden="true">/</kbd>
+      </label>
+      <div class="reglages__resultats" id="ap-resultats" role="listbox" aria-label="Settings found" data-fr-aria-label="Réglages trouvés" hidden></div>
+      <nav class="reglages__rubriques" id="ap-rubriques" role="tablist" aria-orientation="vertical" aria-labelledby="ap-titre">
+          <span class="reglages__groupe" aria-hidden="true" data-fr="Serveur">Server</span>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-modeles" data-rubrique="modeles" aria-controls="rub-modeles" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-cube"/></svg></span><span class="reglages__libelle" data-fr="Modèles">Models</span><span class="reglages__pastille" id="ap-p-modeles" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-moteur" data-rubrique="moteur" aria-controls="rub-moteur" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-eclair"/></svg></span><span class="reglages__libelle" data-fr="Modèle et moteur">Model and engine</span><span class="reglages__pastille" id="ap-p-moteur" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-reglages" data-rubrique="reglages" aria-controls="rub-reglages" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-reglages"/></svg></span><span class="reglages__libelle" data-fr="Réglages du moteur">Engine settings</span><span class="reglages__pastille" id="ap-p-reglages" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-defauts" data-rubrique="defauts" aria-controls="rub-defauts" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-reflexion"/></svg></span><span class="reglages__libelle" data-fr="Réponses par défaut">Default answers</span><span class="reglages__pastille" id="ap-p-defauts" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-voix" data-rubrique="voix" aria-controls="rub-voix" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-voix"/></svg></span><span class="reglages__libelle" data-fr="Voix">Voice</span><span class="reglages__pastille" id="ap-p-voix" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-materiel" data-rubrique="materiel" aria-controls="rub-materiel" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-carte"/></svg></span><span class="reglages__libelle" data-fr="Matériel">Hardware</span><span class="reglages__pastille" id="ap-p-materiel" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-connecter" data-rubrique="connecter" aria-controls="rub-connecter" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-lien"/></svg></span><span class="reglages__libelle" data-fr="Connecter tes outils">Connect your tools</span><span class="reglages__pastille" id="ap-p-connecter" hidden></span></button>
+          <span class="reglages__groupe" aria-hidden="true" data-fr="Cette page">This page</span>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-page" data-rubrique="page" aria-controls="rub-page" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-panneau"/></svg></span><span class="reglages__libelle" data-fr="Réglages de la page">Page settings</span><span class="reglages__pastille" id="ap-p-page" hidden></span></button>
+          <button class="reglages__lien" type="button" role="tab" id="ap-r-credits" data-rubrique="credits" aria-controls="rub-credits" aria-selected="false" tabindex="-1">
+            <span class="reglages__ic" aria-hidden="true"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-info"/></svg></span><span class="reglages__libelle" data-fr="Crédits">Credits</span><span class="reglages__pastille" id="ap-p-credits" hidden></span></button>
+      </nav>
+    </div>
+    <div class="reglages__panneau">
+      <div class="reglages__barre">
+        <button class="btn btn--icone reglages__retour" id="ap-retour" type="button" aria-label="All sections" data-fr-aria-label="Toutes les rubriques" title="All sections" data-fr-title="Toutes les rubriques">
+          <svg class="ic"><use href="web/lapilli-icons.svg#i-retour"/></svg></button>
+        <span class="reglages__barre-titre" id="ap-barre-titre" aria-hidden="true"></span>
+        <button class="btn btn--icone reglages__fermer" id="ap-fermer" type="button" aria-label="Close" data-fr-aria-label="Fermer" title="Close (Esc)" data-fr-title="Fermer (Échap)">
+          <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+      </div>
+      <div class="reglages__defile" id="vue-apropos">
+      <section class="rubrique" id="rub-modeles" data-rubrique="modeles" role="tabpanel" aria-labelledby="ap-r-modeles" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-cube"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Modèles">Models</h2>
+            <p class="rubrique__desc doux morceaux--propres" id="mo-resume"></p>
+          </div>
+        </header>
+        <div class="carte carte--telechargement" id="carte-telechargement" hidden>
+          <div class="carte__tete carte__tete--icone">
+            <span class="carte__icone carte__icone--vive" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-telecharger"/></svg></span>
+            <span class="carte__titres">
+              <span class="carte__titre" id="tl-titre"></span>
+              <span class="carte__resume" id="tl-sous-titre"></span>
+            </span>
+            <span class="tl-taille" id="tl-taille"></span>
+            <button class="btn btn--icone btn--mini" id="tl-fermer" type="button" aria-label="Close the download card" data-fr-aria-label="Fermer la carte du téléchargement" title="Close" data-fr-title="Fermer">
               <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
           </div>
-          <p class="doux petit" id="modeles-aide"></p>
-          <section class="catalogue" id="mo-catalogue" aria-labelledby="mo-catalogue-titre" hidden>
-            <div class="catalogue__tete">
-              <h3 class="catalogue__titre" id="mo-catalogue-titre" data-fr="À télécharger">Available to download</h3>
-              <span class="catalogue__dossier morceaux--propres" id="mo-dossier"></span>
+          <ol class="etapes" id="tl-etapes"></ol>
+          <div class="tl-progres" id="tl-progres" hidden>
+            <div class="barre barre--grande" id="tl-barre"><div class="barre__plein" id="tl-plein"></div></div>
+            <div class="tl-ligne"><span class="tl-chiffres" id="tl-chiffres"></span><span class="tl-reste morceaux--propres" id="tl-reste"></span></div>
+            <div class="tl-fichier morceaux--propres" id="tl-fichier"></div>
+          </div>
+          <dl class="faits faits--plan" id="tl-plan"></dl>
+          <div class="tl-notes" id="tl-notes"></div>
+          <div class="tl-licences" id="tl-licences"></div>
+          <label class="tl-accord" id="tl-accord-ligne"><input type="checkbox" id="tl-accord"><span data-fr="J&#x27;accepte ces licences">I accept these licenses</span></label>
+          <div class="etat-moteur tl-resultat" id="tl-resultat" hidden>
+            <svg class="ic" id="tl-resultat-ic"><use href="web/lapilli-icons.svg#i-succes"/></svg>
+            <span class="petit" id="tl-resultat-texte" role="status"></span>
+          </div>
+          <div class="carte__pied tl-pied">
+            <button class="btn btn--accent btn--petit" id="tl-go" type="button"></button>
+            <button class="btn btn--doux btn--petit" id="tl-stop" type="button" data-fr="Arrêter le téléchargement" hidden>Stop the download</button>
+            <button class="btn btn--accent btn--petit" id="tl-utiliser" type="button" hidden></button>
+            <button class="btn btn--doux btn--petit" id="tl-effacer" type="button" hidden></button>
+            <button class="btn btn--doux btn--petit" id="tl-annuler" type="button" data-fr="Annuler" hidden>Cancel</button>
+          </div>
+        </div>
+        <div class="carte carte--modeles" id="carte-modeles" hidden>
+          <div class="carte__corps" id="mo-corps">
+            <div class="modeles" id="modeles-liste"></div>
+            <div class="etat-moteur" id="mo-etat-boite" hidden>
+              <svg class="ic" id="mo-etat-ic" hidden><use href="web/lapilli-icons.svg#i-succes"/></svg>
+              <span class="petit" id="mo-etat" role="status"></span>
+              <button class="btn btn--icone btn--mini" id="mo-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
+                <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
             </div>
-            <div class="catalogue__liste" id="mo-catalogue-liste"></div>
-          </section>
-        </div>
-      </div>
-      <!-- (v0.8) the download of a model of the catalog: what it takes, its licenses, then its steps as they go -->
-      <div class="carte carte--telechargement" id="carte-telechargement" hidden>
-        <div class="carte__tete carte__tete--icone">
-          <span class="carte__icone carte__icone--vive" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-telecharger"/></svg></span>
-          <span class="carte__titres">
-            <span class="carte__titre" id="tl-titre"></span>
-            <span class="carte__resume" id="tl-sous-titre"></span>
-          </span>
-          <span class="tl-taille" id="tl-taille"></span>
-          <button class="btn btn--icone btn--mini" id="tl-fermer" type="button" aria-label="Close the download card" data-fr-aria-label="Fermer la carte du téléchargement" title="Close" data-fr-title="Fermer">
-            <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
-        </div>
-        <ol class="etapes" id="tl-etapes"></ol>
-        <div class="tl-progres" id="tl-progres" hidden>
-          <div class="barre barre--grande" id="tl-barre"><div class="barre__plein" id="tl-plein"></div></div>
-          <div class="tl-ligne"><span class="tl-chiffres" id="tl-chiffres"></span><span class="tl-reste morceaux--propres" id="tl-reste"></span></div>
-          <div class="tl-fichier morceaux--propres" id="tl-fichier"></div>
-        </div>
-        <dl class="faits faits--plan" id="tl-plan"></dl>
-        <div class="tl-notes" id="tl-notes"></div>
-        <div class="tl-licences" id="tl-licences"></div>
-        <label class="tl-accord" id="tl-accord-ligne"><input type="checkbox" id="tl-accord"><span data-fr="J&#x27;accepte ces licences">I accept these licenses</span></label>
-        <div class="etat-moteur tl-resultat" id="tl-resultat" hidden>
-          <svg class="ic" id="tl-resultat-ic"><use href="web/lapilli-icons.svg#i-succes"/></svg>
-          <span class="petit" id="tl-resultat-texte" role="status"></span>
-        </div>
-        <div class="carte__pied tl-pied">
-          <button class="btn btn--accent btn--petit" id="tl-go" type="button"></button>
-          <button class="btn btn--doux btn--petit" id="tl-stop" type="button" data-fr="Arrêter le téléchargement" hidden>Stop the download</button>
-          <button class="btn btn--accent btn--petit" id="tl-utiliser" type="button" hidden></button>
-          <button class="btn btn--doux btn--petit" id="tl-effacer" type="button" hidden></button>
-          <button class="btn btn--doux btn--petit" id="tl-annuler" type="button" data-fr="Annuler" hidden>Cancel</button>
-        </div>
-      </div>
-      <div class="carte">
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-eclair"/></svg></span><span class="carte__titre" data-fr="Modèle et moteur">Model and engine</span></div>
-        <dl class="faits" id="faits-moteur"></dl>
-        <div class="bascule-ligne" id="ligne-versions" hidden><span data-fr-texte="Chercher les nouvelles versions">Look for new versions<br><span class="doux petit" id="versions-note"></span></span>
-          <button class="bascule" id="bascule-versions" type="button" role="switch" aria-checked="true" aria-label="Look for new versions" data-fr-aria-label="Chercher les nouvelles versions"></button></div>
-      </div>
-      <div class="carte" id="carte-reglages-moteur" hidden>
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-reglages"/></svg></span><span class="carte__titre" data-fr="Réglages du moteur">Engine settings</span></div>
-        <p class="doux" data-fr="Ce serveur les garde pour ce modèle, pour tous ceux qui s&#x27;en servent. Appliquer relance le moteur&#8239;; une réponse en cours d&#x27;écriture se termine d&#x27;abord.">This server keeps them for this model, for everyone who uses it. Applying restarts the engine;
-          a response being written finishes first.</p>
-        <div class="champ">
-          <label class="champ__libelle" for="m-contexte" data-fr-texte="Longueur du contexte">Context length <output id="o-m-contexte"></output></label>
-          <select class="entree" id="m-contexte"></select>
-          <span class="doux petit" id="m-contexte-note"></span>
-        </div>
-        <div class="bascule-ligne"><span data-fr-texte="Lecture des images">Image input<br><span class="doux petit" id="m-vision-note"></span></span>
-          <button class="bascule" id="m-vision" type="button" role="switch" aria-checked="false" aria-label="Image input" data-fr-aria-label="Lecture des images"></button></div>
-        <div class="bascule-ligne"><span data-fr-texte="Brouillons">Drafts<br><span class="doux petit" id="m-brouillon-note"></span></span>
-          <button class="bascule" id="m-brouillon" type="button" role="switch" aria-checked="false" aria-label="Drafts" data-fr-aria-label="Brouillons"></button></div>
-        <!-- (v0.16) the requests the engine serves at once (--max-running): one by default since Basalt 0.7.2 -->
-        <div class="champ" id="m-places-champ" hidden>
-          <span class="champ__libelle" id="lib-m-places" data-fr="Demandes servies à la fois">Requests served at once</span>
-          <div class="segments" id="m-places" role="radiogroup" aria-labelledby="lib-m-places"></div>
-          <span class="doux petit" id="m-places-note"></span>
-        </div>
-        <!-- (v0.14) what only some models take: shown for those -->
-        <div class="champ" id="m-cache-champ" hidden>
-          <span class="champ__libelle" id="lib-m-cache" data-fr="Mémoire du contexte">Context memory</span>
-          <div class="segments segments--deux" id="m-cache" role="radiogroup" aria-labelledby="lib-m-cache"></div>
-          <span class="doux petit" id="m-cache-note"></span>
-        </div>
-        <div class="bascule-ligne" id="m-fixe-ligne" hidden><span data-fr-texte="Même texte à chaque fois">Same text every time<br><span class="doux petit" id="m-fixe-note"></span></span>
-          <button class="bascule" id="m-fixe" type="button" role="switch" aria-checked="false" aria-label="Same text every time" data-fr-aria-label="Même texte à chaque fois"></button></div>
-        <div class="bascule-ligne" id="m-table-ligne" hidden><span data-fr-texte="Table du modèle en RAM">The model's table in RAM<br><span class="doux petit" id="m-table-note"></span></span>
-          <button class="bascule" id="m-table" type="button" role="switch" aria-checked="false" aria-label="The model's table in RAM" data-fr-aria-label="Table du modèle en RAM"></button></div>
-        <!-- (v0.16) the LoRA adapters (--lora, --lora-alias...): kept by the server for this model and applied by a restart, like the
-             settings above (the same button, the same state line); their files from the lora folder beside the model only. A model
-             that takes none, or not known yet: one line, no fields (lapilli.js dessinerLora) -->
-        <p class="doux petit" id="m-lora-ligne" hidden></p>
-        <details class="avance lora" id="m-lora" hidden>
-          <summary><span data-fr="Adaptateurs LoRA">LoRA adapters</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
-          <div class="avance__corps lora__corps">
-            <p class="doux petit" data-fr="De petits fichiers qui changent la façon de répondre de ce modèle, sans toucher à ses poids&#160;: jusqu'à 8, et une requête en mélange jusqu'à 4.">Small files that change how this model answers, without changing its weights: up to 8, and a request mixes up to 4.</p>
-            <p class="doux petit lora__dossier" id="m-lora-dossier"></p>
-            <p class="doux petit" id="m-lora-verrou" hidden></p>
-            <div class="lora__liste" id="m-lora-liste"></div>
-            <div class="lora__ajout" id="m-lora-plus-ligne" hidden>
-              <button class="btn btn--doux btn--petit" id="m-lora-plus" type="button"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter un adaptateur">Add an adapter</span></button>
-              <span class="doux petit" id="m-lora-echelle-note" data-fr="De -10 à 10&#160;: 1 tel qu'il a été entraîné, 0 éteint, une échelle négative retire ce qu'il ajoute.">From -10 to 10: 1 as it was trained, 0 off, a negative scale takes away what it adds.</span>
-            </div>
-            <div class="champ" id="m-lora-choix-champ" hidden>
-              <span class="champ__libelle" id="lib-m-lora-choix" data-fr="Requêtes qui n'en choisissent aucun">Requests that choose no adapter</span>
-              <div class="segments segments--deux" id="m-lora-choix" role="radiogroup" aria-labelledby="lib-m-lora-choix">
-                <button type="button" role="radio" data-v="avec" data-fr="Avec les adaptateurs">With the adapters</button>
-                <button type="button" role="radio" data-v="seul" data-fr="Le modèle seul">The model alone</button>
+            <p class="doux petit" id="modeles-aide"></p>
+            <section class="catalogue" id="mo-catalogue" aria-labelledby="mo-catalogue-titre" hidden>
+              <div class="catalogue__tete">
+                <h3 class="catalogue__titre" id="mo-catalogue-titre" data-fr="À télécharger">Available to download</h3>
+                <span class="catalogue__dossier morceaux--propres" id="mo-dossier"></span>
               </div>
-              <span class="doux petit" id="m-lora-choix-note"></span>
-            </div>
-            <div class="bascule-ligne" id="m-lora-images-ligne" hidden><span data-fr-texte="Sans la partie images">Without the image part<br><span class="doux petit" data-fr="Un adaptateur qui change aussi la lecture des images est refusé. Activé&#160;: sa partie texte s'applique, et le départ dit ce qu'il a laissé.">An adapter that also changes image input is refused. On: its text part applies, and the start says what it left out.</span></span>
-              <button class="bascule" id="m-lora-images" type="button" role="switch" aria-checked="false" aria-label="Without the image part" data-fr-aria-label="Sans la partie images"></button></div>
-            <div class="champ" id="m-lora-noms-champ" hidden>
-              <span class="champ__libelle" data-fr="Autres noms du modèle">Other model names</span>
-              <div class="lora__liste" id="m-lora-noms"></div>
-              <div class="lora__ajout">
-                <button class="btn btn--doux btn--petit" id="m-lora-nom-plus" type="button"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter un nom">Add a name</span></button>
-                <span class="doux petit" data-fr="Chacun est un nom de modèle pour les clients, servi par les mêmes poids (GET /v1/models le liste).">Each one is a model name for clients, answered from the same weights (GET /v1/models lists it).</span>
-              </div>
-            </div>
-            <div class="doux petit morceaux--propres lora__sert" id="m-lora-sert" hidden></div>
-          </div>
-        </details>
-        <details class="avance" id="m-roule" hidden>
-          <summary><span data-fr="Ce avec quoi le moteur tourne">What the engine runs with</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
-          <div class="avance__corps">
-            <p class="doux petit" data-fr="Chaque réglage du moteur en service, et d&#x27;où il vient.">Each setting of the running engine, and where it comes from.</p>
-            <dl class="roule" id="m-roule-liste"></dl>
-          </div>
-        </details>
-        <div class="carte__pied">
-          <button class="btn btn--accent btn--petit" id="m-appliquer" type="button" disabled data-fr="Appliquer et relancer">Apply and restart</button>
-          <div class="etat-moteur" id="m-etat-boite" hidden>
-            <svg class="ic" id="m-etat-ic" hidden><use href="web/lapilli-icons.svg#i-succes"/></svg>
-            <span class="petit" id="m-etat" role="status"></span>
-            <button class="btn btn--icone btn--mini" id="m-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
-              <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+              <div class="catalogue__liste" id="mo-catalogue-liste"></div>
+            </section>
           </div>
         </div>
-      </div>
-      <div class="carte" id="carte-defauts" hidden>
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-reflexion"/></svg></span><span class="carte__titre" data-fr="Réponses par défaut">Default answers</span></div>
-        <p class="doux" data-fr="Pour toutes les applications qui utilisent ce serveur, quand une requête ne les donne pas. Enregistrer les applique tout de suite, sans relancer le moteur. La discussion de cette page garde sa propre réflexion, et sa température, son top-p et son top-k quand tu les règles.">For every app that uses this server, when a request does not set them. Saving applies them at once,
-          without restarting the engine. This page's chat keeps its own thinking setting, and its own temperature, top-p and top-k
-          when you set them.</p>
-        <div class="defauts" id="d-liste"></div>
-        <div class="carte__pied">
-          <button class="btn btn--accent btn--petit" id="d-enregistrer" type="button" disabled data-fr="Enregistrer">Save</button>
-          <div class="etat-moteur" id="d-etat-boite" hidden>
-            <svg class="ic" id="d-etat-ic" hidden><use href="web/lapilli-icons.svg#i-succes"/></svg>
-            <span class="petit" id="d-etat" role="status"></span>
-            <button class="btn btn--icone btn--mini" id="d-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
-              <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+      </section>
+      <section class="rubrique" id="rub-moteur" data-rubrique="moteur" role="tabpanel" aria-labelledby="ap-r-moteur" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-eclair"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Modèle et moteur">Model and engine</h2>
           </div>
+        </header>
+        <div class="carte">
+          <dl class="faits" id="faits-moteur"></dl>
+          <div class="bascule-ligne" id="ligne-versions" hidden><span data-fr-texte="Chercher les nouvelles versions">Look for new versions<br><span class="doux petit" id="versions-note"></span></span>
+            <button class="bascule" id="bascule-versions" type="button" role="switch" aria-checked="true" aria-label="Look for new versions" data-fr-aria-label="Chercher les nouvelles versions"></button></div>
         </div>
-      </div>
-      <!-- the voice mode (v0.14, lapilli-voix-carte.js) -->
-      <div class="carte" id="carte-voix" hidden>
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-voix"/></svg></span><span class="carte__titre" data-fr="Voix">Voice</span></div>
-        <p class="doux" data-fr-html="Parle au modèle dans la discussion, et écoute sa réponse. L&#x27;écoute et la voix tournent sur cette machine&#8239;: rien de ce que tu dis n&#x27;en sort. &lt;a href=&quot;https://github.com/chris83-dev/lapilli-v100/blob/main/docs/voice-tutorial.fr.md&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Le guide pas à pas&lt;/a&gt;">Talk to the model in Chat, and hear it answer. Listening and speaking run on this machine: nothing you say leaves it. <a href="https://github.com/chris83-dev/lapilli-v100/blob/main/docs/voice-tutorial.md" target="_blank" rel="noopener noreferrer">The step-by-step guide</a></p>
-        <p class="petit vx-echec" id="vx-echec" role="alert" hidden></p>
-        <div class="bascule-ligne" id="vx-ligne"><span data-fr-texte="Mode vocal">Voice mode<br><span class="doux petit" id="vx-on-note"></span></span>
-          <button class="bascule" id="vx-on" type="button" role="switch" aria-checked="false" aria-label="Voice mode" data-fr-aria-label="Mode vocal"></button></div>
-        <div class="vx-corps" id="vx-corps" hidden>
-          <div class="im-installer vx-installer" id="vx-installer" hidden>
-            <div class="im-installer__tete"><span class="im-installer__titre" id="vx-inst-titre"></span><span class="im-installer__taille" id="vx-inst-taille"></span></div>
-            <div class="barre barre--fine" id="vx-inst-barre" hidden><div class="barre__plein" id="vx-inst-plein"></div></div>
-            <div class="im-installer__infos morceaux--propres" id="vx-inst-infos"></div>
-            <div class="im-installer__licences" id="vx-inst-licences"></div>
-            <label class="im-installer__accord" id="vx-inst-accord-ligne"><input type="checkbox" id="vx-inst-accord"><span data-fr="J&#x27;accepte ces licences">I accept these licenses</span></label>
-            <p class="im-installer__note" id="vx-inst-note" hidden></p>
-            <div class="im-installer__pied">
-              <button type="button" class="btn btn--accent btn--petit" id="vx-inst-go" data-fr="Télécharger">Download</button>
-              <button type="button" class="btn btn--doux btn--petit" id="vx-inst-stop" hidden data-fr="Arrêter le téléchargement">Stop the download</button>
-            </div>
+      </section>
+      <section class="rubrique" id="rub-reglages" data-rubrique="reglages" role="tabpanel" aria-labelledby="ap-r-reglages" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-reglages"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Réglages du moteur">Engine settings</h2>
+            <p class="rubrique__desc doux" data-fr="Ce serveur les garde pour ce modèle, pour tous ceux qui s&#x27;en servent. Appliquer relance le moteur&#8239;; une réponse en cours d&#x27;écriture se termine d&#x27;abord.">This server keeps them for this model, for everyone who uses it. Applying restarts the engine;
+              a response being written finishes first.</p>
           </div>
-          <div class="vx-pret" id="vx-pret" hidden>
-            <button type="button" class="btn btn--accent btn--petit" id="vx-essayer"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-micro"/></svg><span id="vx-essayer-texte" data-fr="Parler maintenant">Talk now</span></button>
-            <p class="doux petit" id="vx-page" hidden></p>
+        </header>
+        <div class="carte" id="carte-reglages-moteur" hidden>
+          <div class="champ">
+            <label class="champ__libelle" for="m-contexte" data-fr-texte="Longueur du contexte">Context length <output id="o-m-contexte"></output></label>
+            <select class="entree" id="m-contexte"></select>
+            <span class="doux petit" id="m-contexte-note"></span>
           </div>
-          <div class="vx-reglages" id="vx-reglages">
-            <div class="champ">
-              <span class="champ__libelle" id="lib-vx-langue" data-fr="Langue que tu parles">Language you speak</span>
-              <div class="segments segments--trois" id="vx-langue" role="radiogroup" aria-labelledby="lib-vx-langue"></div>
-              <span class="doux petit" id="vx-langue-note"></span>
-            </div>
-            <div class="champ">
-              <span class="champ__libelle" id="lib-vx-qui" data-fr="Qui il écoute">Who it listens to</span>
-              <div class="segments segments--trois" id="vx-qui" role="radiogroup" aria-labelledby="lib-vx-qui"></div>
-              <span class="doux petit" id="vx-qui-note"></span>
-              <div class="vx-fichiers" id="vx-gens" hidden></div>
-              <div id="vx-gens-ligne" hidden><button type="button" class="btn btn--doux btn--petit" id="vx-gens-plus"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter une voix">Add a voice</span></button></div>
-              <div class="im-installer vx-moi" id="vx-moi" hidden>
-                <span class="im-installer__titre" data-fr="Enregistrer ta voix">Record your voice</span>
-                <p class="petit" data-fr="Lis ce texte à voix haute, avec ta voix et ton micro de tous les jours.">Read this aloud, with your everyday voice and your everyday microphone.</p>
-                <blockquote class="vx-moi__texte" id="vx-moi-texte"></blockquote>
-                <div class="vx-moi__mesure" id="vx-moi-mesure" hidden><div class="barre barre--fine"><div class="barre__plein" id="vx-moi-plein"></div></div><span class="petit" id="vx-moi-etat" role="status"></span></div>
-                <label class="vx-moi__nom" for="vx-moi-nom"><span class="petit" data-fr="Nom">Name</span><input class="entree" id="vx-moi-nom" type="text" maxlength="40" autocomplete="off"></label>
-                <p class="im-installer__note" id="vx-moi-note" hidden></p>
-                <div class="im-installer__pied">
-                  <button type="button" class="btn btn--accent btn--petit" id="vx-moi-go"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-micro"/></svg><span id="vx-moi-go-texte"></span></button>
-                  <button type="button" class="btn btn--accent btn--petit" id="vx-moi-fin" hidden data-fr="J&#x27;ai fini">I am done</button>
-                  <button type="button" class="btn btn--doux btn--petit" id="vx-moi-annuler" data-fr="Annuler">Cancel</button>
-                </div>
-                <p class="im-installer__note" data-fr="Le son reste dans le dossier de la voix, sur cette machine. Tu peux le réécouter et l&#x27;effacer.">The sound stays in the voice folder, on this machine. You can hear it again, and remove it.</p>
+          <div class="bascule-ligne"><span data-fr-texte="Lecture des images">Image input<br><span class="doux petit" id="m-vision-note"></span></span>
+            <button class="bascule" id="m-vision" type="button" role="switch" aria-checked="false" aria-label="Image input" data-fr-aria-label="Lecture des images"></button></div>
+          <div class="bascule-ligne"><span data-fr-texte="Brouillons">Drafts<br><span class="doux petit" id="m-brouillon-note"></span></span>
+            <button class="bascule" id="m-brouillon" type="button" role="switch" aria-checked="false" aria-label="Drafts" data-fr-aria-label="Brouillons"></button></div>
+          <!-- (v0.16) the requests the engine serves at once (--max-running): one by default since Basalt 0.7.2 -->
+          <div class="champ" id="m-places-champ" hidden>
+            <span class="champ__libelle" id="lib-m-places" data-fr="Demandes servies à la fois">Requests served at once</span>
+            <div class="segments" id="m-places" role="radiogroup" aria-labelledby="lib-m-places"></div>
+            <span class="doux petit" id="m-places-note"></span>
+          </div>
+          <!-- (v0.14) what only some models take: shown for those -->
+          <div class="champ" id="m-cache-champ" hidden>
+            <span class="champ__libelle" id="lib-m-cache" data-fr="Mémoire du contexte">Context memory</span>
+            <div class="segments segments--deux" id="m-cache" role="radiogroup" aria-labelledby="lib-m-cache"></div>
+            <span class="doux petit" id="m-cache-note"></span>
+          </div>
+          <div class="bascule-ligne" id="m-fixe-ligne" hidden><span data-fr-texte="Même texte à chaque fois">Same text every time<br><span class="doux petit" id="m-fixe-note"></span></span>
+            <button class="bascule" id="m-fixe" type="button" role="switch" aria-checked="false" aria-label="Same text every time" data-fr-aria-label="Même texte à chaque fois"></button></div>
+          <div class="bascule-ligne" id="m-table-ligne" hidden><span data-fr-texte="Table du modèle en RAM">The model's table in RAM<br><span class="doux petit" id="m-table-note"></span></span>
+            <button class="bascule" id="m-table" type="button" role="switch" aria-checked="false" aria-label="The model's table in RAM" data-fr-aria-label="Table du modèle en RAM"></button></div>
+          <!-- (v0.16) the LoRA adapters (--lora, --lora-alias...): kept by the server for this model and applied by a restart, like the
+               settings above (the same button, the same state line); their files from the lora folder beside the model only. A model
+               that takes none, or not known yet: one line, no fields (lapilli.js dessinerLora) -->
+          <p class="doux petit" id="m-lora-ligne" hidden></p>
+          <details class="avance lora" id="m-lora" hidden>
+            <summary><span data-fr="Adaptateurs LoRA">LoRA adapters</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
+            <div class="avance__corps lora__corps">
+              <p class="doux petit" data-fr="De petits fichiers qui changent la façon de répondre de ce modèle, sans toucher à ses poids&#160;: jusqu'à 8, et une requête en mélange jusqu'à 4.">Small files that change how this model answers, without changing its weights: up to 8, and a request mixes up to 4.</p>
+              <p class="doux petit lora__dossier" id="m-lora-dossier"></p>
+              <p class="doux petit" id="m-lora-verrou" hidden></p>
+              <div class="lora__liste" id="m-lora-liste"></div>
+              <div class="lora__ajout" id="m-lora-plus-ligne" hidden>
+                <button class="btn btn--doux btn--petit" id="m-lora-plus" type="button"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter un adaptateur">Add an adapter</span></button>
+                <span class="doux petit" id="m-lora-echelle-note" data-fr="De -10 à 10&#160;: 1 tel qu'il a été entraîné, 0 éteint, une échelle négative retire ce qu'il ajoute.">From -10 to 10: 1 as it was trained, 0 off, a negative scale takes away what it adds.</span>
               </div>
-            </div>
-            <div class="vx-groupes" id="vx-voix"></div>
-            <div class="champ">
-              <span class="champ__libelle" id="lib-vx-parler" data-fr="Pour parler">How you talk</span>
-              <div class="segments segments--deux" id="vx-parler" role="radiogroup" aria-labelledby="lib-vx-parler"></div>
-              <span class="doux petit" id="vx-parler-note"></span>
-            </div>
-            <div class="champ" id="vx-patience-champ">
-              <label class="champ__libelle" for="vx-patience" data-fr-texte="Patience">Patience <output id="vx-o-patience"></output></label>
-              <input class="curseur" type="range" id="vx-patience" min="0.5" max="5" step="0.5">
-              <span class="doux petit" data-fr="Combien de temps il attend la suite quand ta phrase semble inachevée.">How long it waits for the rest when your sentence sounds unfinished.</span>
-            </div>
-            <div class="bascule-ligne"><span data-fr-texte="Réfléchir avant de répondre à voix haute">Think before a spoken answer<br><span class="doux petit" data-fr="Éteint, il répond tout de suite. Sa réflexion n&#x27;est jamais lue.">Off, it answers at once. Its thinking is never read aloud.</span></span>
-              <button class="bascule" id="vx-pense" type="button" role="switch" aria-checked="false" aria-label="Think before a spoken answer" data-fr-aria-label="Réfléchir avant de répondre à voix haute"></button></div>
-            <div class="vx-https">
-              <div class="bascule-ligne" id="vx-https-ligne" hidden><span data-fr-texte="Micro des autres appareils">Microphone of other devices<br><span class="doux petit" id="vx-https-note"></span></span>
-                <button class="bascule" id="vx-https" type="button" role="switch" aria-checked="false" aria-label="Microphone of other devices" data-fr-aria-label="Micro des autres appareils"></button></div>
-              <div class="vx-adresses" id="vx-https-adresses" hidden></div>
-            </div>
-            <details class="avance" id="vx-detail">
-              <summary><span data-fr="Plus de réglages">More settings</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
-              <div class="avance__corps">
-                <dl class="faits vx-ou" id="vx-ou"></dl>
-                <div class="vx-deux">
-                  <div class="champ"><label class="champ__libelle" for="vx-oreille" data-fr="L&#x27;oreille">The ear</label><select class="entree" id="vx-oreille"></select><span class="doux petit" data-fr="Sans «&nbsp;nano&nbsp;», deux fois moins de fautes sur les phrases très courtes&nbsp;; au processeur, 0,4&nbsp;s&nbsp;de&nbsp;plus.">Without “nano”, half the mistakes in very short sentences; on the processor, 0.4&nbsp;s&nbsp;more.</span><span class="doux petit morceaux--propres" id="vx-oreille-note"></span></div>
-                  <div class="champ"><label class="champ__libelle" for="vx-lieu" data-fr="Où elle écoute">Where it listens</label><select class="entree" id="vx-lieu"></select></div>
+              <div class="champ" id="m-lora-choix-champ" hidden>
+                <span class="champ__libelle" id="lib-m-lora-choix" data-fr="Requêtes qui n'en choisissent aucun">Requests that choose no adapter</span>
+                <div class="segments segments--deux" id="m-lora-choix" role="radiogroup" aria-labelledby="lib-m-lora-choix">
+                  <button type="button" role="radio" data-v="avec" data-fr="Avec les adaptateurs">With the adapters</button>
+                  <button type="button" role="radio" data-v="seul" data-fr="Le modèle seul">The model alone</button>
                 </div>
-                <div class="champ" id="vx-modele-champ" hidden>
-                  <span class="champ__libelle" id="lib-vx-modele" data-fr="Modèle de voix">Voice model</span>
-                  <div class="segments segments--deux" id="vx-modele" role="radiogroup" aria-labelledby="lib-vx-modele"></div>
-                  <span class="doux petit" id="vx-modele-note"></span>
-                </div>
-                <div class="champ" id="vx-lieu-voix-champ" hidden><label class="champ__libelle" for="vx-lieu-voix" data-fr="Où elle parle">Where it speaks</label><select class="entree" id="vx-lieu-voix"></select></div>
-                <div class="champ" id="vx-ton-champ" hidden>
-                  <label class="champ__libelle" for="vx-ton" data-fr="Sa façon de parler">How it speaks</label>
-                  <input class="entree" id="vx-ton" type="text" maxlength="300" autocomplete="off" placeholder="Calmly, with warmth" data-fr-placeholder="Calmement, avec chaleur">
-                </div>
-                <div class="champ">
-                  <label class="champ__libelle" for="vx-style"><span data-fr="Consigne donnée au modèle">What the model is told</span></label>
-                  <textarea class="entree entree--zone vx-style" id="vx-style" rows="4" maxlength="2000"></textarea>
-                  <span class="doux petit" data-fr="Dite une fois, au début d&#x27;une conversation à voix haute.">Said once, where a conversation turns spoken.</span>
-                  <div id="vx-style-ligne" hidden><button class="btn btn--doux btn--petit" id="vx-style-defaut" type="button" data-fr-texte="Reprendre celle d&#x27;origine"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-regenerer"/></svg>Back to the original</button></div>
-                </div>
-                <div class="champ">
-                  <span class="champ__libelle" data-fr="Fichiers sur ce serveur">Files on this server</span>
-                  <div class="vx-fichiers" id="vx-fichiers"></div>
+                <span class="doux petit" id="m-lora-choix-note"></span>
+              </div>
+              <div class="bascule-ligne" id="m-lora-images-ligne" hidden><span data-fr-texte="Sans la partie images">Without the image part<br><span class="doux petit" data-fr="Un adaptateur qui change aussi la lecture des images est refusé. Activé&#160;: sa partie texte s'applique, et le départ dit ce qu'il a laissé.">An adapter that also changes image input is refused. On: its text part applies, and the start says what it left out.</span></span>
+                <button class="bascule" id="m-lora-images" type="button" role="switch" aria-checked="false" aria-label="Without the image part" data-fr-aria-label="Sans la partie images"></button></div>
+              <div class="champ" id="m-lora-noms-champ" hidden>
+                <span class="champ__libelle" data-fr="Autres noms du modèle">Other model names</span>
+                <div class="lora__liste" id="m-lora-noms"></div>
+                <div class="lora__ajout">
+                  <button class="btn btn--doux btn--petit" id="m-lora-nom-plus" type="button"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter un nom">Add a name</span></button>
+                  <span class="doux petit" data-fr="Chacun est un nom de modèle pour les clients, servi par les mêmes poids (GET /v1/models le liste).">Each one is a model name for clients, answered from the same weights (GET /v1/models lists it).</span>
                 </div>
               </div>
-            </details>
+              <div class="doux petit morceaux--propres lora__sert" id="m-lora-sert" hidden></div>
+            </div>
+          </details>
+          <details class="avance" id="m-roule" hidden>
+            <summary><span data-fr="Ce avec quoi le moteur tourne">What the engine runs with</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
+            <div class="avance__corps">
+              <p class="doux petit" data-fr="Chaque réglage du moteur en service, et d&#x27;où il vient.">Each setting of the running engine, and where it comes from.</p>
+              <dl class="roule" id="m-roule-liste"></dl>
+            </div>
+          </details>
+          <div class="carte__pied">
+            <button class="btn btn--accent btn--petit" id="m-appliquer" type="button" disabled data-fr="Appliquer et relancer">Apply and restart</button>
+            <div class="etat-moteur" id="m-etat-boite" hidden>
+              <svg class="ic" id="m-etat-ic" hidden><use href="web/lapilli-icons.svg#i-succes"/></svg>
+              <span class="petit" id="m-etat" role="status"></span>
+              <button class="btn btn--icone btn--mini" id="m-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
+                <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+            </div>
           </div>
         </div>
-      </div>
-      <div class="carte">
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-carte"/></svg></span><span class="carte__titre" data-fr="Matériel">Hardware</span></div>
-        <dl class="faits" id="faits-machine"></dl>
-      </div>
-      <div class="carte">
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-lien"/></svg></span><span class="carte__titre" data-fr="Connecter tes outils">Connect your tools</span></div>
-        <p class="doux" data-fr="Tout client compatible avec OpenAI ou Anthropic marche avec ces adresses.">Any OpenAI- or Anthropic-compatible client works with these URLs.</p>
-        <dl class="faits" id="faits-api"></dl>
-      </div>
-      <div class="carte">
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-panneau"/></svg></span><span class="carte__titre" data-fr="Réglages de la page">Page settings</span></div>
-        <div class="champ">
-          <span class="champ__libelle" id="lib-langue" data-fr="Langue de la page">Page language</span>
-          <div class="segments segments--deux" id="langue" role="radiogroup" aria-labelledby="lib-langue">
-            <button type="button" role="radio" data-v="en" lang="en">English</button><button type="button" role="radio" data-v="fr" lang="fr">Français</button>
+      </section>
+      <section class="rubrique" id="rub-defauts" data-rubrique="defauts" role="tabpanel" aria-labelledby="ap-r-defauts" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-reflexion"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Réponses par défaut">Default answers</h2>
+            <p class="rubrique__desc doux" data-fr="Pour toutes les applications qui utilisent ce serveur, quand une requête ne les donne pas. Enregistrer les applique tout de suite, sans relancer le moteur. La discussion de cette page garde sa propre réflexion, et sa température, son top-p et son top-k quand tu les règles.">For every app that uses this server, when a request does not set them. Saving applies them at once,
+              without restarting the engine. This page's chat keeps its own thinking setting, and its own temperature, top-p and top-k
+              when you set them.</p>
+          </div>
+        </header>
+        <div class="carte" id="carte-defauts" hidden>
+          <div class="defauts" id="d-liste"></div>
+          <div class="carte__pied">
+            <button class="btn btn--accent btn--petit" id="d-enregistrer" type="button" disabled data-fr="Enregistrer">Save</button>
+            <div class="etat-moteur" id="d-etat-boite" hidden>
+              <svg class="ic" id="d-etat-ic" hidden><use href="web/lapilli-icons.svg#i-succes"/></svg>
+              <span class="petit" id="d-etat" role="status"></span>
+              <button class="btn btn--icone btn--mini" id="d-etat-fermer" type="button" aria-label="Dismiss" data-fr-aria-label="Fermer" title="Close" data-fr-title="Fermer" hidden>
+                <svg class="ic"><use href="web/lapilli-icons.svg#i-croix"/></svg></button>
+            </div>
           </div>
         </div>
-        <div class="bascule-ligne"><span data-fr="Thème sombre">Dark theme</span>
-          <button class="bascule" id="bascule-sombre" type="button" role="switch" aria-checked="false" aria-label="Dark theme" data-fr-aria-label="Thème sombre"></button></div>
-        <div class="bascule-ligne" id="ligne-partage" hidden><span data-fr-texte="Garder les conversations et les images sur le serveur">Keep conversations and images on the server<br><span class="doux petit" data-fr="Tous les appareils qui ouvrent cette page voient alors les mêmes conversations et les mêmes images&#8239;; éteint, chaque navigateur garde les siennes.">Every
-          device that opens this page then sees the same conversations and images; off, each browser keeps its own.</span></span>
-          <button class="bascule" id="bascule-partage" type="button" role="switch" aria-checked="false" aria-label="Keep conversations and images on the server" data-fr-aria-label="Garder les conversations et les images sur le serveur"></button></div>
-        <p class="doux petit partage__place" id="partage-place" hidden></p>
-        <div class="offre__confirmer partage__confirmer" id="partage-confirmer" hidden><span data-fr="Éteindre&#8239;? Chaque navigateur retrouve ses propres conversations et images&#8239;; celles que garde le serveur y restent, et reviennent si tu le rallumes.">Turn
-          it off? Each browser goes back to its own conversations and images; those the server keeps stay there, and come back if you turn it on again.</span>
-          <div class="offre__actions"><button type="button" class="btn btn--doux btn--petit" id="partage-garder" data-fr-texte="Annuler">Cancel</button><button type="button" class="btn btn--accent btn--petit" id="partage-eteindre" data-fr-texte="Éteindre">Turn off</button></div></div>
-        <div class="champ" id="champ-cle" hidden>
-          <label class="champ__libelle" for="cle-api" data-fr-texte="Clé d&#x27;API">API key <output data-fr="si le serveur en demande une">the server requires one</output></label>
-          <input class="entree" id="cle-api" type="password" autocomplete="off" placeholder="Paste the key here" data-fr-placeholder="Colle la clé ici">
+      </section>
+      <section class="rubrique" id="rub-voix" data-rubrique="voix" role="tabpanel" aria-labelledby="ap-r-voix" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-voix"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Voix">Voice</h2>
+            <p class="rubrique__desc doux" data-fr-html="Parle au modèle dans la discussion, et écoute sa réponse. L&#x27;écoute et la voix tournent sur cette machine&#8239;: rien de ce que tu dis n&#x27;en sort. &lt;a href=&quot;https://github.com/chris83-dev/lapilli-v100/blob/main/docs/voice-tutorial.fr.md&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Le guide pas à pas&lt;/a&gt;">Talk to the model in Chat, and hear it answer. Listening and speaking run on this machine: nothing you say leaves it. <a href="https://github.com/chris83-dev/lapilli-v100/blob/main/docs/voice-tutorial.md" target="_blank" rel="noopener noreferrer">The step-by-step guide</a></p>
+          </div>
+        </header>
+        <div class="carte" id="carte-voix" hidden>
+          <p class="petit vx-echec" id="vx-echec" role="alert" hidden></p>
+          <div class="bascule-ligne" id="vx-ligne"><span data-fr-texte="Mode vocal">Voice mode<br><span class="doux petit" id="vx-on-note"></span></span>
+            <button class="bascule" id="vx-on" type="button" role="switch" aria-checked="false" aria-label="Voice mode" data-fr-aria-label="Mode vocal"></button></div>
+          <div class="vx-corps" id="vx-corps" hidden>
+            <div class="im-installer vx-installer" id="vx-installer" hidden>
+              <div class="im-installer__tete"><span class="im-installer__titre" id="vx-inst-titre"></span><span class="im-installer__taille" id="vx-inst-taille"></span></div>
+              <div class="barre barre--fine" id="vx-inst-barre" hidden><div class="barre__plein" id="vx-inst-plein"></div></div>
+              <div class="im-installer__infos morceaux--propres" id="vx-inst-infos"></div>
+              <div class="im-installer__licences" id="vx-inst-licences"></div>
+              <label class="im-installer__accord" id="vx-inst-accord-ligne"><input type="checkbox" id="vx-inst-accord"><span data-fr="J&#x27;accepte ces licences">I accept these licenses</span></label>
+              <p class="im-installer__note" id="vx-inst-note" hidden></p>
+              <div class="im-installer__pied">
+                <button type="button" class="btn btn--accent btn--petit" id="vx-inst-go" data-fr="Télécharger">Download</button>
+                <button type="button" class="btn btn--doux btn--petit" id="vx-inst-stop" hidden data-fr="Arrêter le téléchargement">Stop the download</button>
+              </div>
+            </div>
+            <div class="vx-pret" id="vx-pret" hidden>
+              <button type="button" class="btn btn--accent btn--petit" id="vx-essayer"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-micro"/></svg><span id="vx-essayer-texte" data-fr="Parler maintenant">Talk now</span></button>
+              <p class="doux petit" id="vx-page" hidden></p>
+            </div>
+            <div class="vx-reglages" id="vx-reglages">
+              <div class="champ">
+                <span class="champ__libelle" id="lib-vx-langue" data-fr="Langue que tu parles">Language you speak</span>
+                <div class="segments segments--trois" id="vx-langue" role="radiogroup" aria-labelledby="lib-vx-langue"></div>
+                <span class="doux petit" id="vx-langue-note"></span>
+              </div>
+              <div class="champ">
+                <span class="champ__libelle" id="lib-vx-qui" data-fr="Qui il écoute">Who it listens to</span>
+                <div class="segments segments--trois" id="vx-qui" role="radiogroup" aria-labelledby="lib-vx-qui"></div>
+                <span class="doux petit" id="vx-qui-note"></span>
+                <div class="vx-fichiers" id="vx-gens" hidden></div>
+                <div id="vx-gens-ligne" hidden><button type="button" class="btn btn--doux btn--petit" id="vx-gens-plus"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-plus"/></svg><span data-fr="Ajouter une voix">Add a voice</span></button></div>
+                <div class="im-installer vx-moi" id="vx-moi" hidden>
+                  <span class="im-installer__titre" data-fr="Enregistrer ta voix">Record your voice</span>
+                  <p class="petit" data-fr="Lis ce texte à voix haute, avec ta voix et ton micro de tous les jours.">Read this aloud, with your everyday voice and your everyday microphone.</p>
+                  <blockquote class="vx-moi__texte" id="vx-moi-texte"></blockquote>
+                  <div class="vx-moi__mesure" id="vx-moi-mesure" hidden><div class="barre barre--fine"><div class="barre__plein" id="vx-moi-plein"></div></div><span class="petit" id="vx-moi-etat" role="status"></span></div>
+                  <label class="vx-moi__nom" for="vx-moi-nom"><span class="petit" data-fr="Nom">Name</span><input class="entree" id="vx-moi-nom" type="text" maxlength="40" autocomplete="off"></label>
+                  <p class="im-installer__note" id="vx-moi-note" hidden></p>
+                  <div class="im-installer__pied">
+                    <button type="button" class="btn btn--accent btn--petit" id="vx-moi-go"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-micro"/></svg><span id="vx-moi-go-texte"></span></button>
+                    <button type="button" class="btn btn--accent btn--petit" id="vx-moi-fin" hidden data-fr="J&#x27;ai fini">I am done</button>
+                    <button type="button" class="btn btn--doux btn--petit" id="vx-moi-annuler" data-fr="Annuler">Cancel</button>
+                  </div>
+                  <p class="im-installer__note" data-fr="Le son reste dans le dossier de la voix, sur cette machine. Tu peux le réécouter et l&#x27;effacer.">The sound stays in the voice folder, on this machine. You can hear it again, and remove it.</p>
+                </div>
+              </div>
+              <div class="vx-groupes" id="vx-voix"></div>
+              <div class="champ">
+                <span class="champ__libelle" id="lib-vx-parler" data-fr="Pour parler">How you talk</span>
+                <div class="segments segments--deux" id="vx-parler" role="radiogroup" aria-labelledby="lib-vx-parler"></div>
+                <span class="doux petit" id="vx-parler-note"></span>
+              </div>
+              <div class="champ" id="vx-patience-champ">
+                <label class="champ__libelle" for="vx-patience" data-fr-texte="Patience">Patience <output id="vx-o-patience"></output></label>
+                <input class="curseur" type="range" id="vx-patience" min="0.5" max="5" step="0.5">
+                <span class="doux petit" data-fr="Combien de temps il attend la suite quand ta phrase semble inachevée.">How long it waits for the rest when your sentence sounds unfinished.</span>
+              </div>
+              <div class="bascule-ligne"><span data-fr-texte="Réfléchir avant de répondre à voix haute">Think before a spoken answer<br><span class="doux petit" data-fr="Éteint, il répond tout de suite. Sa réflexion n&#x27;est jamais lue.">Off, it answers at once. Its thinking is never read aloud.</span></span>
+                <button class="bascule" id="vx-pense" type="button" role="switch" aria-checked="false" aria-label="Think before a spoken answer" data-fr-aria-label="Réfléchir avant de répondre à voix haute"></button></div>
+              <div class="vx-https">
+                <div class="bascule-ligne" id="vx-https-ligne" hidden><span data-fr-texte="Micro des autres appareils">Microphone of other devices<br><span class="doux petit" id="vx-https-note"></span></span>
+                  <button class="bascule" id="vx-https" type="button" role="switch" aria-checked="false" aria-label="Microphone of other devices" data-fr-aria-label="Micro des autres appareils"></button></div>
+                <div class="vx-adresses" id="vx-https-adresses" hidden></div>
+              </div>
+              <details class="avance" id="vx-detail">
+                <summary><span data-fr="Plus de réglages">More settings</span><svg class="ic ic--p chevron"><use href="web/lapilli-icons.svg#i-chevron"/></svg></summary>
+                <div class="avance__corps">
+                  <dl class="faits vx-ou" id="vx-ou"></dl>
+                  <div class="vx-deux">
+                    <div class="champ"><label class="champ__libelle" for="vx-oreille" data-fr="L&#x27;oreille">The ear</label><select class="entree" id="vx-oreille"></select><span class="doux petit" data-fr="Sans «&nbsp;nano&nbsp;», deux fois moins de fautes sur les phrases très courtes&nbsp;; au processeur, 0,4&nbsp;s&nbsp;de&nbsp;plus.">Without “nano”, half the mistakes in very short sentences; on the processor, 0.4&nbsp;s&nbsp;more.</span><span class="doux petit morceaux--propres" id="vx-oreille-note"></span></div>
+                    <div class="champ"><label class="champ__libelle" for="vx-lieu" data-fr="Où elle écoute">Where it listens</label><select class="entree" id="vx-lieu"></select></div>
+                  </div>
+                  <div class="champ" id="vx-modele-champ" hidden>
+                    <span class="champ__libelle" id="lib-vx-modele" data-fr="Modèle de voix">Voice model</span>
+                    <div class="segments segments--deux" id="vx-modele" role="radiogroup" aria-labelledby="lib-vx-modele"></div>
+                    <span class="doux petit" id="vx-modele-note"></span>
+                  </div>
+                  <div class="champ" id="vx-lieu-voix-champ" hidden><label class="champ__libelle" for="vx-lieu-voix" data-fr="Où elle parle">Where it speaks</label><select class="entree" id="vx-lieu-voix"></select></div>
+                  <div class="champ" id="vx-ton-champ" hidden>
+                    <label class="champ__libelle" for="vx-ton" data-fr="Sa façon de parler">How it speaks</label>
+                    <input class="entree" id="vx-ton" type="text" maxlength="300" autocomplete="off" placeholder="Calmly, with warmth" data-fr-placeholder="Calmement, avec chaleur">
+                  </div>
+                  <div class="champ">
+                    <label class="champ__libelle" for="vx-style"><span data-fr="Consigne donnée au modèle">What the model is told</span></label>
+                    <textarea class="entree entree--zone vx-style" id="vx-style" rows="4" maxlength="2000"></textarea>
+                    <span class="doux petit" data-fr="Dite une fois, au début d&#x27;une conversation à voix haute.">Said once, where a conversation turns spoken.</span>
+                    <div id="vx-style-ligne" hidden><button class="btn btn--doux btn--petit" id="vx-style-defaut" type="button" data-fr-texte="Reprendre celle d&#x27;origine"><svg class="ic ic--p"><use href="web/lapilli-icons.svg#i-regenerer"/></svg>Back to the original</button></div>
+                  </div>
+                  <div class="champ">
+                    <span class="champ__libelle" data-fr="Fichiers sur ce serveur">Files on this server</span>
+                    <div class="vx-fichiers" id="vx-fichiers"></div>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </div>
         </div>
-        <p class="doux petit" id="phrase-stockage" data-fr="Les conversations, les images, les réglages et la clé restent dans ce navigateur.">Conversations, images, settings and the key stay in this browser.</p>
+      </section>
+      <section class="rubrique" id="rub-materiel" data-rubrique="materiel" role="tabpanel" aria-labelledby="ap-r-materiel" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-carte"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Matériel">Hardware</h2>
+          </div>
+        </header>
+        <div class="carte">
+          <dl class="faits" id="faits-machine"></dl>
+        </div>
+      </section>
+      <section class="rubrique" id="rub-connecter" data-rubrique="connecter" role="tabpanel" aria-labelledby="ap-r-connecter" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-lien"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Connecter tes outils">Connect your tools</h2>
+            <p class="rubrique__desc doux" data-fr="Tout client compatible avec OpenAI ou Anthropic marche avec ces adresses.">Any OpenAI- or Anthropic-compatible client works with these URLs.</p>
+          </div>
+        </header>
+        <div class="carte">
+          <dl class="faits" id="faits-api"></dl>
+        </div>
+      </section>
+      <section class="rubrique" id="rub-page" data-rubrique="page" role="tabpanel" aria-labelledby="ap-r-page" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-panneau"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Réglages de la page">Page settings</h2>
+          </div>
+        </header>
+        <div class="carte">
+          <div class="champ">
+            <span class="champ__libelle" id="lib-langue" data-fr="Langue de la page">Page language</span>
+            <div class="segments segments--deux" id="langue" role="radiogroup" aria-labelledby="lib-langue">
+              <button type="button" role="radio" data-v="en" lang="en">English</button><button type="button" role="radio" data-v="fr" lang="fr">Français</button>
+            </div>
+          </div>
+          <div class="bascule-ligne"><span data-fr="Thème sombre">Dark theme</span>
+            <button class="bascule" id="bascule-sombre" type="button" role="switch" aria-checked="false" aria-label="Dark theme" data-fr-aria-label="Thème sombre"></button></div>
+          <div class="bascule-ligne" id="ligne-partage" hidden><span data-fr-texte="Garder les conversations et les images sur le serveur">Keep conversations and images on the server<br><span class="doux petit" data-fr="Tous les appareils qui ouvrent cette page voient alors les mêmes conversations et les mêmes images&#8239;; éteint, chaque navigateur garde les siennes.">Every
+            device that opens this page then sees the same conversations and images; off, each browser keeps its own.</span></span>
+            <button class="bascule" id="bascule-partage" type="button" role="switch" aria-checked="false" aria-label="Keep conversations and images on the server" data-fr-aria-label="Garder les conversations et les images sur le serveur"></button></div>
+          <p class="doux petit partage__place" id="partage-place" hidden></p>
+          <div class="offre__confirmer partage__confirmer" id="partage-confirmer" hidden><span data-fr="Éteindre&#8239;? Chaque navigateur retrouve ses propres conversations et images&#8239;; celles que garde le serveur y restent, et reviennent si tu le rallumes.">Turn
+            it off? Each browser goes back to its own conversations and images; those the server keeps stay there, and come back if you turn it on again.</span>
+            <div class="offre__actions"><button type="button" class="btn btn--doux btn--petit" id="partage-garder" data-fr-texte="Annuler">Cancel</button><button type="button" class="btn btn--accent btn--petit" id="partage-eteindre" data-fr-texte="Éteindre">Turn off</button></div></div>
+          <div class="champ" id="champ-cle" hidden>
+            <label class="champ__libelle" for="cle-api" data-fr-texte="Clé d&#x27;API">API key <output data-fr="si le serveur en demande une">the server requires one</output></label>
+            <input class="entree" id="cle-api" type="password" autocomplete="off" placeholder="Paste the key here" data-fr-placeholder="Colle la clé ici">
+          </div>
+          <p class="doux petit" id="phrase-stockage" data-fr="Les conversations, les images, les réglages et la clé restent dans ce navigateur.">Conversations, images, settings and the key stay in this browser.</p>
+        </div>
+      </section>
+      <section class="rubrique" id="rub-credits" data-rubrique="credits" role="tabpanel" aria-labelledby="ap-r-credits" tabindex="-1">
+        <header class="rubrique__tete">
+          <span class="rubrique__ic" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-info"/></svg></span>
+          <div class="rubrique__titres">
+            <h2 class="rubrique__titre" data-fr="Crédits">Credits</h2>
+            <p class="rubrique__desc doux" data-fr-html="Lapilli est un portage de &lt;a href=&quot;https://github.com/jesdga95/basalt&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Basalt&lt;/a&gt; pour les cartes NVIDIA V100 (Volta), avec le travail de ces projets.">Lapilli is a port of <a href="https://github.com/jesdga95/basalt" target="_blank" rel="noopener noreferrer">Basalt</a> to NVIDIA V100 (Volta) GPUs, with the work of these projects.</p>
+          </div>
+        </header>
+      <div class="carte carte--credits">
+        <ul class="credits__liste">
+          <li class="credit"><a class="credit__nom" href="https://github.com/jesdga95/basalt" target="_blank" rel="noopener noreferrer">Basalt</a><span class="credit__role" data-fr="le moteur que Lapilli porte sur les cartes NVIDIA V100 (Volta)">the engine Lapilli ports to NVIDIA V100 (Volta) GPUs</span><span class="credit__droits"><span class="credit__auteur" data-fr="par jesdga95">by jesdga95</span><span class="credit__licence">MIT</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata</a><span class="credit__role" data-fr="l&#x27;esprit que suit cette interface">the spirit this interface follows</span><span class="credit__droits"><span class="credit__auteur" data-fr="par Niko1221">by Niko1221</span><span class="credit__licence">MIT</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/markedjs/marked" target="_blank" rel="noopener noreferrer">marked</a><span class="credit__role" data-fr="met en forme le texte">formats the text</span><span class="credit__droits"><span class="credit__licence">MIT</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/highlightjs/highlight.js" target="_blank" rel="noopener noreferrer">highlight.js</a><span class="credit__role" data-fr="colore le code">colors the code</span><span class="credit__droits"><span class="credit__licence">BSD</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/leejet/stable-diffusion.cpp" target="_blank" rel="noopener noreferrer">stable-diffusion.cpp</a><span class="credit__role" data-fr="fait les images et les vidéos">makes the images and the videos</span><span class="credit__droits"><span class="credit__auteur" data-fr="par leejet">by leejet</span><span class="credit__licence">MIT</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/nyosegawa/speech.cpp" target="_blank" rel="noopener noreferrer">speech.cpp</a><span class="credit__role" data-fr="fait tourner les modèles de la voix">runs the voice&#x27;s models</span><span class="credit__droits"><span class="credit__auteur" data-fr="par nyosegawa">by nyosegawa</span><span class="credit__licence">MIT</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0" target="_blank" rel="noopener noreferrer">Cohere Transcribe</a><span class="credit__role" data-fr="écoute">listens</span><span class="credit__droits"><span class="credit__auteur" data-fr="par Cohere Labs">by Cohere Labs</span><span class="credit__licence">Apache 2.0</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" target="_blank" rel="noopener noreferrer">Qwen3-TTS</a><span class="credit__role" data-fr="parle">speaks</span><span class="credit__droits"><span class="credit__auteur" data-fr="par l&#x27;équipe Qwen">by the Qwen team</span><span class="credit__licence">Apache 2.0</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/kyutai-labs/pocket-tts" target="_blank" rel="noopener noreferrer">Pocket TTS</a><span class="credit__role" data-fr="parle aussi">speaks too</span><span class="credit__droits"><span class="credit__auteur" data-fr="par Kyutai">by Kyutai</span><span class="credit__licence">MIT</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://huggingface.co/arbazsiddiqui/voxlock" target="_blank" rel="noopener noreferrer">VoxLock</a><span class="credit__role" data-fr="reconnaît ta voix parmi les autres">tells your voice from the others</span><span class="credit__droits"><span class="credit__auteur" data-fr="par Arbaz Siddiqui">by Arbaz Siddiqui</span><span class="credit__licence">Apache 2.0</span></span></li>
+          <li class="credit"><a class="credit__nom" href="https://github.com/modelscope/3D-Speaker" target="_blank" rel="noopener noreferrer">CAM++</a><span class="credit__role" data-fr="reconnaît ta voix parmi les autres">tells your voice from the others</span><span class="credit__droits"><span class="credit__auteur" data-fr="par 3D-Speaker">by 3D-Speaker</span><span class="credit__licence">Apache 2.0</span></span></li>
+          <li class="credit"><span class="credit__nom">Geist</span><span class="credit__role" data-fr="la police">the font</span><span class="credit__droits"><span class="credit__licence">SIL Open Font License</span></span></li>
+        </ul>
       </div>
-      <div class="carte">
-        <div class="carte__tete carte__tete--icone"><span class="carte__icone" aria-hidden="true"><svg class="ic"><use href="web/lapilli-icons.svg#i-info"/></svg></span><span class="carte__titre" data-fr="Crédits">Credits</span></div>
-        <p class="credits" data-fr-html="Lapilli est un portage de &lt;a href=&quot;https://github.com/jesdga95/basalt&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Basalt&lt;/a&gt; (par jesdga95, licence MIT) pour les cartes NVIDIA V100 (Volta). Son interface suit l&#x27;esprit de celle de &lt;a href=&quot;https://github.com/Niko1221/Strata&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Strata&lt;/a&gt; (par Niko1221, licence MIT). Le texte est mis en forme par &lt;a href=&quot;https://github.com/markedjs/marked&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;marked&lt;/a&gt; (licence MIT)&#8239;; le code est coloré par &lt;a href=&quot;https://github.com/highlightjs/highlight.js&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;highlight.js&lt;/a&gt; (licence BSD)&#8239;; les images et les vidéos sont faites par &lt;a href=&quot;https://github.com/leejet/stable-diffusion.cpp&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;stable-diffusion.cpp&lt;/a&gt; (par leejet, licence MIT). Pour la voix, &lt;a href=&quot;https://github.com/nyosegawa/speech.cpp&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;speech.cpp&lt;/a&gt; (par nyosegawa, licence MIT) fait tourner &lt;a href=&quot;https://huggingface.co/CohereLabs/cohere-transcribe-2.0&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Cohere Transcribe&lt;/a&gt; (par Cohere Labs, licence Apache 2.0), qui écoute, et &lt;a href=&quot;https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Qwen3-TTS&lt;/a&gt; (par l&#x27;équipe Qwen, licence Apache 2.0), qui parle, comme &lt;a href=&quot;https://github.com/kyutai-labs/pocket-tts&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;Pocket TTS&lt;/a&gt; (par Kyutai, licence MIT). &lt;a href=&quot;https://huggingface.co/arbazsiddiqui/voxlock&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;VoxLock&lt;/a&gt; (par Arbaz Siddiqui, licence Apache 2.0) et &lt;a href=&quot;https://github.com/modelscope/3D-Speaker&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;CAM++&lt;/a&gt; (par 3D-Speaker, licence Apache 2.0) reconnaissent ta voix parmi les autres. La police est Geist (SIL Open Font License).">Lapilli is a port of <a href="https://github.com/jesdga95/basalt" target="_blank" rel="noopener noreferrer">Basalt</a>
-          (by jesdga95, MIT license) to NVIDIA V100 (Volta) GPUs. Its interface follows the spirit of
-          <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata</a>'s (by Niko1221, MIT license).
-          Text is formatted by <a href="https://github.com/markedjs/marked" target="_blank" rel="noopener noreferrer">marked</a>
-          (MIT license); code is colored by <a href="https://github.com/highlightjs/highlight.js" target="_blank" rel="noopener noreferrer">highlight.js</a>
-          (BSD license); images and videos are made by
-          <a href="https://github.com/leejet/stable-diffusion.cpp" target="_blank" rel="noopener noreferrer">stable-diffusion.cpp</a>
-          (by leejet, MIT license). For the voice, <a href="https://github.com/nyosegawa/speech.cpp" target="_blank" rel="noopener noreferrer">speech.cpp</a>
-          (by nyosegawa, MIT license) runs <a href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0" target="_blank" rel="noopener noreferrer">Cohere Transcribe</a> (by Cohere Labs, Apache 2.0 license), which listens,
-          and <a href="https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" target="_blank" rel="noopener noreferrer">Qwen3-TTS</a> (by the Qwen team, Apache 2.0 license), which speaks, like
-          <a href="https://github.com/kyutai-labs/pocket-tts" target="_blank" rel="noopener noreferrer">Pocket TTS</a> (by Kyutai, MIT license).
-          <a href="https://huggingface.co/arbazsiddiqui/voxlock" target="_blank" rel="noopener noreferrer">VoxLock</a> (by Arbaz Siddiqui, Apache 2.0 license) and
-          <a href="https://github.com/modelscope/3D-Speaker" target="_blank" rel="noopener noreferrer">CAM++</a> (by 3D-Speaker, Apache 2.0 license) tell your voice from the others.
-          The font is Geist (SIL Open Font License).</p>
+      </section>
       </div>
     </div>
-  </section>
-</main>
+  </div>
+</dialog>
+
 
 <!-- ================================ Response settings ================================ -->
 <aside class="tiroir" id="tiroir" data-ouvert="false" aria-label="Response settings" aria-hidden="true">

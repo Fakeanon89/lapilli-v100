@@ -307,7 +307,7 @@ const Voix = (() => {
         m.recorded ? tr("Is a television on? It can listen to your recorded voice only.", "Une télé est allumée\u00a0? Il peut n'écouter que ta voix enregistrée.")
           : tr("Is a television on? Record your voice once, and it will listen to you only.", "Une télé est allumée\u00a0? Enregistre ta voix une fois, et il n'écoutera que toi."), 20000,
         m.recorded ? {libelle: tr("My voice only", "Ma voix seulement"), dessous: true, faire: VoixCarte.maVoix}
-          : {libelle: tr("Record my voice", "Enregistrer ma voix"), dessous: true, faire: () => { fermer(); montrerVue("apropos"); VoixCarte.inviter(); }});
+          : {libelle: tr("Record my voice", "Enregistrer ma voix"), dessous: true, faire: () => { fermer(); Apropos.ouvrir("voix", {cible: "vx-qui"}); VoixCarte.inviter(); }});
     } else if (m.type === "speech") {
       s.parole = true;
       if (s.rep && !s.tenu) { s.tenu = true; s.voix.port.postMessage({ordre: "tenir"}); }

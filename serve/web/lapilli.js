@@ -110,27 +110,33 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
   if (garde !== "dark" && garde !== "light") poserTheme(e.matches ? "dark" : "light", false);
 });
 
-const VUES = ["discussion", "images", "moniteur", "experts", "apropos"];
+// (v0.16) About is no longer a view: a window over the one in use (lapilli-apropos.js); #apropos/<section> opens it
+const VUES = ["discussion", "images", "moniteur", "experts"];
 let vue = "discussion";
-function montrerVue(nom) {
+function montrerVue(nom, o = {}) {
   const [v, sous] = String(nom || "").split("/");     // #moniteur/requetes: the Monitor, on its Requests section
+  if (v === "apropos") { Apropos.ouvrir(sous || null, {depuisHash: !!o.depuisHash}); return; }
+  if (Apropos.ouvert()) Apropos.fermer({depuisHash: !!o.depuisHash});   // a view asked for (a link, Back): the window gives way
   vue = VUES.includes(v) ? v : "discussion";
-  for (const b of document.querySelectorAll(".onglet")) b.setAttribute("aria-selected", String(b.dataset.vue === vue));
+  for (const b of document.querySelectorAll('.onglet[role="tab"]')) b.setAttribute("aria-selected", String(b.dataset.vue === vue));
   for (const x of VUES) $(`vue-${x}`).hidden = x !== vue;
   $("btn-panneau").hidden = vue !== "discussion";
   Moniteur.cacherBulle();
   if (vue === "moniteur") Moniteur.montrerSousVue(sous || Moniteur.sousVue(), false);   // without one, the last section seen
-  const so = Moniteur.sousVue();
-  const h = vue === "discussion" ? "" : vue === "moniteur" && so !== "apercu" ? `#moniteur/${so}` : `#${vue}`;
+  const h = hashDeLaVue();
   if (location.hash !== h) history.replaceState(null, "", location.pathname + location.search + h);
   if (vue === "discussion" && !estTactile()) $("saisie").focus();
   if (mesures) dessinerMesures(mesures);
   if (vue === "experts" && mesures && !mesures.experts_map) relever();   // its map now, not at the next reading
-  if (vue === "apropos") { lireReglagesMoteur(); Catalogue.montrer(); VoixCarte.montrer(); } else VoixCarte.quitter();
   if (vue === "images") Imagier.montrer();
 }
+/** The address of the view in use (the About window comes back to it when it closes). */
+function hashDeLaVue() {
+  const so = Moniteur.sousVue();
+  return vue === "discussion" ? "" : vue === "moniteur" && so !== "apercu" ? `#moniteur/${so}` : `#${vue}`;
+}
 for (const b of document.querySelectorAll(".onglet")) b.onclick = () => montrerVue(b.dataset.vue);
-window.addEventListener("hashchange", () => montrerVue(location.hash.slice(1)));
+window.addEventListener("hashchange", () => montrerVue(location.hash.slice(1), {depuisHash: true}));
 $("marque").onclick = (e) => { e.preventDefault(); montrerVue("discussion"); };
 
 // ------------------------------------------------------------------ the server
@@ -182,7 +188,7 @@ async function lireSante() {
     $("btn-joindre").title = joindre;
     $("btn-joindre").setAttribute("aria-label", sante.images ? tr("Attach a text file or an image", "Joindre un fichier texte ou une image") : tr("Attach a text file", "Joindre un fichier texte"));
     mesurerGarde();    // whether this model keeps earlier thinking in its context
-    if (mesures && vue === "apropos") dessinerApropos(mesures);   // what it says shows now, not at the next reading
+    if (mesures && Apropos.ouvert()) dessinerApropos(mesures);   // what it says shows now, not at the next reading
   } catch (e) {
     setTimeout(lireSante, 3000);
   }
@@ -256,7 +262,7 @@ async function lireReglagesMoteur() {
       choixMoteur = null;
       lireSante();                                 // the new context and image input: the length steps, the attach button
       relever();                                   // the pastille says it at the same time, not a second later
-      if (vue !== "apropos") {                     // the card says it; on another tab a toast does
+      if (!Apropos.montre("reglages")) {          // Engine settings says it; elsewhere a toast does
         if (st.status === "ok") annonce("succes", tr("Engine restarted", "Moteur relancé"), `${resumeMoteur(st)}.`, 5000);
         else if (st.status === "failed") annonce("erreur", tr("Engine settings not applied", "Réglages du moteur non appliqués"), st.restored === false
           ? tr("The previous settings did not start either: see About.", "Les réglages d'avant n'ont pas démarré non plus\u00a0: regarde dans «\u00a0À propos\u00a0».") : tr("The engine is back on its previous settings.", "Le moteur est revenu à ses réglages d'avant."), 8000);
@@ -721,6 +727,10 @@ function dessinerReglagesMoteur() {
   const change = autre || (voulu.context !== c.value && !parLigne) || (voulu.vision !== v.value && v.available && v.source !== "command line") ||
     (voulu.drafts !== b.value && brouillonLibre) || loraChange(m.lora);
   $("m-appliquer").disabled = !change || occupeM;
+  // (v0.16) About's column: a restart under way, or a change not applied yet
+  Apropos.pastille("reglages", occupeM ? {genre: "occupe", titre: st.status === "pending" && st.waiting_for === "response"
+    ? tr("Waiting for the current response to finish…", "En attente de la fin de la réponse en cours…") : tr("Restarting the engine…", "Relance du moteur…")}
+    : change ? {genre: "point", titre: tr("Not applied yet.", "Pas encore appliqué.")} : null);
   // the state line: a reading problem, the change in progress, its result (closable), a refusal, or a choice not applied yet
   const marque = `${st.status}:${st.at || 0}`;
   let texte = "", fermable = false;
@@ -933,6 +943,7 @@ function dessinerDefauts() {
   }
   const change = Object.keys(choixDefauts).length > 0;
   $("d-enregistrer").disabled = !change || envoiDefauts;
+  Apropos.pastille("defauts", change ? {genre: "point", titre: tr("Not saved yet.", "Pas encore enregistré.")} : null);   // (v0.16) About's column
   const texte = etatDefauts || (change ? tr("Not saved yet.", "Pas encore enregistré.") : "");
   const etat = $("d-etat-boite");
   $("d-etat").textContent = texte;
@@ -1319,8 +1330,8 @@ async function relever() {
       // (v0.9) the catalog changed (a download started or ended, a pack removed: here or from another page): About reads it
       // again now, not at its next reading 20 s later (a second window showed a removed model in neither list meanwhile)
       if (mesures.models_rev != null) {
-        if (revCatalogue != null && mesures.models_rev !== revCatalogue && vue === "apropos") Catalogue.lire();
-        if (vue === "apropos" || revCatalogue == null) revCatalogue = mesures.models_rev;
+        if (revCatalogue != null && mesures.models_rev !== revCatalogue && Apropos.ouvert()) Catalogue.lire();
+        if (Apropos.ouvert() || revCatalogue == null) revCatalogue = mesures.models_rev;
       }
       // the engine has just loaded again, serves another context (Engine settings applied, from this page or another), or
       // is another model (v0.7, Models): /health again, for the length steps and the attach button, and the model's own
@@ -1331,10 +1342,10 @@ async function relever() {
       if (avant && !charge && (chargeait || autreModele || (mesures.engine || {}).max_context !== (avant.engine || {}).max_context)) {
         lireSante();
         lireProps();
-        if ((chargeait || autreModele) && (reglagesMoteur || vue === "apropos")) lireReglagesMoteur();
+        if ((chargeait || autreModele) && (reglagesMoteur || Apropos.ouvert())) lireReglagesMoteur();
       }
       // the card on About follows each reading: the load's percent, and the encoder's size once the engine is back
-      if (reglagesMoteur && (vue === "apropos" || (reglagesMoteur.state || {}).status === "applying")) dessinerReglagesMoteur();
+      if (reglagesMoteur && (Apropos.ouvert() || (reglagesMoteur.state || {}).status === "applying")) dessinerReglagesMoteur();
       if (echecs >= 3) annonce("succes", tr("Server reachable again", "Serveur de nouveau joignable"), "", 3000);
       echecs = 0;
       Voix.releve(mesures);                          // (v0.14) the microphone's button, when the voice mode is on
@@ -1353,6 +1364,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) rele
 
 function poserPastille(etat, texte) {
   $("pastille").dataset.etat = etat;
+  identiteApropos(etat, texte);
   // its first word in a piece of its own that does not shrink: on a narrow header the rest gives way ("Thinking ·…"),
   // never the word ("Thinki…"); the text stays whole for whoever reads it (textContent). A no-break space joins two
   // words into one ("Au repos" in French: never "Au…")
@@ -1383,6 +1395,13 @@ function etatDe(live) {
   if (live.state === "generating") return live.phase === "thinking" ? "reflexion" : "ecriture";
   if (live.state === "unloaded" || live.state === "asleep") return "attente";
   return "repos";
+}
+/** (v0.16) Who answers, at the top of the About window's column: the header's pill as it is (its state and its words), the model's
+ *  name and Lapilli's version. */
+function identiteApropos(etat = $("pastille").dataset.etat, texte = $("pastille-texte").textContent) {
+  if (!Apropos.ouvert()) return;
+  const eng = (mesures && mesures.engine) || {};
+  Apropos.identite({version: eng.lapilli || "", modele: eng.model || (santeLue ? sante.model : ""), etat, texte});
 }
 function dessinerPastille(m) {
   const live = m.live || {};
@@ -1427,6 +1446,12 @@ const nomProcesseur = (st) => {
 Moniteur.init();
 Imagier.init();
 Catalogue.init();
+// (v0.16) the About window: what it reads when it opens, what stops when it closes
+Apropos.init({
+  hash: hashDeLaVue,
+  ouverture() { lireReglagesMoteur(); Catalogue.montrer(); VoixCarte.montrer(); identiteApropos(); if (mesures) dessinerApropos(mesures); },
+  fermeture() { VoixCarte.quitter(); },
+});
 
 function faits(el, lignes) {
   el.innerHTML = lignes.filter((l) => l[1] != null && l[1] !== "").map(([k, v, copie]) => `<dt>${esc(k)}</dt><dd>${copie
@@ -1543,7 +1568,7 @@ const Version = (() => {
     } finally {
       enVol = false;
       dessiner(mesures.update);
-      if (vue === "apropos") dessinerApropos(mesures);
+      if (Apropos.ouvert()) dessinerApropos(mesures);
     }
   }
   return {mesure, ligne, dessiner, basculer};
@@ -1565,7 +1590,7 @@ function dessinerMesures(m) {
   Imagier.mesures(m);
   if (vue === "moniteur") Moniteur.dessiner(m);
   if (vue === "experts") Moniteur.dessinerExperts(m);
-  if (vue === "apropos") dessinerApropos(m);
+  if (Apropos.ouvert()) dessinerApropos(m);
   if (enCours) activite();
 }
 
@@ -2765,9 +2790,9 @@ function majLapilli(el, m, vivant) {
       const suite = enDernier ? planSuite(conv, m) : null;
       const plan = !suite && avant ? planReessai(conv, avant, m) : null;
       const plusLong = enDernier && !plan && contextePlusLong(), pensif = enDernier && !plan && penseDe(m) * 2 > (m.ecrits || 0);
-      const lien = `<a href="#apropos" data-vers-moteur>${tr("About", "À propos")}</a>`;
+      const lien = `<a href="#apropos/reglages" data-vers-moteur>${tr("About", "À propos")}</a>`;
       const pense = pensif ? (m.pense != null ? tr(`, ${nf(m.pense)} of them for its thinking`, `, dont ${nf(m.pense)} pour sa réflexion`) : tr(", most of them for its thinking", ", la plupart pour sa réflexion")) : "";
-      const conseil = pensif ? tr(` Choose a shorter thinking${plusLong ? `, or make the context longer under ${lien}` : ""}.`, ` Choisis une réflexion plus courte${plusLong ? `, ou allonge le contexte dans l'onglet ${lien}` : ""}.`) : plusLong ? tr(` Make it longer under ${lien}.`, ` Allonge-le dans l'onglet ${lien}.`) : "";
+      const conseil = pensif ? tr(` Choose a shorter thinking${plusLong ? `, or make the context longer under ${lien}` : ""}.`, ` Choisis une réflexion plus courte${plusLong ? `, ou allonge le contexte dans «\u00a0${lien}\u00a0»` : ""}.`) : plusLong ? tr(` Make it longer under ${lien}.`, ` Allonge-le dans «\u00a0${lien}\u00a0».`) : "";
       notes.push(`<div class="fin-note"><span class="fin-note__texte">${ic("alerte", "ic ic--p")}<span>${tr(`The response filled the model's context${ctx ? ` (${nf(ctx)}\u00a0tokens)` : ""}`, `La réponse a rempli le contexte du modèle${ctx ? ` (${nf(ctx)}\u00a0jetons)` : ""}`)}${pense}.${conseil}</span></span>` +
         actions((suite ? `<button type="button" class="btn btn--doux" data-compacter-poursuivre>${tr("Compact and continue", "Compacter et reprendre")}</button>`
           : plan ? `<button type="button" class="btn btn--doux" data-compacter-reessayer>${tr("Compact and try again", "Compacter et réessayer")}</button>` : "") +
@@ -2835,10 +2860,9 @@ $("fil").addEventListener("click", (e) => {
     if (m && continuable(c, m)) demander(c, false, m);
     return;
   }
-  if (e.target.closest("[data-vers-moteur]")) {    // the Engine settings card, on About
+  if (e.target.closest("[data-vers-moteur]")) {    // About, Engine settings: the context's length glows
     e.preventDefault();
-    montrerVue("apropos");
-    $("carte-reglages-moteur").scrollIntoView({block: "start"});
+    Apropos.ouvrir("reglages", {cible: "m-contexte"});
     return;
   }
   if (e.target.closest("[data-repondre-maintenant]")) { repondreMaintenant(); return; }
@@ -3026,13 +3050,12 @@ function ligneContexte() {
   c.append(tr(`This model's context: ${nf(ctx)}\u00a0tokens, the conversation and the response together.`, `Contexte de ce modèle\u00a0: ${nf(ctx)}\u00a0jetons, pour la conversation et la réponse ensemble.`));
   if (!lien) return;
   const a = document.createElement("a");
-  a.href = "#apropos";
-  a.textContent = tr("Change it under About", "Change-le dans l'onglet À propos");
-  a.onclick = (e) => {                              // the drawer closes on the Engine settings card
+  a.href = "#apropos/reglages";
+  a.textContent = tr("Change it under About", "Change-le dans «\u00a0À propos\u00a0»");
+  a.onclick = (e) => {                              // the drawer closes; About opens on Engine settings, the length glowing
     e.preventDefault();
     ouvrirTiroir(false);
-    montrerVue("apropos");
-    $("carte-reglages-moteur").scrollIntoView({block: "start"});
+    Apropos.ouvrir("reglages", {cible: "m-contexte"});
   };
   c.append(" ", a, ".");
 }
