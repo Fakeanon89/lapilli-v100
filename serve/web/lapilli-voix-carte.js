@@ -447,7 +447,8 @@ const VoixCarte = (() => {
   function releve(m) {                                // each reading of /metrics: the state again when it has changed
     const v = m && m.voice;
     if (!v) { if (etat) { etat = null; echec = ""; dessiner(); } revLue = null; return; }
-    if (v.rev !== revLue) { revLue = v.rev; if (Apropos.ouvert()) lire(); }
+    // (v0.16) once at the start too, the window closed: its Voice line is then in the column when it opens (it came a moment after)
+    if (v.rev !== revLue) { revLue = v.rev; if (Apropos.ouvert() || !etat) lire(); }
   }
   function brancherPage() {
     $v("on").onclick = () => {
