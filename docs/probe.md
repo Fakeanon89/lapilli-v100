@@ -1,7 +1,8 @@
 # basalt-probe
 
 `bin/basalt-probe` starts the engine (as `basalt-bench` does), measures the machine's rates and the cold speed on three fixtures, and
-prints suggested values. It is manual: it changes and saves nothing.
+prints suggested values. It is manual: it changes and saves nothing. Basalt removes it in its release after 0.7.3 ([its notes](changelog/0.7.3.md#upgrading)): what it
+suggested is now picked by the engine or measured by `basalt-bench`.
 
 ```
 basalt-probe --model PACK.basalt -- ENGINE FLAGS...

@@ -2,7 +2,8 @@
 
 Lapilli is Basalt for NVIDIA V100 cards (compute capability 7.0, sm_70), on Windows x64 and Linux x64. Windows is where it is
 built, tested and measured: every figure of the [benchmarks](benchmarks.md) and every quality gate comes from there. Under Linux
-its users build it, or run the [container image](#container-image); their reports are in the [community](community.md) pages.
+its users build it, or run the [container image](#container-image); their reports are in the README's
+[Tested by the community](../README.md#tested-by-the-community).
 
 The engine's code for other cards stays in the sources as Basalt wrote it and is not built: the CMakeLists refuses any other
 compute capability. For a Blackwell card, or the Arm64 machines of [arm64](arm64.md), take

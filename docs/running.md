@@ -25,7 +25,7 @@ fixed at start: no slot waits for room or parks, at N times the KV.
 A request's `priority` (an integer, vLLM's field: a lower value goes first, default 0) orders the waiting requests and the prompt
 reads, which hold the card one at a time. A read gives way at its next chunk boundary to a waiting request of a lower value, and
 a request does not start its read while one of a lower value runs, so that request's windows do not wait behind a long read.
-The Flash-Next, Tinfield-1, the Qwen4 and Hy4-flash read a prompt in one piece: there, the read in progress ends first.
+On the Flash-Next, Tinfield-1, the Qwen4 and Hy4-flash, the read in progress may end first.
 Requests of the same priority keep arrival order and the skip-ahead for much shorter prompts. A running request is not preempted
 for priority. A value that is not an integer is a 400. An engine of one slot (the default) runs one
 request at a time: the others wait by priority, then in arrival order, until it ends. A stream that waits, for its turn,
