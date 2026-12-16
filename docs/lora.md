@@ -74,8 +74,9 @@ opens once the model has loaded (until then the card says `LoRA adapters: known 
 no adapters says so instead.
 
 - **Add an adapter**: its **Adapter name**, its **File** and its **Scale**, from -10 to 10 (1 as it was trained, 0 off, a negative
-  scale takes away what it adds). The files are those of the `lora` folder beside the model file, and no other: a GGUF file or a
-  PEFT folder. A file the server refuses is in the list, unavailable, with its reason:
+  scale takes away what it adds). With **The model alone** (below), these **Scale** fields go: the names of **Other model names**,
+  and a request's `lora` field, apply the adapters at their own scales. The files are those of the `lora` folder beside the model
+  file, and no other: a GGUF file or a PEFT folder. A file the server refuses is in the list, unavailable, with its reason:
   `old.bin is a pickle file, which can run code: use safetensors or GGUF`.
 - **Requests that choose no adapter**: **With the adapters**, or **The model alone**. The model alone loads them all the same:
   other model names and a request's `lora` field apply them.
