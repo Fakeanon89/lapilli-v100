@@ -18,9 +18,9 @@ Back to the [README](../README.md).
 
 ## Turn it on
 
-In **About**, the **Voice** card has a switch. The first time, it lists what it needs, with the licenses: 1.0 GB for one language (what
+In **About**, the **Voice** section has a switch. The first time, it lists what it needs, with the licenses: 1.0 GB for one language (what
 hears that someone speaks, whose voice it is, an ear, its voices), downloaded from their authors' own pages, each file checked by its size and
-its SHA-256. Then click the microphone in the chat, or **Talk now** in the card.
+its SHA-256. Then click the microphone in the chat, or **Talk now** in that section.
 
 - **Hands free** (the default): it hears when you have finished, and answers. Speak while it talks and it stops to listen.
 - **Push to talk**: hold the orb, or the space bar, while you speak. The third of a second before is heard too: one often speaks a moment
@@ -29,7 +29,7 @@ its SHA-256. Then click the microphone in the chat, or **Talk now** in the card.
 
 ### From a phone or another PC
 
-Browsers give the microphone to `https` pages only, and to `localhost`. Turn on **Microphone of other devices** in the card (or start the
+Browsers give the microphone to `https` pages only, and to `localhost`. Turn on **Microphone of other devices** in the Voice section (or start the
 server with `--https`): the server then answers `https://` too, at the same address and the same port. It makes its own certificate, so
 the browser warns you once. With a certificate of your own (mkcert's, Tailscale's), give it with `--https-cert` and `--https-key`, and
 there is no warning.
@@ -44,11 +44,11 @@ resumes at the sentence that was cut. After thirty seconds without the server, t
 
 ## Who it listens to
 
-A microphone hears a television, and everyone in the room. **Who it listens to**, in the card, says what becomes of them:
+A microphone hears a television, and everyone in the room. **Who it listens to**, in the Voice section, says what becomes of them:
 
 - **One voice** (the default): the voice that starts the conversation. Nothing is to be recorded: its first words are its sample, kept in
   memory only, and forgotten with the conversation.
-- **My voice**: the voices recorded on this machine, and no other. You read a few sentences once, in the card, with the microphone you use.
+- **My voice**: the voices recorded on this machine, and no other. You read a few sentences once, in the Voice section, with the microphone you use.
   Up to eight people can be recorded, and each is heard in turn (a short word over the model's voice, from another than the last one heard,
   may be missed). **With a television on, this is the one to choose**: nothing then depends on who speaks first.
 - **Everyone**: no filter.
@@ -89,7 +89,7 @@ The same way, without a television:
 
 When someone spoke as near as you and was not heard, the page says so for a few seconds: **That was me** has them listened to, from the words
 they have just said. When others talk again and again, it offers **My voice**, or to record it. A recording stays in the voice folder
-(`people/`), as sound, so that you can hear whose it is; the card plays it and removes it.
+(`people/`), as sound, so that you can hear whose it is; the Voice section plays it and removes it.
 
 The filter runs on the processor: 0.6 s of one core of an i9-14900K for each second in which someone speaks, 0.7 s when every core is busy,
 next to nothing in a quiet room. Where the processor cannot keep up with it, the page says so, and everyone is heard. With the filter the
@@ -131,7 +131,7 @@ card, the ear or the voice takes nothing from the model either.
 If one of them stops on a card, whatever the reason, the processor hears or says that same sentence and goes on. No card is tried again by
 itself: **More settings** says which program stopped and where, **Monitor > Logs** says why, and **Try the card again** does.
 
-The card's **More settings** says what runs where, and why. You can choose the ear, where it listens and where the voice speaks; the card
+The Voice section's **More settings** says what runs where, and why. You can choose the ear, where it listens and where the voice speaks; the section
 says what a choice costs the model.
 
 ### The ear
@@ -156,7 +156,7 @@ sentence when every core is taken), elsewhere it goes on with one thread (0.9 s)
 ### The voices
 
 A touch on a voice plays it, and chooses it. Each has its license, beside its name: some of Pocket TTS's were recorded under a license that
-forbids a commercial use, and the card says so. Pocket TTS also has a larger model for some languages, which its authors give as a preview.
+forbids a commercial use, and the Voice section says so. Pocket TTS also has a larger model for some languages, which its authors give as a preview.
 **Qwen3 1.7B** follows an instruction on how to speak (*Calmly, with warmth*).
 
 On a V100, Qwen3-TTS speaks five times faster than one listens (four times for the 1.7B), its first sound comes in 0.05 to 0.2 s, and it
@@ -205,7 +205,7 @@ While the voice mode is on, the server answers OpenAI's audio routes, for any cl
 - `POST /v1/audio/transcriptions`: a recording of two hours at most (WAV, and with ffmpeg MP3, OGG, FLAC, M4A, MP4, WebM and others), as
   `json`, `text`, `verbose_json`, `srt` or `vtt`;
 - `POST /v1/audio/speech`: a text, as `wav` or `pcm`, and with ffmpeg (the Images tab's, or the system's) as `mp3`, `opus`, `aac` or `flac`.
-  `voice` is a voice of the card (`estelle`, `ryan`, `qwen3-1.7b:serena`); OpenAI's own names give the one that is set.
+  `voice` is a voice of the Voice section (`estelle`, `ryan`, `qwen3-1.7b:serena`); OpenAI's own names give the one that is set.
 
 Two voices at most are kept started: a third one waits for the end of a sentence, and takes the place of the one used longest ago.
 
@@ -216,11 +216,11 @@ curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
 
 ## Options
 
-The page's card sets all of this, and the server keeps it. What is given on the command line, or in `--config`, wins, and the card says so.
+The page's Voice section sets all of this, and the server keeps it. What is given on the command line, or in `--config`, wins, and the section says so.
 
 | Option | |
 |---|---|
-| `--voice on\|off` | the voice mode (default: the card's switch, off at first) |
+| `--voice on\|off` | the voice mode (default: the Voice section's switch, off at first) |
 | `--voice-language fr\|en\|auto` | the language listened to and spoken; `auto`: either one |
 | `--voice-name NAME` | the voice: `estelle`, `pocket-24l:estelle`, `ryan`, `qwen3-1.7b:ryan` |
 | `--voice-place auto\|N` | the card Qwen3-TTS's voices speak on (default: one the chat model does not use) |
@@ -232,14 +232,14 @@ The page's card sets all of this, and the server keeps it. What is given on the 
 | `--voice-patience SECONDS` | the silence that ends a sentence left in the air, 0.5 to 5 (default 2) |
 | `--voice-thinking` | let the model think before a spoken answer (default: no, it starts sooner) |
 | `--voice-style TEXT` | what the model is told of a spoken conversation, once, with the first message said (default: the page's own sentence) |
-| `--voice-dir DIR` | where the files go (default `models/voice`); `none`: no voice, no card |
+| `--voice-dir DIR` | where the files go (default `models/voice`); `none`: no voice, no Voice section |
 | `--voice-speech EXE` | speech.cpp built for the cards (default: `bin/speech` when it is there); `off`: its release, on the processor only |
 | `--https`, `--https-cert FILE`, `--https-key FILE` | https on the same address |
 
 ## speech.cpp on a V100
 
 The Windows archive and the Docker image hold `bin/speech`, speech.cpp 0.17.0 as its author publishes the source, built for sm_70. Without it,
-the Voice card downloads speech.cpp's own release, which listens on the processor. To build it, with the same CUDA Toolkit as Lapilli
+the Voice section downloads speech.cpp's own release, which listens on the processor. To build it, with the same CUDA Toolkit as Lapilli
 (12.6 to 12.9):
 
 ```bash

@@ -50,11 +50,11 @@ the [Docker image](platforms.md#container-image), which holds it. The Windows ar
 
 ## Step 1: turn it on
 
-Open the page (`http://127.0.0.1:8080/` on the machine itself), then **About**, and go down to the **Voice** card.
+Open the page (`http://127.0.0.1:8080/` on the machine itself), then **About**, and its **Voice** section.
 
-<p align="center"><img src="img/voice/install.png" alt="The Voice card just turned on: 1, the Voice mode switch; 2, the licenses to accept; 3, the Download button; below, the language you speak" width="760"></p>
+<p align="center"><img src="img/voice/install.png" alt="The Voice section just turned on: 1, the Voice mode switch; 2, the licenses to accept; 3, the Download button; below, the language you speak" width="760"></p>
 
-1. Turn on **Voice mode**. The card lists what it has to download. The list follows **Language you speak**, just below: if it is not the
+1. Turn on **Voice mode**. The section lists what it has to download. The list follows **Language you speak**, just below: if it is not the
    right one, choose yours first.
 2. Read the licenses (each name opens its text), then tick **I accept these licenses**.
 3. Click **Download**.
@@ -69,13 +69,13 @@ Open the page (`http://127.0.0.1:8080/` on the machine itself), then **About**, 
 <p align="center"><img src="img/voice/downloading.png" alt="The download under way: 435 MB of 1.0 GB, the speed, the time left, and the button that stops it" width="760"></p>
 
 Each file comes from its authors' own page and is checked when it arrives. If the connection is cut, or if you stop the download, it goes on
-from there the next time. When everything is there, the card shows **Talk now**.
+from there the next time. When everything is there, the section shows **Talk now**.
 
-<p align="center"><img src="img/voice/ready.png" alt="The card once everything is downloaded: the microphone is in Chat, beside the Send button, and a Talk now button" width="760"></p>
+<p align="center"><img src="img/voice/ready.png" alt="The Voice section once everything is downloaded: the microphone is in Chat, beside the Send button, and a Talk now button" width="760"></p>
 
 ## Step 2: talk
 
-Go to **Chat**. There is now a microphone (1) beside the Send button: click it (**Talk now**, in the card, does the same).
+Go to **Chat**. There is now a microphone (1) beside the Send button: click it (**Talk now**, in the Voice section, does the same).
 
 <p align="center"><img src="img/voice/mic.png" alt="The message box of the chat, with the microphone beside the Send button" width="760"></p>
 
@@ -103,7 +103,7 @@ And at any time:
 
 ## Step 3: a television on, other people
 
-A microphone hears the whole room. **Who it listens to**, in the Voice card, says what to do about it:
+A microphone hears the whole room. **Who it listens to**, in the Voice section, says what to do about it:
 
 | | It listens to | Choose it when |
 |---|---|---|
@@ -139,7 +139,7 @@ Browsers give the microphone to secure pages only: those in `https`, and the mac
 1. **Let other devices in.** The server answers its own machine only, unless it is started with `--host 0.0.0.0`: add it to the command you start it
    with, and start it again. On a network that you share with others, add `--api-key KEY` too, and type this key once on each device, in **About** >
    **Page settings**. If Windows asks about the firewall, allow private networks.
-2. **On the server's machine**, in the Voice card, turn on **Microphone of other devices** (1). The card shows your server's
+2. **On the server's machine**, in the Voice section, turn on **Microphone of other devices** (1). The section shows your server's
    address (2).
 
 <p align="center"><img src="img/voice/phone-switch.png" alt="Microphone of other devices turned on (1), and the https address to open on the phone (2)" width="760"></p>

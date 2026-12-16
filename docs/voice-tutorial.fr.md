@@ -55,11 +55,11 @@ Windows l'a déjà.
 Ouvrez la page (`http://127.0.0.1:8080/` sur la machine elle-même). Elle s'ouvre en anglais ; pour l'avoir en français, comme dans les images qui
 suivent : **About**, puis **Page settings** > **Page language** > **Français**.
 
-Allez dans **À propos**, et descendez jusqu'à la carte **Voix**.
+Ouvrez **À propos**, puis sa rubrique **Voix**.
 
-<p align="center"><img src="img/voice/install-fr.png" alt="La carte Voix qu'on vient d'allumer : 1, l'interrupteur Mode vocal ; 2, les licences à accepter ; 3, le bouton Télécharger ; dessous, la langue parlée" width="760"></p>
+<p align="center"><img src="img/voice/install-fr.png" alt="La rubrique Voix qu'on vient d'allumer : 1, l'interrupteur Mode vocal ; 2, les licences à accepter ; 3, le bouton Télécharger ; dessous, la langue parlée" width="760"></p>
 
-1. Allumez **Mode vocal**. La carte dit ce qu'elle doit télécharger. Cette liste suit **Langue que tu parles**, juste dessous : si ce n'est pas la
+1. Allumez **Mode vocal**. La rubrique dit ce qu'elle doit télécharger. Cette liste suit **Langue que tu parles**, juste dessous : si ce n'est pas la
    bonne, choisissez d'abord la vôtre.
 2. Lisez les licences (chaque nom ouvre son texte), puis cochez **J'accepte ces licences**.
 3. Cliquez sur **Télécharger**.
@@ -74,13 +74,13 @@ Allez dans **À propos**, et descendez jusqu'à la carte **Voix**.
 <p align="center"><img src="img/voice/downloading-fr.png" alt="Le téléchargement en cours : ce qui est arrivé, la vitesse, le temps qui reste, et le bouton qui l'arrête" width="760"></p>
 
 Chaque fichier vient de la page de ses auteurs et se contrôle à l'arrivée. Si la connexion est coupée, ou si vous arrêtez le téléchargement, il
-reprend de là la fois suivante. Quand tout est là, la carte montre **Parler maintenant**.
+reprend de là la fois suivante. Quand tout est là, la rubrique montre **Parler maintenant**.
 
-<p align="center"><img src="img/voice/ready-fr.png" alt="La carte quand tout est téléchargé : le micro est dans la discussion, à côté du bouton d'envoi, et un bouton Parler maintenant" width="760"></p>
+<p align="center"><img src="img/voice/ready-fr.png" alt="La rubrique Voix quand tout est téléchargé : le micro est dans la discussion, à côté du bouton d'envoi, et un bouton Parler maintenant" width="760"></p>
 
 ## Étape 2 : parler
 
-Allez dans **Discussion**. Il y a maintenant un micro (1) à côté du bouton d'envoi : cliquez dessus (**Parler maintenant**, dans la carte, fait la
+Allez dans **Discussion**. Il y a maintenant un micro (1) à côté du bouton d'envoi : cliquez dessus (**Parler maintenant**, dans la rubrique Voix, fait la
 même chose).
 
 <p align="center"><img src="img/voice/mic-fr.png" alt="La zone de saisie de la discussion, avec le micro à côté du bouton d'envoi" width="760"></p>
@@ -109,7 +109,7 @@ Et à tout moment :
 
 ## Étape 3 : une télé allumée, d'autres personnes
 
-Un micro entend toute la pièce. **Qui il écoute**, dans la carte Voix, dit quoi en faire :
+Un micro entend toute la pièce. **Qui il écoute**, dans la rubrique Voix, dit quoi en faire :
 
 | | Il écoute | À choisir quand |
 |---|---|---|
@@ -145,7 +145,7 @@ en `https`, et c'est l'affaire d'un interrupteur.
 1. **Ouvrez le serveur aux autres appareils.** Il ne répond qu'à sa propre machine, sauf s'il est démarré avec `--host 0.0.0.0` : ajoutez-le à la
    commande qui le démarre, et redémarrez-le. Sur un réseau partagé avec d'autres, ajoutez aussi `--api-key CLÉ`, et tapez cette clé une fois sur
    chaque appareil, dans **À propos** > **Réglages de la page**. Si Windows interroge à propos du pare-feu, autorisez les réseaux privés.
-2. **Sur la machine du serveur**, dans la carte Voix, allumez **Micro des autres appareils** (1). La carte montre l'adresse de
+2. **Sur la machine du serveur**, dans la rubrique Voix, allumez **Micro des autres appareils** (1). La rubrique montre l'adresse de
    votre serveur (2).
 
 <p align="center"><img src="img/voice/phone-switch-fr.png" alt="Micro des autres appareils allumé (1), et l'adresse en https à ouvrir sur le téléphone (2)" width="760"></p>
