@@ -1124,7 +1124,7 @@ const Moniteur = (() => {
     // the card at 390 px in French (as "des copies des experts les plus utilisés, échangées pendant l'écriture" did, measured)
     const ramDit = [tr("the CPU computes them", "le processeur les calcule"), ...(+eng.pcie_frac > 0 ? [tr("GPU 0 copies some over PCIe", "la carte\u00a00 en copie certains par PCIe")] : [])];
     const parCouche = (tier) => (tier.per_layer == null ? null : tr(`${nf(tier.per_layer)} per layer`, `${nf(tier.per_layer)} par couche`));
-    const mots = {experts: (n) => trN(n, "experts", "experts", "expert", "experts"), places: (n) => trN(n, "places", "places", "place", "places")};   // mot: a key
+    const mots = {experts: (n) => trN(n, "expert", "experts", "expert", "experts"), places: (n) => trN(n, "place", "places", "place", "places")};   // mot: a key
     const ligne = (nom, c, tier, detail, mot = "experts") => `<div class="occ"><div class="occ__tete"><span class="cle" style="--c:${c}">${esc(nom)}</span>` +
       `<span class="occ__chiffre"><b>${nf(tier.experts)}</b> ${mots[mot](tier.experts)}<span class="doux"> · ${tr(`${go(tier.bytes)} GB`, `${go(tier.bytes)}\u00a0Go`)}</span></span></div>` +
       `<div class="barre barre--fine"><div class="barre__plein" style="width:${Math.min(100, (100 * tier.experts) / total).toFixed(1)}%;background:${c}"></div></div>` +
