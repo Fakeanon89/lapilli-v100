@@ -291,7 +291,8 @@ function bitsCache(f) {
   return {int8: tr("8-bit", "8\u00a0bits"), q4_0: tr("4-bit", "4\u00a0bits"), fp16: tr("16-bit", "16\u00a0bits"), f16: tr("16-bit", "16\u00a0bits"), bf16: tr("16-bit", "16\u00a0bits")}[f] || f;
 }
 // (v0.16) "Requests served at once": tokens per second of all the answers together on one V100, the notes' own figures (G of the release
-// notes' table). WRITTEN by places_page_v016.py from a campaign's groups (here v016/vitesses/groupes-073b), never by hand
+// notes' table). WRITTEN by places_page_v016.py from a campaign's groups, never by hand; the release's step 2 lets this one line change
+// after the measured build, and nothing else in this file (garde_places_v016.py)
 const PLACES_MESUREES = {modele: "Qwen3.6-35B-A3B", deux: 356, huit: 585};
 // (v0.14) the settings only some models have (serve/engine/settings.py CHOICES): the flag, the line that shows it, its note once free to change
 const CHOIX_MOTEUR = {
