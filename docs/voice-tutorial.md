@@ -50,7 +50,8 @@ the [Docker image](platforms.md#container-image), which holds it. The Windows ar
 
 ## Step 1: turn it on
 
-Open the page (`http://127.0.0.1:8080/` on the machine itself), then **About**, and its **Voice** section.
+Open the page (`http://127.0.0.1:8080/` on the machine itself), then **About** (the ⓘ button at the end of the tabs), and its
+**Voice** section.
 
 <p align="center"><img src="img/voice/install.png" alt="The Voice section just turned on: 1, the Voice mode switch; 2, the licenses to accept; 3, the Download button; below, the language you speak" width="760"></p>
 
@@ -202,7 +203,7 @@ If the Wi-Fi stalls in the middle of a sentence, the page says **Reconnecting…
 | It does not stop when you speak | Say two or three words more, or touch the orb. |
 | *The microphone hears the voice* | The loudspeaker is loud, and this browser leaves its echo in: headphones, or a lower volume. |
 | *It hears everyone now* | This processor cannot keep up with the filter, or the filter stopped: use **Push to talk** where others speak. |
-| *This answer is not said aloud* | The voice stopped; the answer is written all the same. **Monitor** > **Logs** says why. |
+| *This answer is not said aloud* | The voice stopped; the answer is written all the same. **Monitor** (the tab with a pulse line) > **Logs** says why. |
 | *The connection to the server was lost* | The server did not answer for thirty seconds. Check it, and the Wi-Fi, then click the microphone again. |
 | The first conversation of the day starts slowly | The voice's programs start with it, in a few seconds, and stop ten minutes after the last one. |
 

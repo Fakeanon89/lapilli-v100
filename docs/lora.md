@@ -68,8 +68,8 @@ adapter. Both are listed by `GET /v1/models`, and a reply names the model as the
 
 ## In the page
 
-In About, **Engine settings**, the **LoRA adapters** block sets the same as `--lora`, `--lora-scaled`,
-`--lora-init-without-apply`, `--lora-text-only` and `--lora-alias`, for the model the page serves, without a command line. It
+In About (the ⓘ button at the end of the tabs), **Engine settings**, the **LoRA adapters** block sets the same as `--lora`,
+`--lora-scaled`, `--lora-init-without-apply`, `--lora-text-only` and `--lora-alias`, for the model the page serves, without a command line. It
 opens once the model has loaded (until then the section says `LoRA adapters: known once the model has loaded.`); a model that
 takes no adapters says so instead.
 

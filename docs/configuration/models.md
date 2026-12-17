@@ -96,7 +96,7 @@ time; the page switches between them (below).
 ```
 
 `bin\basalt.exe serve --config models.json` from the archive's folder. The context length, the image input and the settings that only
-some models have stay in the page, for each model (About, **Engine settings**).
+some models have stay in the page, for each model (About, the ⓘ button at the end of the tabs: **Engine settings**).
 
 ## In the page
 

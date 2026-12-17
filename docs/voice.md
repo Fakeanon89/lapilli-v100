@@ -18,7 +18,8 @@ Back to the [README](../README.md).
 
 ## Turn it on
 
-In **About**, the **Voice** section has a switch. The first time, it lists what it needs, with the licenses: 1.0 GB for one language (what
+In **About** (the ⓘ button at the end of the tabs), the **Voice** section has a switch.
+The first time, it lists what it needs, with the licenses: 1.0 GB for one language (what
 hears that someone speaks, whose voice it is, an ear, its voices), downloaded from their authors' own pages, each file checked by its size and
 its SHA-256. Then click the microphone in the chat, or **Talk now** in that section.
 
@@ -129,7 +130,8 @@ Qwen3.8-Flash-Next computes experts on the processor too; the differences on the
 card, the ear or the voice takes nothing from the model either.
 
 If one of them stops on a card, whatever the reason, the processor hears or says that same sentence and goes on. No card is tried again by
-itself: **More settings** says which program stopped and where, **Monitor > Logs** says why, and **Try the card again** does.
+itself: **More settings** says which program stopped and where, **Monitor > Logs** says why
+(the Monitor is the tab with a pulse line), and **Try the card again** does.
 
 The Voice section's **More settings** says what runs where, and why. You can choose the ear, where it listens and where the voice speaks; the section
 says what a choice costs the model.

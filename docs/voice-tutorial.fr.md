@@ -53,7 +53,7 @@ Windows l'a déjà.
 ## Étape 1 : l'allumer
 
 Ouvrez la page (`http://127.0.0.1:8080/` sur la machine elle-même). Elle s'ouvre en anglais ; pour l'avoir en français, comme dans les images qui
-suivent : **About**, puis **Page settings** > **Page language** > **Français**.
+suivent : **About** (le bouton ⓘ au bout des onglets), puis **Page settings** > **Page language** > **Français**.
 
 Ouvrez **À propos**, puis sa rubrique **Voix**.
 
@@ -210,7 +210,7 @@ Si le Wi-Fi se fige au milieu d'une phrase, la page dit **Je me reconnecte…**,
 | Il ne s'arrête pas quand vous parlez | Dites deux ou trois mots de plus, ou touchez l'orbe. |
 | *Le micro entend la voix* | Le haut-parleur est fort, et ce navigateur laisse passer son écho : un casque, ou un volume plus bas. |
 | *Il entend tout le monde maintenant* | Ce processeur ne tient pas le filtre, ou le filtre s'est arrêté : **Appuyer pour parler**, là où d'autres parlent. |
-| *Cette réponse n'est pas dite à voix haute* | La voix s'est arrêtée ; la réponse est écrite quand même. **Moniteur** > **Journal** dit pourquoi. |
+| *Cette réponse n'est pas dite à voix haute* | La voix s'est arrêtée ; la réponse est écrite quand même. **Moniteur** (l'onglet au tracé de pouls) > **Journal** dit pourquoi. |
 | *La connexion avec le serveur a été perdue* | Le serveur n'a pas répondu pendant trente secondes. Vérifiez-le, et le Wi-Fi, puis cliquez de nouveau sur le micro. |
 | La première conversation de la journée démarre lentement | Les programmes de la voix démarrent avec elle, en quelques secondes, et s'arrêtent dix minutes après la dernière. |
 
