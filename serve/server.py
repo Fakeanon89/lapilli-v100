@@ -673,8 +673,9 @@ def check_models(services: list[Service], pools: dict[Service, list[Service]] | 
 
 
 def catalog_models(ap, folder, settings, cfgs, known, refused, config) -> list[tuple]:
-    """(Lapilli) The packs of the models catalog that the model folder holds, as (model, settings, cfg) to serve after the
-    models the user lists (serve/models_install.py); `cfgs` holds None for a listed model its checks refused. A pack the
+    """(Lapilli) The packs of the models catalog that the model folder holds, as (catalog key, settings, cfg) to serve after
+    the models the user lists (serve/models_install.py): `settings` is catalog_settings' tuple, the model's arguments first
+    (settings[0], what built() takes); `cfgs` holds None for a listed model its checks refused. A pack the
     user's config or command line already serves (the same file name and size) is not doubled; one whose names a listed
     model takes, or that cannot run here, is left out with its reason (folder.unavailable): it never stops the start."""
     taken: set[str] = set()
@@ -1100,7 +1101,7 @@ def main() -> int:
             s = replicas[0]
             # (Lapilli, v0.16) a model name the page's adapters give it that another model has: left out, not the model
             drop_taken_page_names(s, router.services, names_of_others(m, [(checked[j][0], cfgs[j]) for j in ok]
-                                                                      + [(om, ocfg) for om, _, ocfg in offered]))
+                                                                      + [(st[0], ocfg) for _, st, ocfg in offered]))
             check_models([*router.services, s], {**router.pools, s: replicas})
             for replica in replicas[1:]:
                 replica.share_model_state(s)

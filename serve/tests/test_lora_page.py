@@ -6,6 +6,7 @@ and the server's start: the command line's adapters before the page's, and a pag
 never the model."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import shutil
@@ -448,9 +449,11 @@ class Start(unittest.TestCase):
     """The server's start (server.main over a config of one model, as test_lora.Room.start, with the model file's page
     settings read): the command line's adapters before the page's, and a page's adapter whose file is gone left out."""
 
-    def start(self, entry: dict, kept: dict | None, root: Path, more=(), served=None):
+    def start(self, entry: dict, kept: dict | None, root: Path, more=(), served=None, catalog=None):
         """(v0.16) `more`: other models of the config (each with a settings file of its own), `served`: the name a pack
-        serves, by file name, when its file's meta gives one (else its alias or its file's name). All the slots: self.slots."""
+        serves, by file name, when its file's meta gives one (else its alias or its file's name), `catalog`: a pack of the
+        models catalog in the models folder (--models-dir), which the server offers after the listed models. All the slots:
+        self.slots."""
         from serve import server
         err, out, made = io.StringIO(), io.StringIO(), []
 
@@ -505,7 +508,16 @@ class Start(unittest.TestCase):
         conf = root / "c.json"
         conf.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", "alias": "m", **entry}, *more]}))
         args = ["server", "--config", str(conf), "--engine-bin", str(eng), "--lazy", "--port", "0"]
-        with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", out), \
+        pack = contextlib.nullcontext()
+        if catalog is not None:
+            # the catalog's own entry; only the size it records is that of the small file written here (the folder knows a
+            # pack by its exact name and size: not 18 GB written for a test)
+            from serve import models_catalog
+            (root / "models").mkdir(exist_ok=True)
+            (root / "models" / models_catalog.MODELS[catalog]["pack"]["name"]).write_bytes(b"\0" * 16)
+            pack = mock.patch.dict(models_catalog.MODELS[catalog]["pack"], {"size": 16})
+            args += ["--models-dir", str(root / "models")]
+        with pack, mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", out), \
                 mock.patch("serve.engine.modelfile.model_config", side_effect=config), \
                 mock.patch("serve.engine.modelfile.ModelFile", side_effect=model_file), \
                 mock.patch("serve.engine.modelfile.cache_dir", side_effect=cache), \
@@ -614,6 +626,18 @@ class Start(unittest.TestCase):
             self.assertEqual(slot.svc.lora.alias_names(), ["m-lora"])
             self.assertIn({"name": "Qwen4-35B-A3B", "why": "another model of this server has the name"},
                           slot.svc.page_settings["lora"]["left_out"])
+
+    def test_a_catalog_pack_in_the_models_folder_starts_beside_the_listed_model(self):
+        # (v0.16) the server offers the catalog's packs that the models folder holds after the listed models: the names the
+        # page's adapters may not take are read from each one's settings (names_of_others), with or without page settings
+        for kept in (None, {"lora": block(names={"m-lora": {"hotdogs": 1.0}})}):
+            with self.subTest(page=kept is not None), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                adapters_folder(root)
+                slot, said = self.start({}, kept, root, catalog="gemma-4-26b-a4b")
+                self.assertNotIn("the model checks crashed", said)
+                self.assertEqual([(s.name, s.state, s.error) for s in self.slots],
+                                 [("m", "ready", None), ("gemma-4-26b-a4b", "ready", None)], said[-1500:])
 
     def test_a_pool_takes_its_adapters_from_its_command_line_only(self):
         # (v0.16) the page kept adapters for m; m now runs on several engines (--gpu-mode pool): they stay kept, unused, and
