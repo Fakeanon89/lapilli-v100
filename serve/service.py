@@ -696,7 +696,10 @@ class Service:
 
     def _thinking_off_opening(self) -> str:
         """(v0.16) An assistant turn's opening with thinking off, as this model's template writes it (Qwen3.5's
-        `<think>\n\n</think>\n\n`, Qwen4's `<think></think>`): the tool-markup retry's turn opens with it. Read once."""
+        `<think>\n\n</think>\n\n`, Qwen4's `<think></think>`): the tool-markup retry's turn opens with it. Read once.
+        Taken only when it is empty (a model that does not think) or closes the thinking (a `</think>` after every
+        `<think>`); otherwise, as for a template that cannot say, Qwen3.5's form: the retry never opens with the thinking on
+        (a template that leaves enable_thinking out)."""
         off = getattr(self, "_off_opening", None)
         if off is None:
             off = "<think>\n\n</think>\n\n"
@@ -704,7 +707,9 @@ class Service:
                 p = self.template.render([{"role": "user", "content": "x"}], enable_thinking=False)
                 i = p.rfind("<|im_start|>assistant\n")
                 if i >= 0:
-                    off = p[i + len("<|im_start|>assistant\n"):]
+                    rendered = p[i + len("<|im_start|>assistant\n"):]
+                    if rendered == "" or rendered.rfind("</think>") > rendered.rfind("<think>"):
+                        off = rendered
             except Exception:                            # a template that cannot say: Qwen3.5's form, as before
                 pass
             self._off_opening = off

@@ -158,9 +158,12 @@ class Retry(unittest.TestCase):
         self.assertEqual(held.push([Event("content", "<tool_call>\n<function=bash>\n<parameter=command>\nls\n")]), [])
 
     def test_the_retry_turn_opens_as_the_models_own_template_does(self):
-        # Qwen3.5's family (the Flash-Next and Tinfield-1, the 27B and DaisyRose-27B, Qwen3.6-35B-A3B): the bundled template
-        # (Strata's, for the Flash-Next) and Qwen3.6-35B-A3B's (the fixture) write thinking off with newlines
-        for template in (None, ChatTemplate((ROOT / "serve/tests/fixtures/qwen36_chat_template.jinja").read_text(encoding="utf-8"))):
+        # Qwen3.5's family (the Flash-Next and Tinfield-1, the 27B and DaisyRose-27B, Qwen3.6-35B-A3B) writes thinking off with
+        # newlines: the bundled template (Strata's, for the Flash-Next), the Flash-Next pack's own (the fixture: its template
+        # as the server's /props gave it, Qwen3.8-FN-UD-Q4_K_XL.basalt) and Qwen3.6-35B-A3B's (the fixture)
+        fixtures = ROOT / "serve/tests/fixtures"
+        for template in (None, *(ChatTemplate((fixtures / f).read_text(encoding="utf-8"))
+                                 for f in ("qwen38_flash_next_chat_template.jinja", "qwen36_chat_template.jinja"))):
             engine, _, _, done, tok = self.run_reply([STRAY, CALL], template=template)
             self.assertIn("tool_markup_retry", done)
             self.assertTrue(tok.decode(engine.prompts[1]).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
@@ -177,6 +180,20 @@ class Retry(unittest.TestCase):
         svc = Service(MockEngine(tok, ["x"]), tok, Lazy(lambda: dialect.template("")), dialect=dialect)
         self.assertEqual((type(dialect).__name__, want), ("Qwen4", "<think></think>"))
         self.assertEqual(svc._thinking_off_opening(), want)
+
+    def test_the_retry_never_opens_with_the_thinking_on(self):
+        # The guard's two branches, on two templates MADE UP for them (no model's): one that leaves enable_thinking out and
+        # opens the thinking anyway gets the constant (Qwen3.5's form), one that writes no thinking at all gets nothing
+        on = ChatTemplate("{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+                          "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n{% endif %}")
+        engine, _, _, done, tok = self.run_reply([STRAY, CALL], template=on)
+        self.assertIn("tool_markup_retry", done)
+        self.assertTrue(tok.decode(engine.prompts[1]).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        none = ChatTemplate("{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+                            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
+        engine, _, _, done, tok = self.run_reply([STRAY, CALL], template=none)
+        self.assertIn("tool_markup_retry", done)
+        self.assertTrue(tok.decode(engine.prompts[1]).endswith("<|im_end|>\n<|im_start|>assistant\n"))
 
     def test_a_stop_strings_held_tail_goes_with_the_dropped_block(self):
         # the dead block ends in a blank line, which the stop string "\n\nUser:" holds back: it goes with the block, and the
