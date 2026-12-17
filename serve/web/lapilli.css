@@ -172,6 +172,32 @@ select.entree { cursor: pointer; }
 .pastille[data-etat="attente"] .pastille__point, .pastille[data-etat="chargement"] .pastille__point { background: var(--attente); }
 .pastille[data-etat="horsligne"] .pastille__point { background: var(--danger); }
 @keyframes pouls { 50% { opacity: .45; } }
+/* (v0.16) beside the pill, the cards the model runs on: each one's VRAM in use with its bar, its power and its load, from the
+   reading the page takes each second. It never cuts a word: where the header has no room, a level goes (data-niveau, chosen
+   by the page so that nothing overflows and the pill keeps its first word whole: power and load, then the word VRAM, then the
+   figure, then the whole), and on a phone the whole of it. The level is chosen with the widest figures: it does not change
+   with them */
+.gpus-haut { flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--r-pilule);
+             border: 1px solid var(--ligne); background: var(--surface-2); font-size: 13px; font-weight: 500; color: var(--encre-2);
+             font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gpus-haut[hidden] { display: none; }
+.gpu-haut { display: inline-flex; align-items: center; gap: 7px; }
+.gpu-haut + .gpu-haut { margin-left: 11px; padding-left: 11px; border-left: 1px solid var(--ligne); }
+.gpu-haut__num { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 5px;
+                 background: var(--surface-3); color: var(--encre-douce); font-size: 11px; font-weight: 650; }
+.gpu-haut__num[hidden] { display: none; }
+.gpu-haut__nom { color: var(--encre-douce); font-weight: 600; letter-spacing: .02em; }
+.gpu-haut__pct { color: var(--encre); font-weight: 650; }
+.gpu-haut__barre { width: 56px; height: 6px; flex: none; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.gpu-haut__barre > i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-vif));
+                       transition: width var(--duree) var(--courbe); }
+.gpu-haut__reste { color: var(--encre-douce); }
+.gpus-haut[data-niveau="2"] .gpu-haut__reste, .gpus-haut[data-niveau="1"] .gpu-haut__reste, .gpus-haut[data-niveau="0"] .gpu-haut__reste,
+.gpus-haut[data-niveau="1"] .gpu-haut__nom, .gpus-haut[data-niveau="0"] .gpu-haut__nom, .gpus-haut[data-niveau="0"] .gpu-haut__pct { display: none; }
+.gpus-haut[data-niveau="1"] .gpu-haut__barre, .gpus-haut[data-niveau="0"] .gpu-haut__barre { width: 40px; }
+.gpus-haut[data-niveau="aucun"] { display: none; }
+@media (max-width: 720px) { .gpus-haut { display: none; } }
+@media (prefers-reduced-motion: reduce) { .gpu-haut__barre > i { transition: none; } }
 
 /* ------------------------------------------------------------------ views */
 .corps { flex: 1; min-height: 0; position: relative; }
@@ -1411,6 +1437,9 @@ div.outil__cle { margin: 0 0 6px; }
    that stays at the bottom). On a phone, two screens: the list, then the section. lapilli-apropos.js runs it. */
 .onglets__liste { display: contents; }
 .onglet--fenetre[aria-expanded="true"] { background: var(--surface); color: var(--encre); font-weight: 650; box-shadow: var(--ombre-carte); }
+/* (v0.16) About: its icon only (its name stays in the tooltip and for screen readers, title and aria-label), as square as the
+   icon-only tabs of a narrow screen */
+.onglet--fenetre { padding: 0 11px; }
 
 .reglages { position: fixed; width: min(1080px, calc(100vw - 48px)); height: min(780px, calc(100dvh - 48px)); max-width: none; max-height: none;
             margin: auto; padding: 0; border: 0; border-radius: var(--r-tg); overflow: hidden; background: var(--surface); color: var(--encre);

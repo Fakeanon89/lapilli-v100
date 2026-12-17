@@ -1341,6 +1341,7 @@ async function relever() {
     const r = await fetch(vue === "experts" ? "metrics?experts=full" : "metrics", {cache: "no-store", headers: entetes()});
     if (r.status === 401) {
       poserPastille("horsligne", tr("API key required", "Clé d'API requise"));
+      $("gpus-haut").hidden = true;                  // (v0.16) no reading: no card figure
       $("champ-cle").hidden = false;
       if (!cleAvertie) {
         cleAvertie = true;
@@ -1387,7 +1388,11 @@ async function relever() {
       if (enCours) dessinerJauge();                  // the gauge follows the response being written
     }
   } catch (e) {
-    if (++echecs === 3) { poserPastille("horsligne", tr("Server unreachable", "Serveur injoignable")); if (enCours) activite(); }
+    if (++echecs === 3) {
+      poserPastille("horsligne", tr("Server unreachable", "Serveur injoignable"));
+      $("gpus-haut").hidden = true;                  // (v0.16) the last readings are no longer the cards' own
+      if (enCours) activite();
+    }
   }
   releveEnVol = false;
   if (releverEncore) { releverEncore = false; relever(); return; }
@@ -1468,6 +1473,95 @@ function dessinerPastille(m) {
   if (enAttente) t += tr(` · ${nf(enAttente)} ${enAttente > 1 ? "images" : "image"} waiting`, ` · ${nf(enAttente)} ${enAttente > 1 ? "images" : "image"} en attente`);
   poserPastille(e, t);
 }
+/** (v0.16) Beside the pill, the cards the model runs on: each one's VRAM in use with its bar, its power and its load, from the
+ *  reading the page already takes each second (GET /metrics: hardware.gpus, the server's one-second sampler; engine.gpu_indices,
+ *  the model's cards; a server without that list: every card it reads). No figure the server did not measure: a card without a
+ *  reading is left out, and no card at all hides the whole. The card's number only when there are two or more. */
+function dessinerGpus(m) {
+  const boite = $("gpus-haut"), liste = ((m && m.engine) || {}).gpu_indices;
+  const gpus = (((m && m.hardware) || {}).gpus || []).filter((g) => g && g.mem_total > 0 && g.mem_used != null
+    && (!Array.isArray(liste) || liste.includes(g.index)));
+  boite.hidden = !gpus.length;
+  if (!gpus.length) return;
+  boite.dataset.n = String(gpus.length);
+  while (boite.children.length > gpus.length) boite.lastChild.remove();
+  while (boite.children.length < gpus.length) {
+    const el = document.createElement("span");
+    el.className = "gpu-haut";
+    el.innerHTML = '<span class="gpu-haut__num" aria-hidden="true"></span><span class="gpu-haut__nom" aria-hidden="true">VRAM</span>'
+      + '<span class="gpu-haut__pct" aria-hidden="true"></span><span class="gpu-haut__barre" aria-hidden="true"><i></i></span>'
+      + '<span class="gpu-haut__reste" aria-hidden="true"></span>';
+    boite.appendChild(el);
+  }
+  gpus.forEach((g, k) => {
+    const el = boite.children[k], part = Math.max(0, Math.min(100, (g.mem_used / g.mem_total) * 100));
+    const num = el.querySelector(".gpu-haut__num");
+    num.hidden = gpus.length < 2;
+    num.textContent = String(g.index);
+    el.querySelector(".gpu-haut__pct").textContent = tr(`${nf(part)}%`, `${nf(part)}\u00a0%`);
+    el.querySelector(".gpu-haut__barre > i").style.width = `${part.toFixed(1)}%`;
+    const reste = morceaux([g.power != null ? tr(`${nf(g.power)} W`, `${nf(g.power)}\u00a0W`) : null,
+                            g.util != null ? tr(`${nf(g.util)}% load`, `charge ${nf(g.util)}\u00a0%`) : null]);
+    const r = el.querySelector(".gpu-haut__reste");
+    if (r.innerHTML !== reste) r.innerHTML = reste;
+    // the whole of it for whoever points at it or reads it aloud: the card, its VRAM in GB, power, load and temperature
+    const dit = [tr(`${nf(part)}% of its VRAM (${go(g.mem_used)} of ${go(g.mem_total, 0)} GB)`, `${nf(part)}\u00a0% de sa VRAM (${go(g.mem_used)} sur ${go(g.mem_total, 0)}\u00a0Go)`),
+                 g.power != null ? tr(`${nf(g.power)} W`, `${nf(g.power)}\u00a0W`) : null,
+                 g.util != null ? tr(`${nf(g.util)}% load`, `charge ${nf(g.util)}\u00a0%`) : null,
+                 g.temp != null ? tr(`${nf(g.temp)} °C`, `${nf(g.temp)}\u00a0°C`) : null].filter(Boolean).join(", ");
+    const titre = `${tr(`GPU ${g.index}`, `Carte\u00a0${g.index}`)}${tr(": ", "\u00a0: ")}${dit}`;
+    if (el.title !== titre) { el.title = titre; el.setAttribute("aria-label", titre); }
+  });
+  requestAnimationFrame(ajusterGpus);               // once this reading's tabs and pill are in place
+}
+/** (v0.16) The level the header has room for (3: everything; 2: without power and load; 1: without the word VRAM; 0: the bars;
+ *  "aucun": none): the highest at which the pill still has the room of its longest usual text ("Writing · 888.8 tokens/s") beside
+ *  every other item of the header. It depends on the header's width and items only, not on the pill's text of the moment: the
+ *  cards do not change from one state to the next, and the pill keeps its speed while it writes. */
+let largeurPastilleLongue = null;
+function pastilleLongue() {
+  if (largeurPastilleLongue == null) {                // measured once (the page reloads to change its language)
+    const c = $("pastille").cloneNode(true);
+    for (const a of ["id", "role", "aria-live"]) c.removeAttribute(a);
+    c.setAttribute("aria-hidden", "true");
+    c.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
+    c.querySelector(".pastille__texte").textContent = tr("Writing · 888.8 tokens/s", "Écriture · 888,8\u00a0jetons/s");
+    Object.assign(c.style, {position: "absolute", visibility: "hidden", maxWidth: "none", left: "-9999px", top: "0"});
+    $("pastille").parentElement.appendChild(c);
+    largeurPastilleLongue = Math.ceil(c.getBoundingClientRect().width);
+    c.remove();
+  }
+  return largeurPastilleLongue;
+}
+function ajusterGpus() {
+  const boite = $("gpus-haut");
+  if (boite.hidden || matchMedia("(max-width: 720px)").matches) return;
+  const entete = boite.parentElement, cs = getComputedStyle(entete), ecart = parseFloat(cs.columnGap) || 0;
+  let pris = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight), autres = 0;
+  for (const el of entete.children) {
+    if (el === boite || el.hidden || getComputedStyle(el).display === "none") continue;
+    autres++;
+    if (el.id === "pastille" || el.classList.contains("entete__espace")) continue;
+    const s = getComputedStyle(el);
+    pris += el.getBoundingClientRect().width + parseFloat(s.marginLeft) + parseFloat(s.marginRight);
+  }
+  // the room left for the cards: the header's width, less every other item, the gaps, the spacer's least and the pill's longest text
+  const place = entete.clientWidth - pris - ecart * autres - 8 - pastilleLongue();
+  // measured with the widest figures (then the readings are put back, before anything is drawn): the level never follows them
+  const pieces = [...boite.querySelectorAll(".gpu-haut__pct, .gpu-haut__reste")], avant = pieces.map((x) => x.innerHTML);
+  for (const x of pieces) {
+    if (x.classList.contains("gpu-haut__pct")) x.textContent = tr("100%", "100\u00a0%");
+    else x.innerHTML = morceaux([tr("888 W", "888\u00a0W"), tr("100% load", "charge 100\u00a0%")]);
+  }
+  let niveau = "aucun";
+  for (const n of ["3", "2", "1", "0"]) {
+    boite.dataset.niveau = n;
+    if (boite.getBoundingClientRect().width <= place) { niveau = n; break; }
+  }
+  pieces.forEach((x, k) => { x.innerHTML = avant[k]; });
+  boite.dataset.niveau = niveau;
+}
+addEventListener("resize", () => requestAnimationFrame(ajusterGpus));
 
 // ------------------------------------------------------------------ Monitor and Experts (web/lapilli-monitor.js)
 const nomProcesseur = (st) => {
@@ -1610,6 +1704,7 @@ $("bascule-versions").onclick = Version.basculer;
 
 function dessinerMesures(m) {
   dessinerPastille(m);
+  dessinerGpus(m);
   Version.mesure(m.update);
   Partage.mesures(m.conversations);                 // (Lapilli) the conversations kept by the server, or not
   Partage.dessiner();
