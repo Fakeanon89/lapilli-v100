@@ -56,7 +56,7 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
 - `--prefill auto` reads a long prompt in the fewest equal chunks under a cap, 32,768 tokens by default (`--prefill auto:65536` raises
   it). On one card that holds every expert in VRAM the cap is 16,384 tokens: a longer chunk's expert-cache loan costs more to refill
   over PCIe than it saves; experts under 1.5 MiB have that cap too. When experts stream from RAM, or the cards run in `gpu-mode peer`
-  or a layer split, every chunk streams the experts again, so fewer, longer ones read faster. What the expert cache can lend a chunk can
+  or a layer split, every chunk streams the experts again. What the expert cache can lend a chunk can
   lower it. Of the experts in RAM the CPU computes as many as it can while the link carries the others, by their cost on this machine
   (`--prefill-cpu-share` sets a fixed share).
 - A fresh part of 64 tokens or fewer goes through decode windows (`--short-read`).
