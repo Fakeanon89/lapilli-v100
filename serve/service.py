@@ -3363,8 +3363,9 @@ class Service:
             done["tool_markup_retry"] = markup_retried
         if hold.armed and declared:                        # the reply the client got ends in markup that is no call
             tail_markup = dead_markup_tail(hold.reply_text())
-            if tail_markup is not None and prose_after_opener(hold.reply_text()[tail_markup[0]:]):
-                tail_markup = None                         # (v0.16) prose that named the form, which the hold let go
+            if tail_markup is not None and tail_markup[1] == "cut_off" and prose_after_opener(hold.reply_text()[tail_markup[0]:]):
+                tail_markup = None                         # (v0.16) a sentence after an opener never closed: prose that named
+                #                                            the form, which the hold let go; a block that closed is reported
             if tail_markup is not None:
                 done["unread_tool_markup"] = {"reason": tail_markup[1],
                                               "chars": len(hold.reply_text()) - tail_markup[0],

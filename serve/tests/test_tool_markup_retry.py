@@ -6,6 +6,7 @@ inside the fence and sent it as text, so the agent's loop stopped with the marku
 """
 from __future__ import annotations
 
+import re
 import threading
 import unittest
 from pathlib import Path
@@ -61,6 +62,29 @@ class Hold(unittest.TestCase):
         hold = ToolMarkupHold(armed=False)
         self.assertEqual(len(hold.push([Event("content", CALL)])), 1)
         self.assertEqual(hold.held, [])
+
+    def test_a_text_is_judged_the_same_however_its_tokens_fall(self):
+        # (v0.16, the second review) the openers whole, as the parser gives them, the rest in one piece, by 4 or by 1: the
+        # same text held, the same text sent; a closer in the piece of the body's first line changes nothing
+        texts = {"prose": ("To call a tool, the model writes\n<function=name>\nthen its parameters.\n\nMore.", False),
+                 "call": ('Listing.\n<tool_call>\nbash(command="ls")\n</tool_call>', True),
+                 "fence": ('Listing.\n<tool_call>\n```json\n{"name": "bash"}\n```\n</tool_call>', True),
+                 "list": ('Listing.\n<tool_call>\n[{"name": "bash"}]\n</tool_call>', True),
+                 "sentence": ("Reading.\n<tool_call>\nread the file /tmp/a\n</tool_call>", False),
+                 "xml": ("Reading.\n<tool_call>\n<function=read>\n<parameter=path>\n/tmp/a\n</parameter>\n</function>\n"
+                         "</tool_call>", True)}
+        for name, (s, held) in texts.items():
+            seen = set()
+            for n in (None, 4, 1):
+                pieces = []
+                for i, x in enumerate(re.split(r"(<tool_call>|<function=[^>\n]*>)", s)):
+                    pieces += [x] if i % 2 or n is None else [x[j:j + n] for j in range(0, len(x), n)]
+                hold = ToolMarkupHold(armed=True)
+                sent = "".join(e.text or "" for e in hold.push([Event("content", x) for x in pieces if x]))
+                seen.add((sent, hold.text))
+            with self.subTest(text=name):
+                self.assertEqual(len(seen), 1, seen)
+                self.assertEqual(bool(seen.pop()[1]), held)
 
 
 class Retry(unittest.TestCase):
@@ -156,6 +180,25 @@ class Retry(unittest.TestCase):
         self.assertEqual(hold.push([Event("content", "More.")]), [Event("content", "More.")])
         held = ToolMarkupHold(armed=True)                                     # a block's next line is markup: held
         self.assertEqual(held.push([Event("content", "<tool_call>\n<function=bash>\n<parameter=command>\nls\n")]), [])
+
+    def test_a_closed_block_written_another_way_is_written_again(self):
+        # (v0.16, the second review) a block the parser read as no call, whose body is no sentence: JSON in a code fence, a
+        # call written bash(...). Held, and written again, as before the hold read the line after an opener
+        for body in ('```json\n{"name": "bash", "arguments": {"command": "ls"}}\n```', 'bash(command="ls -la")'):
+            with self.subTest(body=body[:12]):
+                engine, text, calls, done, _ = self.run_reply([f"Listing the files.\n<tool_call>\n{body}\n</tool_call>", CALL])
+                self.assertEqual(len(engine.prompts), 2)
+                self.assertEqual(calls, ["bash"])
+                self.assertEqual(done["tool_markup_retry"]["reason"], "unreadable")
+                self.assertEqual(text, "Listing the files.\n")
+
+    def test_a_closed_block_whose_body_is_a_sentence_is_reported(self):
+        # its sentence goes out as it comes, so nothing is written again; but the reply ends in a block that closed, and the
+        # done line says so (only an opener that never closed, followed by a sentence, is prose that named the form)
+        engine, text, calls, done, _ = self.run_reply(["Reading it.\n<tool_call>\nread the file /tmp/a\n</tool_call>"])
+        self.assertEqual(len(engine.prompts), 1)
+        self.assertTrue(text.endswith("read the file /tmp/a\n</tool_call>"))
+        self.assertEqual(done["unread_tool_markup"]["reason"], "unreadable")
 
     def test_the_retry_turn_opens_as_the_models_own_template_does(self):
         # Qwen3.5's family (the Flash-Next and Tinfield-1, the 27B and DaisyRose-27B, Qwen3.6-35B-A3B) writes thinking off with
