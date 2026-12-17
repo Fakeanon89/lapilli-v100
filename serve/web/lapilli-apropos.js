@@ -17,6 +17,10 @@ const Apropos = (() => {
   const RUBRIQUES = ["modeles", "moteur", "reglages", "defauts", "voix", "materiel", "connecter", "page", "credits"];
   const TEL = matchMedia("(max-width: 720px)");
   let ouvert_ = false, rubrique = null, ouvreur = null, pousses = 0, retour = "", hooks = {};
+  // (v0.16) a phone's close goes back over the window's steps in the history (revenir): until that step lands, a window asked for
+  // waits for it, or the step's hashchange would close it (lapilli.js gives the window's place to the view at that address).
+  // avant: the address before the window's first step, where that step lands
+  let retourEnCours = null, avant = null;
   const positions = {};                    // each section's scroll, while the page lives
   let resultats = [], choisi = -1;         // the search's results and the one the arrows chose
   let efface = false;                      // an Esc has just cleared the search: its "cancel" leaves the window open
@@ -68,9 +72,18 @@ const Apropos = (() => {
 
   // ------------------------------------------------------------------ open, choose, close
   function ouvrir(veut, o = {}) {
+    if (retourEnCours) {                       // a phone's close is still going back over the window's steps
+      // that step itself, landing on a window address (the window came from one: a link, a reload): it stays closed, at the view's
+      // address, as a close does when the window came from an address
+      if (o.depuisHash && location.hash === retourEnCours.vers) { history.replaceState(null, "", base() + retour); return; }
+      // the gesture waits for the step, with what it asks for now: its section, its target, the element the focus goes back to
+      const a = document.activeElement;
+      retourEnCours.apres = () => ouvrir(veut, {...o, depuisHash: false, ouvreur: a});
+      return;
+    }
     const d = fen();
     if (!ouvert_) {
-      const a = document.activeElement;
+      const a = o.ouvreur || document.activeElement;
       ouvreur = a instanceof HTMLElement && a !== document.body && !d.contains(a) ? a : $("onglet-apropos");
       retour = hooks.hash ? hooks.hash() : "";
       ouvert_ = true;
@@ -89,7 +102,7 @@ const Apropos = (() => {
       pousses = 0;
       if (!o.depuisHash) {
         const h = `${base()}#apropos${veut ? `/${veut}` : ""}`;
-        if (TEL.matches) { history.pushState(null, "", h); pousses = 1; } else history.replaceState(null, "", h);
+        if (TEL.matches) { avant = location.hash; history.pushState(null, "", h); pousses = 1; } else history.replaceState(null, "", h);
       }
     } else if (TEL.matches && !veut && o.depuisHash) {     // Back from a section, on a phone: the list
       laisser();
@@ -118,7 +131,11 @@ const Apropos = (() => {
     if (!o.liste) d.dataset.ecran = "rubrique";
     const h = `#apropos/${id}`;
     if (location.hash !== h && !(o.liste && TEL.matches)) {
-      if (o.pousser && TEL.matches) { history.pushState(null, "", base() + h); pousses += 1; } else history.replaceState(null, "", base() + h);
+      if (o.pousser && TEL.matches) {
+        if (!pousses) avant = location.hash;                    // the window's first step (it came from an address)
+        history.pushState(null, "", base() + h);
+        pousses += 1;
+      } else history.replaceState(null, "", base() + h);
     }
     zone().scrollTop = o.cible ? 0 : (positions[id] || 0);
     defile();
@@ -154,12 +171,32 @@ const Apropos = (() => {
     if (rubrique) positions[rubrique] = zone().scrollTop;
     if (hooks.fermeture) hooks.fermeture();
     if (!o.depuisHash) {
-      if (pousses > 0) { const n = pousses; pousses = 0; history.go(-n); } else history.replaceState(null, "", base() + retour);
+      if (pousses > 0) { const n = pousses; pousses = 0; revenir(n); } else history.replaceState(null, "", base() + retour);
     }
     pousses = 0;
     const a = ouvreur;
     ouvreur = null;
     if (a && a.isConnected && !o.depuisHash) a.focus({preventScroll: true});
+  }
+
+  /** A phone's close: back over the window's own n steps in the history. The step lands later (a task), at the address before the
+   *  window's first step: a window asked for meanwhile (retourEnCours.apres) opens in a task of its own after that hashchange, once
+   *  every listener of it has run, lapilli.js's included, whatever their order. Another address arriving meanwhile is not that step.
+   *  The 1 s guard is a net for a step that would never land. */
+  function revenir(n) {
+    const r = retourEnCours = {vers: avant, apres: null};
+    const fin = (e) => {
+      if (e && location.hash !== r.vers) return;
+      removeEventListener("hashchange", fin);
+      clearTimeout(garde);
+      setTimeout(() => {
+        if (retourEnCours === r) retourEnCours = null;
+        if (r.apres) r.apres();
+      });
+    };
+    const garde = setTimeout(fin, 1000);
+    addEventListener("hashchange", fin);
+    history.go(-n);
   }
 
   /** Back to the list of sections, on a phone. */
