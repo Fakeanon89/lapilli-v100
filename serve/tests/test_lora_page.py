@@ -768,7 +768,7 @@ for (const others = []; !ctx && others.length < 40;) {      // the page's other 
   catch (e) { const m = /^(\w+) is not defined/.exec(e.message); if (!m) throw e; others.push(m[1]); }
 }
 const run = (s) => vm.runInContext(s, ctx);
-run(`reglagesMoteur = {lora: ${JSON.stringify(step.lora)}}; choixMoteur = null;`);
+run(`reglagesMoteur = {supported: true, lora: ${JSON.stringify(step.lora)}}; choixMoteur = null;`);   // the card drawn, as the page draws it
 const fields = {};
 for (const [list, type, row, pair, value, cls] of step.events) {
   const key = [list, row, pair, cls].join(":");
@@ -778,7 +778,9 @@ for (const [list, type, row, pair, value, cls] of step.events) {
   target.value = value;
   for (const fn of elements[list]._listen[type] || []) fn({target});
 }
-console.log(JSON.stringify({rows: JSON.parse(run("JSON.stringify(choixMoteur.lora)")), sent: JSON.parse(run("JSON.stringify(loraVers(choixMoteur.lora))"))}));
+console.log(JSON.stringify({rows: JSON.parse(run("JSON.stringify(choixMoteur.lora)")), sent: JSON.parse(run("JSON.stringify(loraVers(choixMoteur.lora))")),
+  twice: JSON.parse(run("JSON.stringify(typeof lorasDoubles === 'function' ? lorasDoubles(choixMoteur.lora) : null)")),
+  apply_off: elements["m-appliquer"].disabled === true}));
 """
 
 
@@ -801,6 +803,23 @@ class PageEdits(unittest.TestCase):
         got = self.edit(kept, [["m-lora-liste", "input", 1, 0, v, "lora__nom"] for v in ("fr", "fr-", "fr-v", "fr-v2")])
         self.assertEqual([a["name"] for a in got["rows"]["adapters"]], ["fr", "fr-v2"])
         self.assertEqual(got["sent"]["names"], {"francais": {"fr": 1.0}, "autre": {"fr-v2": 1.0}})
+
+    def test_a_rename_that_leaves_the_field_on_another_adapters_name(self):
+        # (v0.16, the second review) fr2 back to fr, the field left there (a click elsewhere), then -v2: the lines follow the
+        # adapter itself, by its key, whatever its name was when the field lost the focus
+        kept = block(adapters=(("fr", "fr.gguf", 1.0), ("fr2", "fr2.gguf", 1.0)), names={"francais": {"fr": 1.0}, "autre": {"fr2": 1.0}})
+        events = [["m-lora-liste", "input", 1, 0, "fr", "lora__nom"], ["m-lora-liste", "focusout", 1, 0, "", "lora__nom"],
+                  *[["m-lora-liste", "input", 1, 0, v, "lora__nom"] for v in ("fr-", "fr-v", "fr-v2")]]
+        got = self.edit(kept, events)
+        self.assertEqual(got["sent"]["names"], {"francais": {"fr": 1.0}, "autre": {"fr-v2": 1.0}})
+
+    def test_a_name_two_adapters_share_is_said_at_once_and_waits(self):
+        # the page says it on the adapters' rows (the server's own refusal) and Apply waits until each has its own
+        kept = block(adapters=(("fr", "fr.gguf", 1.0), ("fr2", "fr2.gguf", 1.0)), names={"francais": {"fr": 1.0}, "autre": {"fr2": 1.0}})
+        twice = self.edit(kept, [["m-lora-liste", "input", 1, 0, "fr", "lora__nom"]])
+        self.assertEqual((twice["twice"], twice["apply_off"]), (["fr"], True))
+        own = self.edit(kept, [["m-lora-liste", "input", 1, 0, v, "lora__nom"] for v in ("fr", "fr-", "fr-v", "fr-v2")])
+        self.assertEqual((own["twice"], own["apply_off"]), ([], False))
 
     def test_a_names_two_lines_never_hold_the_same_adapter(self):
         # the second line of "mix" chooses fr, which its first line has: the two lines swap, and both are sent

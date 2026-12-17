@@ -346,10 +346,18 @@ const ramLibre = () => { const h = (mesures && mesures.hardware) || {}; return h
 // The edited block, in the page's own form (names as a list: a JSON object would put a name made of digits first); sent in the
 // server's (versServeur)
 const LORA_VIDE = {adapters: [], model_alone: false, without_image_part: false, names: []};
-const loraDepuis = (k) => !k ? {...LORA_VIDE} : {
-  adapters: (k.adapters || []).map((a) => ({name: a.name, file: a.file, scale: a.scale})),
-  model_alone: !!k.model_alone, without_image_part: !!k.without_image_part,
-  names: Object.entries(k.names || {}).map(([name, mix]) => ({name, mix: Object.entries(mix || {}).map(([adapter, scale]) => ({adapter, scale}))}))};
+// (v0.16) each adapter has a key of the page's own (`cle`, never sent) and each line of another name the key of its adapter
+// (`de`): a rename, a new file, a removal follow the adapter by its key, never by a name (two adapters can share one for a moment)
+const loraDepuis = (k) => {
+  if (!k) return {...LORA_VIDE};
+  const adapters = (k.adapters || []).map((a, i) => ({name: a.name, file: a.file, scale: a.scale, cle: i + 1}));
+  const cleDe = (nom) => (adapters.find((a) => a.name === nom) || {}).cle;
+  return {adapters, model_alone: !!k.model_alone, without_image_part: !!k.without_image_part,
+    names: Object.entries(k.names || {}).map(([name, mix]) => ({name, mix: Object.entries(mix || {}).map(([adapter, scale]) => ({adapter, scale, de: cleDe(adapter)}))}))};
+};
+const cleNeuve = (b) => b.adapters.reduce((m, a) => Math.max(m, a.cle || 0), 0) + 1;
+// (v0.16) the names two adapters of the block share: the server refuses them (serve/api/lora.py check_page), the page says so at once
+const lorasDoubles = (b) => b.adapters.map((a) => a.name).filter((n, i, t) => n && t.indexOf(n) !== i);
 const loraVers = (b) => ({adapters: b.adapters.map((a) => ({name: a.name, file: a.file, scale: a.scale})), model_alone: b.model_alone,
   without_image_part: b.without_image_part, names: Object.fromEntries(b.names.map((n) => [n.name, Object.fromEntries(n.mix.map((x) => [x.adapter, x.scale]))]))});
 const cleLora = (b) => JSON.stringify(loraVers(b));
@@ -461,7 +469,7 @@ function dessinerLora(L, occupe) {
   }
   liste.classList.toggle("lora__liste--seul", !!b.model_alone);   // "The model alone": the list's scales do not apply, their fields go
   $("m-lora-echelle-note").hidden = !!b.model_alone;
-  const laisses = serving.left_out || [];
+  const laisses = serving.left_out || [], doubles = lorasDoubles(b);
   [...liste.children].forEach((r) => {
     const a = b.adapters[+r.dataset.i];
     if (!a) return;
@@ -473,9 +481,10 @@ function dessinerLora(L, occupe) {
     const infos = infosAdaptateur(a, L, m), ri = r.querySelector(".lora__infos");
     ri.innerHTML = morceaux(infos);
     ri.hidden = !infos.length;
-    const l = laisses.find((x) => x.name === a.name), p = r.querySelector(".lora__laisse");
-    p.hidden = !l;
-    p.textContent = l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(trServeur(sansPoint(l.why)))}.`) : "";
+    const l = laisses.find((x) => x.name === a.name), p = r.querySelector(".lora__laisse"), pris = doubles.includes(a.name);
+    p.hidden = !l && !pris;
+    p.textContent = pris ? tr(`Two adapters are named ${a.name}: give each its own.`, `Deux adaptateurs s'appellent ${a.name}\u00a0: donne à chacun le sien.`)
+      : l ? tr(`Left out at the last start: ${sansPoint(l.why)}.`, `Laissé de côté au dernier départ\u00a0: ${sansPoint(trServeur(sansPoint(l.why)))}.`) : "";
   });
   $("m-lora-plus-ligne").hidden = fixe;
   $("m-lora-plus").disabled = gele || b.adapters.length >= 8 || !offerts.length;
@@ -553,12 +562,12 @@ const echelleLue = (el) => (el.value.trim() === "" || !Number.isFinite(el.valueA
 $("m-lora-plus").onclick = () => loraEdite((b, L) => {
   const f = loraFichiers(L).find((x) => !x.refused && !b.adapters.some((a) => a.file === x.file)) || loraFichiers(L).find((x) => !x.refused);
   if (!f) return;
-  b.adapters.push({name: nomLibre(nomParDefaut(f.file), b.adapters.map((a) => a.name)), file: f.file, scale: 1});
+  b.adapters.push({name: nomLibre(nomParDefaut(f.file), b.adapters.map((a) => a.name)), file: f.file, scale: 1, cle: cleNeuve(b)});
 });
 $("m-lora-nom-plus").onclick = () => loraEdite((b) => {
   if (!b.adapters.length) return;
   const modele = ((mesures || {}).engine || {}).model || (santeLue ? sante.model : null) || "lora";
-  b.names.push({name: nomLibre(`${modele}-lora`, b.names.map((n) => n.name)), mix: [{adapter: b.adapters[0].name, scale: 1}]});
+  b.names.push({name: nomLibre(`${modele}-lora`, b.names.map((n) => n.name)), mix: [{adapter: b.adapters[0].name, scale: 1, de: b.adapters[0].cle}]});
 });
 $("m-lora-images").onclick = () => loraEdite((b) => { b.without_image_part = !b.without_image_part; });
 for (const bt of $("m-lora-choix").children) bt.onclick = () => loraEdite((b) => { b.model_alone = bt.dataset.v === "seul"; });
@@ -568,25 +577,15 @@ $("m-lora-choix").onkeydown = (e) => {                 // the radio group's arro
   const autre = [...$("m-lora-choix").children].find((x) => x.getAttribute("aria-checked") !== "true");
   if (autre && !autre.disabled) { autre.click(); autre.focus(); }
 };
-// (v0.16) the pairs of the other names that apply an adapter being renamed: taken at the rename's first keystroke, while its name
-// is still its own, and followed by their place; never found again by the name typed so far, which can be another adapter's for
-// a moment ("fr2" back to "fr" on the way to "fr-v2")
-let loraRenomme = null;
-$("m-lora-liste").addEventListener("focusout", () => { loraRenomme = null; });
 $("m-lora-liste").addEventListener("input", (e) => {
   const r = e.target.closest(".lora__ligne");
   if (!r || !e.target.matches(".lora__nom, .lora__echelle")) return;   // a list's choice: on "change" (its "input" comes first)
   loraEdite((b) => {
     const a = b.adapters[+r.dataset.i];
     if (!a) return;
-    if (e.target.classList.contains("lora__nom")) {      // the names that apply it follow its new name
-      if (!loraRenomme || loraRenomme.champ !== e.target) {
-        const seul = b.adapters.filter((x) => x.name === a.name).length === 1;
-        loraRenomme = {champ: e.target, paires: []};
-        b.names.forEach((n, k) => n.mix.forEach((x, j) => { if (seul && x.adapter === a.name) loraRenomme.paires.push([k, j]); }));
-      }
-      a.name = e.target.value.trim();
-      for (const [k, j] of loraRenomme.paires) if (b.names[k] && b.names[k].mix[j]) b.names[k].mix[j].adapter = a.name;
+    if (e.target.classList.contains("lora__nom")) {      // the lines that apply it follow it, by its key: never by the name typed
+      a.name = e.target.value.trim();                    // so far, which can be another adapter's for a moment (fr2, fr, fr-v2)
+      for (const n of b.names) for (const x of n.mix) if (x.de === a.cle) x.adapter = a.name;
     } else if (e.target.classList.contains("lora__echelle")) a.scale = echelleLue(e.target);
   });
 });
@@ -596,10 +595,9 @@ $("m-lora-liste").addEventListener("change", (e) => {
   loraEdite((b) => {
     const a = b.adapters[+r.dataset.i];
     if (!a) return;
-    const ancien = a.name;
     if (a.name === nomParDefaut(a.file)) {               // a name the page gave follows the file; one the user typed stays
       a.name = nomLibre(nomParDefaut(e.target.value), b.adapters.filter((x) => x !== a).map((x) => x.name));
-      for (const n of b.names) for (const x of n.mix) if (x.adapter === ancien) x.adapter = a.name;
+      for (const n of b.names) for (const x of n.mix) if (x.de === a.cle) x.adapter = a.name;
     }
     a.file = e.target.value;
   });
@@ -610,7 +608,7 @@ $("m-lora-liste").addEventListener("click", (e) => {
   const r = bt.closest(".lora__ligne");
   loraEdite((b) => {
     const [a] = b.adapters.splice(+r.dataset.i, 1);
-    for (const n of b.names) n.mix = n.mix.filter((x) => x.adapter !== a.name);
+    for (const n of b.names) n.mix = n.mix.filter((x) => x.de !== a.cle);
     b.names = b.names.filter((n) => n.mix.length);
   });
 });
@@ -630,9 +628,10 @@ $("m-lora-noms").addEventListener("change", (e) => {
   // (v0.16) an adapter another pair of this name already has: the two pairs swap their adapters (a name sends each adapter once:
   // two lines of the same one would leave the page with one line the server never gets)
   loraEdite((b) => {
-    const mix = b.names[+r.dataset.n].mix, x = mix[+e.target.closest(".lora__paire").dataset.j], autre = mix.find((y) => y !== x && y.adapter === e.target.value);
-    if (autre) autre.adapter = x.adapter;
-    x.adapter = e.target.value;
+    const mix = b.names[+r.dataset.n].mix, x = mix[+e.target.closest(".lora__paire").dataset.j];
+    const a = b.adapters.find((y) => y.name === e.target.value), autre = a && mix.find((y) => y !== x && y.de === a.cle);
+    if (autre) Object.assign(autre, {adapter: x.adapter, de: x.de});
+    Object.assign(x, {adapter: e.target.value, de: a ? a.cle : undefined});
   });
 });
 $("m-lora-noms").addEventListener("click", (e) => {
@@ -641,8 +640,8 @@ $("m-lora-noms").addEventListener("click", (e) => {
   if (e.target.closest(".lora__retirer-nom")) loraEdite((b) => { b.names.splice(+r.dataset.n, 1); });
   else if (e.target.closest(".lora__retirer-paire")) loraEdite((b) => { b.names[+r.dataset.n].mix.splice(+e.target.closest(".lora__paire").dataset.j, 1); });
   else if (e.target.closest(".lora__paire-plus")) loraEdite((b) => {
-    const n = b.names[+r.dataset.n], libre = b.adapters.find((a) => !n.mix.some((x) => x.adapter === a.name));
-    if (libre && n.mix.length < 4) n.mix.push({adapter: libre.name, scale: 1});
+    const n = b.names[+r.dataset.n], libre = b.adapters.find((a) => !n.mix.some((x) => x.de === a.cle));
+    if (libre && n.mix.length < 4) n.mix.push({adapter: libre.name, scale: 1, de: libre.cle});
   });
 });
 
@@ -752,7 +751,7 @@ function dessinerReglagesMoteur() {
   dessinerLora(m.lora, occupeM);                       // (v0.16) the LoRA adapters
   const change = autre || (voulu.context !== c.value && !parLigne) || (voulu.vision !== v.value && v.available && v.source !== "command line") ||
     (voulu.drafts !== b.value && brouillonLibre) || loraChange(m.lora);
-  $("m-appliquer").disabled = !change || occupeM;
+  $("m-appliquer").disabled = !change || occupeM || (loraChange(m.lora) && lorasDoubles(choixMoteur.lora).length > 0);   // (v0.16) a name twice: said on its rows
   // (v0.16) About's column: a restart under way, or a change not applied yet
   Apropos.pastille("reglages", occupeM ? {genre: "occupe", titre: st.status === "pending" && st.waiting_for === "response"
     ? tr("Waiting for the current response to finish…", "En attente de la fin de la réponse en cours…") : tr("Restarting the engine…", "Relance du moteur…")}
