@@ -599,6 +599,97 @@ class Start(unittest.TestCase):
             self.assertEqual(s.page_settings["lora"]["left_out"], [{"name": "other", "why": "another model of this server has the name"}])
 
 
+NODE = shutil.which("node")
+# (v0.16) the page's own LoRA edits: lapilli-langue.js and lapilli.js run in node over a stub DOM (each element a stub that
+# keeps its listeners; the globals the page's other scripts define are stubs too), the block set as the server sends it,
+# then the real handlers fired as the browser fires them (one field element for all its keystrokes). Prints the block the
+# page keeps (the rows) and the one it would send (loraVers).
+PAGE_HARNESS = r"""
+const fs = require("fs"), path = require("path"), vm = require("vm");
+const [web, stepText] = process.argv.slice(-2), step = JSON.parse(stepText);
+function stub() {
+  const listen = {}, f = function () { return stub(); };
+  return new Proxy(f, {
+    get(t, k) {
+      if (k === "addEventListener") return (type, fn) => { (listen[type] = listen[type] || []).push(fn); };
+      if (k === "_listen") return listen;
+      if (k === Symbol.toPrimitive) return () => "";
+      if (k === "then") return undefined;
+      if (k === Symbol.iterator) return function* () {};
+      if (k === "length") return 0;
+      if (!(k in t)) t[k] = stub();
+      return t[k];
+    },
+    set(t, k, v) { t[k] = v; return true; },
+  });
+}
+const elements = {}, document = stub();
+document.getElementById = (id) => elements[id] || (elements[id] = stub());
+document.documentElement = {lang: "en", dataset: {}, classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }}};
+const base = {document, console, navigator: {language: "en-US", languages: ["en-US"], userAgent: "node"},
+  location: {search: "", hash: "", pathname: "/", href: "http://x/"}, localStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+  sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}}, matchMedia: () => ({matches: false, addEventListener() {}, addListener() {}}),
+  fetch: () => new Promise(() => {}), setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+  requestAnimationFrame: () => 0, cancelAnimationFrame() {}, addEventListener() {}, removeEventListener() {},
+  ResizeObserver: function () { return {observe() {}, disconnect() {}}; }, IntersectionObserver: function () { return {observe() {}, disconnect() {}}; },
+  MutationObserver: function () { return {observe() {}, disconnect() {}}; }, getComputedStyle: () => stub(), performance: {now: () => 0},
+  CSS: {escape: (s) => s}, Event: function () {}, CustomEvent: function () {}, HTMLElement: function () {},
+  AbortController: function () { return {abort() {}, signal: {}}; }, marked: stub(), hljs: stub(), EventSource: function () { return stub(); },
+  WebSocket: function () { return stub(); }, history: {replaceState() {}, pushState() {}, state: null}, innerWidth: 1280, innerHeight: 800,
+  devicePixelRatio: 1, screen: {width: 1280, height: 800}};
+const src = ["lapilli-langue.js", "lapilli.js"].map((f) => fs.readFileSync(path.join(web, f), "utf8")).join("\n;\n");
+let ctx = null;
+for (const others = []; !ctx && others.length < 40;) {      // the page's other scripts' globals, as stubs
+  const c = vm.createContext({...base, ...Object.fromEntries(others.map((m) => [m, stub()]))});
+  c.window = c; c.globalThis = c; c.self = c;
+  try { vm.runInContext(src, c); ctx = c; }
+  catch (e) { const m = /^(\w+) is not defined/.exec(e.message); if (!m) throw e; others.push(m[1]); }
+}
+const run = (s) => vm.runInContext(s, ctx);
+run(`reglagesMoteur = {lora: ${JSON.stringify(step.lora)}}; choixMoteur = null;`);
+const fields = {};
+for (const [list, type, row, pair, value, cls] of step.events) {
+  const key = [list, row, pair, cls].join(":");
+  const target = fields[key] || (fields[key] = {classList: {contains: (k) => k === cls}, matches: () => true,
+    closest: (s) => s === ".lora__ligne" ? {dataset: {i: String(row)}} : s === ".lora__ligne--nom" ? {dataset: {n: String(row)}}
+      : s === ".lora__paire" ? {dataset: {j: String(pair)}} : null});
+  target.value = value;
+  for (const fn of elements[list]._listen[type] || []) fn({target});
+}
+console.log(JSON.stringify({rows: JSON.parse(run("JSON.stringify(choixMoteur.lora)")), sent: JSON.parse(run("JSON.stringify(loraVers(choixMoteur.lora))"))}));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class PageEdits(unittest.TestCase):
+    """(v0.16) The page's own edits of the block, by its real handlers: what it keeps is what it sends."""
+
+    def edit(self, kept: dict, events: list) -> dict:
+        import subprocess
+        lora = {"available": True, "locked": "", "files": [{"file": f"{a['name']}.gguf", "kind": "gguf"} for a in kept["adapters"]],
+                "kept": kept}
+        r = subprocess.run([NODE, "-e", PAGE_HARNESS, "--", str(ROOT / "serve" / "web"), json.dumps({"lora": lora, "events": events})],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_renaming_an_adapter_moves_only_its_own_names(self):
+        # fr2 renamed fr-v2 by backspacing over its 2: its name is "fr" for a moment, the name of the other adapter
+        kept = block(adapters=(("fr", "fr.gguf", 1.0), ("fr2", "fr2.gguf", 1.0)), names={"francais": {"fr": 1.0}, "autre": {"fr2": 1.0}})
+        got = self.edit(kept, [["m-lora-liste", "input", 1, 0, v, "lora__nom"] for v in ("fr", "fr-", "fr-v", "fr-v2")])
+        self.assertEqual([a["name"] for a in got["rows"]["adapters"]], ["fr", "fr-v2"])
+        self.assertEqual(got["sent"]["names"], {"francais": {"fr": 1.0}, "autre": {"fr-v2": 1.0}})
+
+    def test_a_names_two_lines_never_hold_the_same_adapter(self):
+        # the second line of "mix" chooses fr, which its first line has: the two lines swap, and both are sent
+        kept = block(adapters=(("fr", "fr.gguf", 1.0), ("fr2", "fr2.gguf", 1.0)), names={"mix": {"fr": 1.0, "fr2": 0.5}})
+        got = self.edit(kept, [["m-lora-noms", "change", 0, 1, "fr", "lora__paire-adaptateur"]])
+        rows = got["rows"]["names"][0]["mix"]
+        self.assertEqual([x["adapter"] for x in rows], ["fr2", "fr"])
+        self.assertEqual(len(got["sent"]["names"]["mix"]), len(rows))
+        self.assertEqual(got["sent"]["names"]["mix"], {"fr2": 1.0, "fr": 0.5})
+
+
 class Unchanged(unittest.TestCase):
     """What an adapter of the command line does is what it did: the page's rules touch none of it."""
 

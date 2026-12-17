@@ -568,6 +568,11 @@ $("m-lora-choix").onkeydown = (e) => {                 // the radio group's arro
   const autre = [...$("m-lora-choix").children].find((x) => x.getAttribute("aria-checked") !== "true");
   if (autre && !autre.disabled) { autre.click(); autre.focus(); }
 };
+// (v0.16) the pairs of the other names that apply an adapter being renamed: taken at the rename's first keystroke, while its name
+// is still its own, and followed by their place; never found again by the name typed so far, which can be another adapter's for
+// a moment ("fr2" back to "fr" on the way to "fr-v2")
+let loraRenomme = null;
+$("m-lora-liste").addEventListener("focusout", () => { loraRenomme = null; });
 $("m-lora-liste").addEventListener("input", (e) => {
   const r = e.target.closest(".lora__ligne");
   if (!r || !e.target.matches(".lora__nom, .lora__echelle")) return;   // a list's choice: on "change" (its "input" comes first)
@@ -575,9 +580,13 @@ $("m-lora-liste").addEventListener("input", (e) => {
     const a = b.adapters[+r.dataset.i];
     if (!a) return;
     if (e.target.classList.contains("lora__nom")) {      // the names that apply it follow its new name
-      const ancien = a.name;
+      if (!loraRenomme || loraRenomme.champ !== e.target) {
+        const seul = b.adapters.filter((x) => x.name === a.name).length === 1;
+        loraRenomme = {champ: e.target, paires: []};
+        b.names.forEach((n, k) => n.mix.forEach((x, j) => { if (seul && x.adapter === a.name) loraRenomme.paires.push([k, j]); }));
+      }
       a.name = e.target.value.trim();
-      for (const n of b.names) for (const x of n.mix) if (x.adapter === ancien) x.adapter = a.name;
+      for (const [k, j] of loraRenomme.paires) if (b.names[k] && b.names[k].mix[j]) b.names[k].mix[j].adapter = a.name;
     } else if (e.target.classList.contains("lora__echelle")) a.scale = echelleLue(e.target);
   });
 });
@@ -618,7 +627,13 @@ $("m-lora-noms").addEventListener("input", (e) => {
 $("m-lora-noms").addEventListener("change", (e) => {
   if (!e.target.classList.contains("lora__paire-adaptateur")) return;
   const r = e.target.closest(".lora__ligne--nom");
-  loraEdite((b) => { b.names[+r.dataset.n].mix[+e.target.closest(".lora__paire").dataset.j].adapter = e.target.value; });
+  // (v0.16) an adapter another pair of this name already has: the two pairs swap their adapters (a name sends each adapter once:
+  // two lines of the same one would leave the page with one line the server never gets)
+  loraEdite((b) => {
+    const mix = b.names[+r.dataset.n].mix, x = mix[+e.target.closest(".lora__paire").dataset.j], autre = mix.find((y) => y !== x && y.adapter === e.target.value);
+    if (autre) autre.adapter = x.adapter;
+    x.adapter = e.target.value;
+  });
 });
 $("m-lora-noms").addEventListener("click", (e) => {
   const r = e.target.closest(".lora__ligne--nom");
