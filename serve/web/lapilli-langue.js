@@ -195,7 +195,7 @@ const SERVEUR_FR = [
   [/^reasoning_budget_tokens: a whole number of tokens from 0 \(none\) to (\d+), not (.+)$/s,
    (n, v) => `reasoning_budget_tokens\u00a0: un nombre entier de jetons, de 0 (sans limite) à ${Number(n).toLocaleString("fr-FR")}, pas ${nombreFr(v)}`],
   [/^this server cannot keep answer defaults for this model$/, () => "ce serveur ne peut pas garder de réponses par défaut pour ce modèle"],
-  // (v0.16) About › Engine settings, « Appliquer et relancer » refused (serve/service.py request_engine_settings and check_page_lora,
+  // (v0.16) About › Engine settings, "Apply and restart" refused (serve/service.py request_engine_settings and check_page_lora,
   // serve/api/lora.py check_page, api_path and refused_file, serve/engine/settings.py check_context). Keys and flags keep their names. The
   // adapters' refusals start with "lora: ", which the French leaves out: where it carried the meaning, the French says "adaptateur"
   [/^this server cannot change its engine settings$/, () => "ce serveur ne peut pas changer les réglages de son moteur"],
@@ -241,7 +241,7 @@ const SERVEUR_FR = [
   [/^lora: (\d+) adapters with those the API loaded, the most is (\d+)$/, (n, m) => `${n}\u00a0adaptateurs avec ceux que l'API a chargés\u00a0: ${m} au plus`],
   [/^lora: these adapters need (\d+) MiB of VRAM, --lora-vram-mib (\d+) keeps less: give --lora-vram-mib (\d+) or more on the command line$/,
    (a, b, c) => `ces adaptateurs demandent ${a}\u00a0Mo de VRAM, et --lora-vram-mib ${b} en garde moins\u00a0: donne --lora-vram-mib ${c} ou plus sur la ligne de commande`],
-  // an adapter's file: refused at Apply (with "lora: ") or left out at a start (without it, « Laissé de côté au dernier départ »)
+  // an adapter's file: refused at Apply (with "lora: ") or left out at a start (without it, "Left out at the last start")
   [/^(?:lora: )?no such file: (.+) in (.+)$/s, (f, d) => `pas de fichier d'adaptateur ${f} dans ${d}`],
   [/^(?:lora: )?this model has no adapters folder$/, () => "ce modèle n'a pas de dossier d'adaptateurs"],
   [/^(?:lora: )?(.+) is not inside the adapters folder (.+)$/s, (f, d) => `${f} n'est pas dans le dossier des adaptateurs ${d}`],
@@ -257,7 +257,7 @@ const SERVEUR_FR = [
   [/^(?:lora: )?(.+) does not fit in the (\d+) MiB of VRAM kept for adapters \(with it they need (\d+)\): start the model with --lora-vram-mib (\d+)$/s,
    (n, k, b, c) => `${n} ne tient pas dans les ${k}\u00a0Mo de VRAM gardés pour les adaptateurs (avec lui, il en faut ${b})\u00a0: démarre le modèle avec --lora-vram-mib ${c}`],
   [/^(?:lora: )?it applies (.+), which was left out$/s, (a) => `il applique ${a}, qui a été laissé de côté`],
-  // (v0.16) Engine settings, « Non appliqué » after the restart (its error, its note, the previous settings' own error), and Models'
+  // (v0.16) Engine settings, "Not applied" after the restart (its error, its note, the previous settings' own error), and Models'
   // Load and Use: the server's words about the engine (serve/engine/process.py, progress.py, serve/service.py, serve/router.py,
   // serve/handler.py). The engine's own lines (C++) stay as they are, inside the French sentence
   [/^(.+)\. mtp: the draft head does not fit\. (.*)$/s, (r, h) => `${trServeur(r)}. mtp\u00a0: la tête du brouillon ne tient pas. ${
@@ -319,7 +319,7 @@ const SERVEUR_FR = [
   [/^Another install is running: wait for it, or stop it\.?$/, () => "Une autre installation est en cours\u00a0: attends-la, ou arrête-la."],
   [/^(.+): this model cannot be installed from the page\.?$/s, (m) => `Le modèle ${m} ne s'installe pas depuis la page.`],
   [/^(.+) is already installed\.?$/s, (l) => `Le modèle ${l} est déjà installé.`],
-  // (v0.16) Voice: its switch « Micro des autres appareils », its files, a setting fixed at start (serve/voice.py, serve/voice_install.py)
+  // (v0.16) Voice: its switch "Microphone of other devices", its files, a setting fixed at start (serve/voice.py, serve/voice_install.py)
   [/^this server cannot answer https$/, () => "ce serveur ne sait pas répondre en https"],
   [/^https could not be turned on: (.*)$/s, (e) => `Le https n'a pas pu être allumé\u00a0: ${e}`],
   [/^(\w+): set when the server was started \(the command line or its configuration file\)$/,
