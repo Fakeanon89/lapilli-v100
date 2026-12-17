@@ -1323,9 +1323,18 @@ class LocalBounds(unittest.TestCase):
                     self._no_read_threads_left(base)
 
     def test_a_tls_handshake_drip_keeps_no_thread(self):
+        # (Lapilli, v0.16) a socket's timeout bounds a whole TLS handshake, which a drip does not renew: at the read's
+        # deadline too, it raced that deadline, and on a loaded machine could end the read first ("could not be fetched"),
+        # its thread with it. The handshake's own timeout is long here: only the deadline ends it, and its thread
         port = self._dripping_listener(first=b"\x16\x03\x03\x40\x00")
+        wrap = ssl.SSLContext.wrap_socket
+
+        def handshake_past_the_deadline(ctx, sock, *a, **k):
+            sock.settimeout(30)
+            return wrap(ctx, sock, *a, **k)
         for allowed in (LOCAL, remote((f"127.0.0.1:{port}",))):
-            with self.subTest(local=allowed.local), mock.patch.object(image_source, "IMAGE_READ_S", 0.3):
+            with self.subTest(local=allowed.local), mock.patch.object(image_source, "IMAGE_READ_S", 0.3), \
+                    mock.patch.object(ssl.SSLContext, "wrap_socket", handshake_past_the_deadline):
                 base = sum(t.name == "image-read" for t in threading.enumerate())
                 with self.assertRaisesRegex(ValueError, "did not answer within"):
                     load_image(f"https://127.0.0.1:{port}/x", allowed)
