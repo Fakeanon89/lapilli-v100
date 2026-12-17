@@ -517,17 +517,33 @@ class ParallelService(unittest.TestCase):
         active = [int(x.split()[3]) for x in self.log.read_text().splitlines() if x.startswith("BGEN")]
         self.assertTrue(all(a <= 1 for a in active), active)
 
-    def race(self, first, second, delay=0.15, max_tokens=64):
-        """`first` sent, `second` after `delay` seconds; -> {text: (reply, seconds it took)}"""
+    def race(self, first, second, delay=0.15, max_tokens=64, ceiling=10.0):
+        """`first` sent, `second` once the engine has taken `first` in, and not before `delay` seconds; -> {text: (reply, seconds it
+        took)}. The sign is the fake engine's own GEN/BGEN/SGEN line for a prompt at least as long as `first` (a token a byte),
+        written before it reads that prompt. A fixed delay alone lost the race on a loaded machine: `second` reached the engine
+        first, and there was nothing to give way to (test_a_silent_admission_gives_way_without_progress_lines, 17/12)."""
         res = {}
 
         def go(t):
             t0 = time.time()
             r = self.chat(t, max_tokens=max_tokens)
             res[t] = (r["choices"][0]["message"]["content"], time.time() - t0)
+
+        def taken(skip):
+            for x in (self.log.read_text().splitlines()[skip:] if self.log.exists() else []):
+                f = x.split()
+                if len(f) >= 3 and f[0] in ("GEN", "BGEN", "SGEN") and int(f[2]) >= len(first.encode()):
+                    return True
+            return False
+        skip = len(self.log.read_text().splitlines()) if self.log.exists() else 0
         a = threading.Thread(target=go, args=(first,))
+        t0 = time.time()
         a.start()
-        time.sleep(delay)
+        while not taken(skip):
+            if time.time() - t0 > ceiling:
+                self.fail(f"the engine never took the first request in {ceiling} s: {self.log.read_text().splitlines()}")
+            time.sleep(0.005)
+        time.sleep(max(0.0, delay - (time.time() - t0)))
         go(second)
         a.join(30)
         return res
