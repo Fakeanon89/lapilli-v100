@@ -332,6 +332,11 @@ class Router:
                        for t in self.queue if t.holds and (not model_queue or t.svc is svc)]
         m["live"]["queued"] += len(waiting)
         m["live"]["queue"] = m["live"]["queue"] + waiting
+        # (Lapilli, v0.16) the cards this model runs on (a pool: its replicas' together), as nvidia-smi numbers them: the page's
+        # header shows each one's readings (hardware.gpus holds every card the server reads, for all its models)
+        cards = [i for r in (self.pools.get(svc) or [svc])
+                 for i in (getattr(r, "gpu_indices", None) or [int(getattr(r, "gpu_index", 0) or 0)])]
+        m["engine"] = {**(m.get("engine") or {}), "gpu_indices": list(dict.fromkeys(cards))}
         startup = {"startup": self.registry.status()} if self.registry is not None else {}
         return {**m, "models": self.models(), "swap": self.swap_status(), **startup, **self.page_extras()}
 

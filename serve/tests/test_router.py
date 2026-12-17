@@ -202,6 +202,14 @@ class PoolRouting(Base):
                                         ("end", "A"), ("end", "A replica"), ("start", "B")])
         self.assertEqual(self.get("/metrics?model=A")[1]["totals"]["requests"], 2)
 
+    def test_metrics_say_the_cards_a_model_runs_on(self):
+        # (Lapilli, v0.16) the page's header shows each card the model runs on: a pool's are its replicas' together, a model
+        # alone its own (here none set: the first card, as the server reads it)
+        self.assertEqual(self.get("/metrics?model=A")[1]["engine"]["gpu_indices"], [0, 1])
+        self.assertEqual(self.get("/metrics?model=B")[1]["engine"]["gpu_indices"], [0])
+        self.svcs["B"].gpu_indices = [1]
+        self.assertEqual(self.get("/metrics?model=B")[1]["engine"]["gpu_indices"], [1])
+
     def test_session_follows_its_replica_and_spreads_when_full(self):
         primary = self.svcs["A"]
         replica = self.router.pools[primary][1]
