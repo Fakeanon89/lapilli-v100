@@ -168,7 +168,7 @@ async function refus(r) {
   if (code === "model_busy" || r.status === 409 && /busy/i.test(message)) texte = tr("The model is busy with another request.", "Le modèle est occupé par une autre requête.");
   if (code === "not_thinking") texte = tr("Thinking has already finished.", "La réflexion est déjà terminée.");
   if (code === "unknown_request") texte = tr("The server no longer knows this response.", "Le serveur ne connaît plus cette réponse.");
-  const err = new Error(texte || tr(`The server returned ${r.status}${message ? `: ${message}` : ""}.`, `Le serveur a répondu ${r.status}${message ? `\u00a0: ${message}` : ""}.`));
+  const err = new Error(texte || tr(`The server returned ${r.status}${message ? `: ${sansPoint(message)}` : ""}.`, `Le serveur a répondu ${r.status}${message ? `\u00a0: ${sansPoint(message)}` : ""}.`));
   err.code = code; err.statut = r.status; err.detail = message;
   err.generique = !texte;                         // (v0.16) the sentence is the server's own words (refusLu translates them)
   return err;
@@ -1176,8 +1176,8 @@ function dessinerModeles(m) {
     const tient = actuel && ["loaded", "asleep", "loading"].includes(e.cle);
     const s = !sup ? null : {taille: sup.size, interdit: bloque || tient || !sup.ok,
       titre: pourquoi || (tient ? tr(`${row.id} is the model in service: switch to another model, or unload it, first.`,
-        `${row.id} est le modèle en service\u00a0: passe à un autre modèle, ou décharge-le, d'abord.`)
-        : !sup.ok ? Catalogue.raison(sup.why) : tr(`Remove ${row.id} from the disk`, `Supprimer ${row.id} du disque`))};
+        `Le modèle ${row.id} est celui en service\u00a0: passe à un autre modèle, ou décharge-le, d'abord.`)
+        : !sup.ok ? Catalogue.raison(sup.why, [row.id, sup.label]) : tr(`Remove ${row.id} from the disk`, `Supprimer ${row.id} du disque`))};
     const conf = confirmation && confirmation.modele === row.id && !(confirmation.quoi === "remove" && (!s || s.interdit)) ? confirmation.quoi : "";
     return {row, e, actuel, b, s, conf};
   });
@@ -1257,7 +1257,7 @@ async function supprimerModele(nom) {
     texte = tr(`${nom} was removed: ${go(j.freed)}\u00a0GB freed on the disk. You can download it again below.`,
       `${nom} est supprimé\u00a0: ${go(j.freed)}\u00a0Go rendus sur le disque. Tu peux le retélécharger plus bas.`);
   } catch (e) {
-    texte = tr(`${nom} was not removed. ${Catalogue.raison(e.detail || e.message)}`, `${nom} n'a pas été supprimé. ${Catalogue.raison(e.detail || e.message)}`);
+    texte = tr(`${nom} was not removed. ${Catalogue.raison(e.detail || e.message, [nom, s.label])}`, `${nom} n'a pas été supprimé. ${Catalogue.raison(e.detail || e.message, [nom, s.label])}`);
   }
   geste.ok = ok;
   geste.apres = releveNumero;      // held until a reading that starts after this answer

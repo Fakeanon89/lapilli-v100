@@ -398,9 +398,10 @@ class PackInstaller(Installer):
             self._set(state="cancelled", finished=time.time(), speed=None, left_s=None)
             print(f"[models] download stopped: {self.job['label']}", flush=True)
         except Exception as e:                            # noqa: BLE001 (any failure is the install's, shown to the page)
-            # the Images tab's words for its button, said with this card's ("Download")
-            why = (str(e) or type(e).__name__).replace("; Install downloads it again.", "; Download fetches it again.").replace(
-                ": Install goes on from there.", ": Download goes on from there.")
+            # the Images tab's words for its button ("Install"), said here without a button: this card's shows Resume when the model
+            # kept something (a part, a build's folder) and Download when not, and either can follow these two failures
+            why = (str(e) or type(e).__name__).replace("; Install downloads it again.", "; the next download fetches it again.").replace(
+                ": Install goes on from there.", ": the next download goes on from there.")
             self._set(state="failed", finished=time.time(), error=why, speed=None, left_s=None)
             print(f"[models] download failed: {self.job['label']}: {why}", flush=True)
         finally:

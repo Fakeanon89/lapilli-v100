@@ -122,7 +122,7 @@ class VoiceInstaller(Installer):
             with zipfile.ZipFile(archive) as z:
                 for name in z.namelist():
                     if name.startswith(("/", "\\")) or ".." in name.replace("\\", "/").split("/") or ":" in name:
-                        raise InstallError(f"{f.name} holds a file outside its folder ({name!r}): it was not opened.")
+                        raise InstallError(f"The archive {f.name} holds a file outside its folder ({name!r}): it was not opened.")
                 z.extractall(target)
         else:
             with tarfile.open(archive) as t:
@@ -149,7 +149,7 @@ class VoiceInstaller(Installer):
                 continue
             # exactly what Download put there: a link, or a path that leaves the voice folder, is left alone
             if path.is_symlink() or root not in path.resolve().parents:
-                raise InstallError(f"{f.dest} is not a folder of this server's own: it was left as it is.")
+                raise InstallError(f"The folder {f.dest} is not this server's own: it was left as it is.")
             if f.unpack:
                 shutil.rmtree(path, onerror=_writable)
             else:

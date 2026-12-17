@@ -342,7 +342,10 @@ const VoixCarte = (() => {
       no_ram: () => tr(`not enough memory in this machine${place}`, `pas assez de mémoire dans cette machine${place}`),
     }[p.reason]?.() ?? p.reason;
   }
-  const phrase = (t) => { const x = String(t || "").trim(); return x ? x[0].toUpperCase() + x.slice(1) + (/[.!?…]$/.test(x) ? "" : ".") : ""; };
+  const phrase = (t, noms) => { const x = String(t || "").trim(); if (!x) return "";
+    // (v0.16) a name the page knows (the model, the file, the voice it acts on) keeps the case the server wrote it in
+    const nom = [].concat(noms || []).some((n) => n && x.startsWith(n));
+    return (nom ? x : x[0].toUpperCase() + x.slice(1)) + (/[.!?…]$/.test(x) ? "" : "."); };
   const ou = (p) => (p.where === "cpu" ? tr("on the processor", "sur le processeur") : p.where ? tr(`on card ${p.card}`, `sur la carte ${p.card}`) : "");
 
   function dessinerDetail() {
@@ -365,7 +368,7 @@ const VoixCarte = (() => {
       [tr("In memory", "En mémoire"), vive ? [tr("yes", "oui"), n ? trN(n, "1 conversation open", `${n} conversations open`, "1 conversation ouverte", `${n} conversations ouvertes`) : ""]
         : [tr("no, a conversation loads them", "non, une conversation les charge")], [], ""],
     ].map(([k, x, notes, bouton]) => `<dt>${esc(k)}</dt><dd><span class="morceaux--propres">${morceaux(x)}</span>` +
-      `${notes.filter((y) => y).map((y) => `<span class="doux petit">${esc(phrase(y))}</span>`).join("")}${bouton}</dd>`).join("");
+      `${notes.filter((y) => y).map((y) => `<span class="doux petit">${esc(phrase(y, etat.voices.map((x) => x.name)))}</span>`).join("")}${bouton}</dd>`).join("");
     if ($v("ou")._lignes !== lignes) $v("ou").innerHTML = $v("ou")._lignes = lignes;      // a button under a finger is not replaced
     const choixOreille = $v("oreille"), aRefaire = JSON.stringify([etat.ears, etat.items]);
     if (choixOreille._cle !== aRefaire) {

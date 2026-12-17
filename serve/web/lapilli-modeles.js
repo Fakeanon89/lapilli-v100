@@ -20,7 +20,10 @@ const Catalogue = (() => {
   const enCours = () => !!(etat && etat.install_job && EN_COURS.includes(etat.install_job.state));
   const ligne = (id) => (etat && etat.models || []).find((m) => m.id === id) || null;
   // a server's sentence as one: its capital, its full stop (as the Images tab's phrase)
-  const phrase = (t) => { const x = String(t || "").trim(); return x ? x[0].toUpperCase() + x.slice(1) + (/[.!?…]$/.test(x) ? "" : ".") : ""; };
+  const phrase = (t, noms) => { const x = String(t || "").trim(); if (!x) return "";
+    // (v0.16) a name the page knows (the model, the file, the voice it acts on) keeps the case the server wrote it in
+    const nom = [].concat(noms || []).some((n) => n && x.startsWith(n));
+    return (nom ? x : x[0].toUpperCase() + x.slice(1)) + (/[.!?…]$/.test(x) ? "" : "."); };
   const gbT = (o) => tr(`${go(o)} GB`, `${go(o)}\u00a0Go`);
   const pct = (a, b) => (b ? Math.max(0, Math.min(100, (100 * a) / b)) : 0);
   function duree(s) {
@@ -75,7 +78,7 @@ const Catalogue = (() => {
       annonce("succes", tr(`${job.label} is ready`, `${job.label} est prêt`), nom ? tr("It joined the list of models.", "Il a rejoint la liste des modèles.") : "", 9000,
               nom ? {libelle: tr("Use it", "L'utiliser"), faire: () => utiliser(nom)} : null);
     } else if (job.state === "failed") {
-      annonce("erreur", tr(`${job.label} could not be downloaded`, `${job.label} n'a pas pu être téléchargé`), phrase(trServeur(job.error || "")), 12000);
+      annonce("erreur", tr(`${job.label} could not be downloaded`, `${job.label} n'a pas pu être téléchargé`), phrase(trServeur(job.error || ""), [job.file, job.label, job.model]), 12000);
     } else if (job.state === "cancelled") {
       annonce("info", tr("The download was stopped", "Le téléchargement a été arrêté"), job.label, 6000);
     }
@@ -106,7 +109,7 @@ const Catalogue = (() => {
       ferme = null;
       $("tl-accord").checked = false;
     } catch (e) {
-      annonce("erreur", tr(`${r.label} could not be downloaded`, `${r.label} n'a pas pu être téléchargé`), phrase(trServeur(e.detail || e.message)), 9000);
+      annonce("erreur", tr(`${r.label} could not be downloaded`, `${r.label} n'a pas pu être téléchargé`), phrase(trServeur(e.detail || e.message), [r.label, r.id]), 9000);
     }
     dessiner();
     planifier();
@@ -141,7 +144,8 @@ const Catalogue = (() => {
     if (!rep.ok) throw await refus(rep);
     return rep.json();
   }
-  const raison = (t) => trServeur(phrase(t));
+  // (v0.16) translated first, then made a sentence: a name the page knows keeps its case (the server's words, with or without their period)
+  const raison = (t, noms) => phrase(trServeur(t), noms);
   // the catalog's row of the model the server serves as `nom`, when the page may delete its pack: {id, label, size, ok, why}
   function suppression(nom) {
     const r = etat && etat.models.find((x) => x.state === "served" && x.name === nom);
@@ -156,7 +160,7 @@ const Catalogue = (() => {
       const j = await demanderSuppression(id);
       annonce("succes", tr(`${nom} removed`, `${nom} supprimé`), tr(`${go(j.freed)}\u00a0GB freed on the disk.`, `${go(j.freed)}\u00a0Go rendus sur le disque.`), 5000);
     } catch (e) {
-      annonce("erreur", tr(`${nom} was not removed`, `${nom} n'a pas été supprimé`), raison(e.detail || e.message), 8000);
+      annonce("erreur", tr(`${nom} was not removed`, `${nom} n'a pas été supprimé`), raison(e.detail || e.message, [r && r.name, id, nom]), 8000);
     }
     supprimeEnVol = null;
     lire();
@@ -274,7 +278,7 @@ const Catalogue = (() => {
         bas.append(c);
       } else {
         a.append(boutonTuile("supprimer", supprimeEnVol === r.id ? tr("Removing…", "Suppression…") : tr("Remove", "Supprimer"),
-          r.removable ? tr(`Remove ${r.label} from the disk`, `Supprimer ${r.label} du disque`) : raison(r.remove_why),
+          r.removable ? tr(`Remove ${r.label} from the disk`, `Supprimer ${r.label} du disque`) : raison(r.remove_why, [r.name, r.id, r.label]),
           !r.removable || supprimeEnVol != null));
         bas.append(a);
       }
@@ -430,7 +434,7 @@ const Catalogue = (() => {
         ? (r && r.unavailable ? tr(`It is in the model folder, but cannot run on this server: ${sansPoint(trServeur(r.unavailable))}.`, `Il est dans le dossier des modèles, mais ne peut pas tourner sur ce serveur\u00a0: ${sansPoint(trServeur(r.unavailable))}.`)
           : r && r.name ? tr(`It joined the list of models, as ${r.name}.`, `Il a rejoint la liste des modèles, sous le nom ${r.name}.`)
             : tr("It is in the model folder.", "Il est dans le dossier des modèles."))
-        : j.state === "failed" ? phrase(trServeur(j.error || ""))
+        : j.state === "failed" ? phrase(trServeur(j.error || ""), [j.file, j.label, j.model])
           : k ? tr(`${go(k.bytes)} GB downloaded are kept: a resume goes on from there.`, `${go(k.bytes)}\u00a0Go téléchargés sont gardés\u00a0: une reprise continue à partir de là.`)
             : tr("Nothing was kept.", "Rien n'a été gardé.");
     }

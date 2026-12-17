@@ -146,7 +146,10 @@ class Case(unittest.TestCase):
                 self.web.files[url] = bad
                 f = C.File("bad", url, len(bad), sha(bad), "bad", True)
                 self.i.items["bad"] = C.Item("bad", "voice", "bad", ("mit",), (f,))
-                self.assertEqual(self.get("bad")["state"], "failed")
+                v = self.get("bad")
+                self.assertEqual(v["state"], "failed")
+                if url.endswith(".zip"):           # the tar is refused by its own filter, in its words
+                    self.assertTrue(v["error"].startswith("The archive bad holds a file outside its folder ('../evil')"), v["error"])
                 self.assertFalse((self.dir.parent / "evil").exists())
                 self.assertFalse((self.dir / "evil").exists())
 
@@ -168,7 +171,7 @@ class Case(unittest.TestCase):
         import shutil
         shutil.rmtree(self.dir / "programs/p")
         (self.dir / "programs/p").symlink_to(outside, target_is_directory=True)
-        with self.assertRaises(InstallError):
+        with self.assertRaisesRegex(InstallError, r"^The folder \S+ is not this server's own: it was left as it is\.$"):
             self.i.remove("fr")
         self.assertTrue((outside / "keep").exists())
 

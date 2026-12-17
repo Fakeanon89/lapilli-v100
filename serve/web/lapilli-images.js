@@ -117,7 +117,10 @@ const Imagier = (() => {
   const ratio = (l, h) => `${l} / ${h}`;
   const taillePx = (l, h) => `${l} × ${h}`;
   // a server's message as a sentence (its first letter capital, a final period); an excerpt cut at a word, with "..."
-  const phrase = (t) => { const x = String(t || "").trim(); return x ? x[0].toUpperCase() + x.slice(1) + (/[.!?…]$/.test(x) ? "" : ".") : ""; };
+  const phrase = (t, noms) => { const x = String(t || "").trim(); if (!x) return "";
+    // (v0.16) a name the page knows (the model, the file, the voice it acts on) keeps the case the server wrote it in
+    const nom = [].concat(noms || []).some((n) => n && x.startsWith(n));
+    return (nom ? x : x[0].toUpperCase() + x.slice(1)) + (/[.!?…]$/.test(x) ? "" : "."); };
   const extrait = (t, n = 80) => { const x = String(t || "").replace(/\s+/g, " ").trim(); if (x.length <= n) return x; const c = x.slice(0, n); const i = c.lastIndexOf(" "); return `${(i > n / 2 ? c.slice(0, i) : c).replace(/[,;:.\s]+$/, "")}…`; };
   function duree(s) {
     if (s == null || !Number.isFinite(s)) return "–";
@@ -1309,7 +1312,7 @@ const Imagier = (() => {
       $("im-inst-accord").checked = false;
       suivreInstallation();
     } catch (e) {
-      annonce("erreur", tr(`${m.label} could not be installed`, `${m.label} n'a pas pu être installé`), e.message || String(e), 8000);
+      annonce("erreur", tr(`${m.label} could not be installed`, `${m.label} n'a pas pu être installé`), refusLu(e), 8000);
     }
     dessinerInstallation();
   }
@@ -1320,7 +1323,7 @@ const Imagier = (() => {
       const r = await fetch("api/images/install/cancel", {method: "POST", headers: entetes(true), body: "{}", signal: delai(15000)});
       if (!r.ok) throw await refus(r);
     } catch (e) {
-      annonce("erreur", tr("The install could not be stopped", "Impossible d'arrêter l'installation"), e.message || String(e), 6000);
+      annonce("erreur", tr("The install could not be stopped", "Impossible d'arrêter l'installation"), refusLu(e), 6000);
     }
     $("im-inst-stop").disabled = false;
     suivreInstallation(true);
@@ -1339,7 +1342,7 @@ const Imagier = (() => {
       annonce("succes", tr(`${j.label} is installed`, `${j.label} est installé`), "", 8000);
       if (modele(j.model).available) { reglages.modele = j.model; choixAbsent = false; garder(); }
     } else if (j.state === "failed") {
-      annonce("erreur", tr(`${j.label} could not be installed`, `${j.label} n'a pas pu être installé`), phrase(trServeur(j.error)), 12000);
+      annonce("erreur", tr(`${j.label} could not be installed`, `${j.label} n'a pas pu être installé`), phrase(trServeur(j.error), [j.file, j.label, j.model]), 12000);
     } else if (j.state === "cancelled") {
       annonce("info", tr("The install was stopped", "L'installation a été arrêtée"), j.label, 6000);
     }
