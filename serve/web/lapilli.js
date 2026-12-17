@@ -1567,25 +1567,27 @@ function largeurPanneau(bouton) {
   return largeurBoutonPanneau;
 }
 /** (v0.16) The tabs show the open one's name only: what the tabs would take more if the longest name were the one shown (each
- *  visible tab's name measured once, as an open tab writes it; the page reloads to change its language), so that the cards'
- *  level does not change from one tab to the next. */
+ *  tab's name measured once, the first time it shows, as an open tab writes it; the page reloads to change its language), so that
+ *  the cards' level does not change from one tab to the next. */
 let nomsOnglets = null;
 function ecartNomOnglet(barre) {
-  if (!nomsOnglets) {
-    nomsOnglets = new Map();
-    for (const o of barre.querySelectorAll(".onglet[role=tab]")) {
-      const s = o.querySelector("span");
-      if (!s) continue;
-      const c = s.cloneNode(true);
-      Object.assign(c.style, {position: "absolute", visibility: "hidden", display: "inline", left: "-9999px", whiteSpace: "nowrap", fontWeight: "650"});
-      o.appendChild(c);
-      nomsOnglets.set(o.id, c.getBoundingClientRect().width);
-      c.remove();
-    }
-  }
+  if (!nomsOnglets) nomsOnglets = new Map();
   let plusLong = 0, montre = 0;
   for (const o of barre.querySelectorAll(".onglet[role=tab]")) {
     if (o.hidden) continue;
+    // a tab's name measured the first time the tab shows (one shown later, as Experts or Images, is measured then)
+    if (!nomsOnglets.has(o.id)) {
+      const s = o.querySelector("span");
+      let w = 0;
+      if (s) {
+        const c = s.cloneNode(true);
+        Object.assign(c.style, {position: "absolute", visibility: "hidden", display: "inline", left: "-9999px", whiteSpace: "nowrap", fontWeight: "650"});
+        o.appendChild(c);
+        w = c.getBoundingClientRect().width;
+        c.remove();
+      }
+      nomsOnglets.set(o.id, w);
+    }
     const l = nomsOnglets.get(o.id) || 0;
     plusLong = Math.max(plusLong, l);
     const s = o.querySelector("span");
@@ -1630,11 +1632,12 @@ function ajusterGpus() {
 }
 addEventListener("resize", prevoirAjustement);
 // the widths measured once (the pill's longest text, the tabs' names, the conversations' button) are measured again once the
-// page's font has loaded (it swaps in: a first measure may be the fallback font's)
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => {
-  largeurPastilleLongue = null; nomsOnglets = null; largeurBoutonPanneau = null;
-  prevoirAjustement();
-});
+// page's font has loaded (it swaps in: a first measure may be the fallback font's). Asked for by name, since "ready" may
+// already hold before the font starts loading; a page without fonts (a stub, an old browser) measures what it has
+const remesurer = () => { largeurPastilleLongue = null; nomsOnglets = null; largeurBoutonPanneau = null; prevoirAjustement(); };
+if (document.fonts && typeof document.fonts.load === "function") {
+  Promise.resolve(document.fonts.load("650 13px Geist")).then(remesurer, () => {});
+}
 
 // ------------------------------------------------------------------ Monitor and Experts (web/lapilli-monitor.js)
 const nomProcesseur = (st) => {
