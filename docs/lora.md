@@ -70,8 +70,8 @@ adapter. Both are listed by `GET /v1/models`, and a reply names the model as the
 
 In About, **Engine settings**, the **LoRA adapters** block sets the same as `--lora`, `--lora-scaled`,
 `--lora-init-without-apply`, `--lora-text-only` and `--lora-alias`, for the model the page serves, without a command line. It
-opens once the model has loaded (until then the card says `LoRA adapters: known once the model has loaded.`); a model that takes
-no adapters says so instead.
+opens once the model has loaded (until then the section says `LoRA adapters: known once the model has loaded.`); a model that
+takes no adapters says so instead.
 
 - **Add an adapter**: its **Adapter name**, its **File** and its **Scale**, from -10 to 10 (1 as it was trained, 0 off, a negative
   scale takes away what it adds). With **The model alone** (below), these **Scale** fields go: the names of **Other model names**,
@@ -84,14 +84,14 @@ no adapters says so instead.
 - **Other model names**, with **Add a name**: each name answers with up to 4 of the adapters, each at its scale, from the same
   weights; `GET /v1/models` lists it.
 
-**Apply and restart** applies them with the card's other settings: the engine restarts, after the response being written if
+**Apply and restart** applies them with the section's other settings: the engine restarts, after the response being written if
 there is one, with the VRAM the adapters need set aside. An adapter the engine refuses puts the previous settings back, and the
-card says why. The server keeps them for the model, for everyone who uses it, and the card says what serves:
+section says why. The server keeps them for the model, for everyone who uses it, and the section says what serves:
 `Serving: style (rank 8, 1 MB) · 1 MB of VRAM set aside for adapters`. At a later start, an adapter whose file has gone, or that
-the engine refuses, is left out with the model names that apply it, and the model starts: the card says why
+the engine refuses, is left out with the model names that apply it, and the model starts: the section says why
 (`Left out at the last start: …`), and a request for one of those names gets a 404 that says so.
 
-An adapter option on the command line or in the config file wins over all of the page's: the card then shows what serves, and
+An adapter option on the command line or in the config file wins over all of the page's: the section then shows what serves, and
 says to change it there. A model on several engines (`--gpu-mode pool`) takes its adapters from the command line.
 
 ## In a config file

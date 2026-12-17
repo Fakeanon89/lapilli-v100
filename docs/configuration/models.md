@@ -108,10 +108,10 @@ what it reads.
 - **Unload** frees the running model's memory on the GPUs; the next message loads it again. It waits while a response is being
   written.
 - **Load** loads the running model again.
-- A switch asked while another client's response is being written starts when that response ends; the card says so.
+- A switch asked while another client's response is being written starts when that response ends; the section says so.
 
-With one model, the card shows it with **Unload** and **Load**, and says how to give the server several. The card folds: its
-head still says which model runs and how many more can be downloaded.
+With one model, the section shows it with **Unload** and **Load**, and says how to give the server several. The line under its
+title says which model runs and how many more can be downloaded.
 
 ## Downloading models from the page
 
@@ -120,7 +120,7 @@ each at a fixed revision on Hugging Face, with its size and its SHA-256. About, 
 server does not have under **Available to download**, with what each was measured on (one or two 32 GB V100s, 96 GB of RAM), and
 a note when this server has less: the cards it sees are the engine's (`CUDA_VISIBLE_DEVICES` counts, as the engine reads it).
 
-<p align="center"><img src="../img/lapilli-downloads.png" alt="The Models card in About: the model this server has, and the ones it can download, each with its size and the V100s it was measured on" width="600"></p>
+<p align="center"><img src="../img/lapilli-downloads.png" alt="The Models section of the About window: the model this server has, and the ones it can download, each with its size and the V100s it was measured on" width="600"></p>
 
 - **The model folder is the list.** A pack of the catalog in the model folder (`models\` next to the server, or
   `--models-dir DIR`), at its exact name and size, is served with its measured settings, after the models of the command line
