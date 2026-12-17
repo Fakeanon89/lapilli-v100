@@ -148,7 +148,7 @@ const Apropos = (() => {
     ouvert_ = false;
     laisser();
     viderRecherche();
-    if (d.open) d.close();     // (its "close" event finds the window closed already)
+    if (d.open) d.close();     // (its "close" event comes later: the window is closed by then, or open again, and the listener leaves it)
     document.body.append($("annonces"));
     $("onglet-apropos").setAttribute("aria-expanded", "false");
     if (rubrique) positions[rubrique] = zone().scrollTop;
@@ -351,7 +351,10 @@ const Apropos = (() => {
       fermer();
     });
     d.addEventListener("click", (e) => { if (e.target === d) fermer(); });   // a click on the dimmed page around it
-    d.addEventListener("close", () => fermer());   // closed by the browser itself (a second Esc it does not let a page hold back)
+    // closed by the browser itself (a second Esc it does not let a page hold back). The "close" event comes later (Chromium: at the
+    // next frame): one that comes when the window is open again (the cross, then the tab or a link to #apropos/..., before that
+    // frame) is an old one, and the window stays open
+    d.addEventListener("close", () => { if (!d.open) fermer(); });
     zone().addEventListener("scroll", defile, {passive: true});
     const r = $("ap-recherche");
     r.addEventListener("input", chercher);
