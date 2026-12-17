@@ -1439,9 +1439,10 @@ div.outil__cle { margin: 0 0 6px; }
 .onglet--fenetre[aria-expanded="true"] { background: var(--surface); color: var(--encre); font-weight: 650; box-shadow: var(--ombre-carte); }
 /* (v0.16) the tabs show their icons, the one open its name too; About, which opens a window over the page, its icon only.
    Each one's name stays in its tooltip and for screen readers (title, aria-label). Unnamed, as square as the icon-only tabs
-   of a narrow screen */
+   of a narrow screen; a narrow screen keeps its own (on a phone, 8 px a side: at 11 the French pill lost a pixel of its
+   first word at 390 px, "Au repos") */
 .onglet:not([aria-selected="true"]) span { display: none; }
-.onglet:not([aria-selected="true"]) { padding: 0 11px; }
+@media (min-width: 721px) { .onglet:not([aria-selected="true"]) { padding: 0 11px; } }
 
 .reglages { position: fixed; width: min(1080px, calc(100vw - 48px)); height: min(780px, calc(100dvh - 48px)); max-width: none; max-height: none;
             margin: auto; padding: 0; border: 0; border-radius: var(--r-tg); overflow: hidden; background: var(--surface); color: var(--encre);
