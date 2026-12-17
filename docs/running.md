@@ -45,7 +45,7 @@ and a turn that follows a client's side request in the same slot (a guess at the
 from the turn before it. With one slot and no conversation cache (`--conversation-cache-mib 0`, the default), a request on another
 prefix moves the conversation it displaces to RAM, one at a time, if free RAM stays above the larger of
 `--conversation-cache-min-free-mib` (default 2560) and `--ram-reserve-mib`. The conversation's
-next turn resumes from it. A start without a slot list is one slot too: a V100 under Windows without `--max-running`, GLM, ERNIE.
+next turn resumes from it. A start without a slot list is one slot too: any start without `--max-running` (one slot is the default, under Linux too), GLM, ERNIE.
 
 With neither conversation tier enabled, Qwen4 can feed full host K/V allocations from the old park into its replacement
 and prepare missing allocations during decode or idle time. The spare storage is bounded by the live image's
