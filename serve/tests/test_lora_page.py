@@ -698,6 +698,35 @@ class AfterAnApply(unittest.TestCase):
         self.assertEqual(str(e.exception), "lora: adapter 0 changed while this request waited: send it again")
         self.svc._lora_recheck({}, settle=False)                    # a request without adapters goes on
 
+    def test_a_request_that_settles_reads_the_adapters_the_apply_left(self):
+        # (v0.16, the third review) a request counted as running while an Apply holds the turn (run_raw on an engine of
+        # several places: settle) reads the adapters once that Apply has ended, whichever way it ends. It read them first:
+        # refused on the Apply's None though the Apply went back to them, or it found them, waited, and fell on the None
+        from serve.api.lora import CHECK_KEY
+        self.svc.lora, _ = self.svc._page_adapters(block(), [])
+        before = self.svc.lora
+        mix, check = before.resolve(None, None)
+        sampling = {REQUEST_KEY: mix, CHECK_KEY: check}
+        for left, want in ((before, None), (None, "lora: adapter 0 changed while this request waited: send it again")):
+            with self.subTest(left="the adapters" if left else "none"):
+                got = []
+
+                def recheck():
+                    try:
+                        self.svc._lora_recheck(sampling, settle=True)
+                        got.append(None)
+                    except Exception as e:                       # LoraError: the refusal; anything else: a crash
+                        got.append(str(e) if isinstance(e, LoraError) else repr(e))
+                self.svc.fifo.acquire()                          # the Apply holds the turn
+                self.svc.lora = None if left is before else before   # what the request finds: the other state
+                th = threading.Thread(target=recheck)
+                th.start()
+                th.join(0.3)                                     # the request is at its recheck
+                self.svc.lora = left                             # the Apply ends: back to them, or none left
+                self.svc.fifo.release()
+                th.join(10)
+                self.assertEqual(got, [want])
+
     def test_the_answer_defaults_and_the_engines_count_never_undo_each_other(self):
         path = self.svc.page_settings["path"]
         page.save(path, {"lora": block()})

@@ -717,21 +717,22 @@ class Service:
     def _lora_recheck(self, sampling, settle: bool) -> None:
         """(Lapilli) The adapters the request's mix holds are still those (Adapters.recheck), once it counts as running: a
         change that comes later waits for it. `settle`: a change that began before it counted ends first (it holds the
-        fifo). Nothing to do for a request without adapters."""
+        fifo), and the adapters are read as it left them. Nothing to do for a request without adapters."""
         check = sampling.get(LORA_CHECK_KEY) if isinstance(sampling, dict) else None
         if not isinstance(check, tuple):
             return
-        if self.lora is None:                            # (v0.16) an Apply that took every adapter away while it waited
+        if settle:
+            with self.fifo:
+                pass
+        lora = self.lora                                 # (v0.16) read once that change ended, and once only
+        if lora is None:                                 # (v0.16) an Apply that took every adapter away while it waited
             alias, held = check
             if alias is not None:
                 raise LoraError(f"lora: the model name {alias} was unloaded while this request waited")
             if held:
                 raise LoraError(f"lora: adapter {held[0][0]} changed while this request waited: send it again")
             return
-        if settle:
-            with self.fifo:
-                pass
-        self.lora.recheck(check)
+        lora.recheck(check)
 
     LORA_WAIT_S = 300.0                                  # how long a load or unload waits for the running requests
 
