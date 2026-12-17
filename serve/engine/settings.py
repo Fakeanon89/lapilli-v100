@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import NamedTuple
 
@@ -158,14 +159,20 @@ def check_default(key: str, value):
     raise ValueError(f"{key}: not a setting the page can change")
 
 
+# (v0.16) held by every load-change-save of a settings file (the Apply, the answer defaults, what the engine says of adapters)
+# and by save: one change never undoes another, and two writers never share the temporary file
+LOCK = threading.RLock()
+
+
 def save(path, data: dict) -> None:
     """Write the settings next to the model's conversations, whole or not at all (a temporary file renamed over it)."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps({k: data[k] for k in ("max_context", "vision", "drafts", *CHOICES, "defaults", "lora", "lora_places")
-                               if data.get(k) not in (None, {})}, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, p)
+    with LOCK:
+        tmp.write_text(json.dumps({k: data[k] for k in ("max_context", "vision", "drafts", *CHOICES, "defaults", "lora", "lora_places")
+                                   if data.get(k) not in (None, {})}, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, p)
 
 
 def native_context(meta: dict) -> int | None:

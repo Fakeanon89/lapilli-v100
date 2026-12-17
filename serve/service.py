@@ -646,7 +646,8 @@ class Service:
         path = (self.page_settings or {}).get("path")
         if path:
             try:
-                page.save(path, {**page.load(path), "lora_places": n})
+                with page.LOCK:
+                    page.save(path, {**page.load(path), "lora_places": n})
             except OSError as e:
                 print(f"[server] warning: lora: what the engine says of adapters is not kept ({e})", flush=True)
 
@@ -697,7 +698,14 @@ class Service:
         change that comes later waits for it. `settle`: a change that began before it counted ends first (it holds the
         fifo). Nothing to do for a request without adapters."""
         check = sampling.get(LORA_CHECK_KEY) if isinstance(sampling, dict) else None
-        if not isinstance(check, tuple) or self.lora is None:
+        if not isinstance(check, tuple):
+            return
+        if self.lora is None:                            # (v0.16) an Apply that took every adapter away while it waited
+            alias, held = check
+            if alias is not None:
+                raise LoraError(f"lora: the model name {alias} was unloaded while this request waited")
+            if held:
+                raise LoraError(f"lora: adapter {held[0][0]} changed while this request waited: send it again")
             return
         if settle:
             with self.fifo:
@@ -937,9 +945,10 @@ class Service:
                 new.pop(k, None)
             else:
                 new[k] = page.check_default(k, v)
-        kept = page.load(ps["path"])
-        kept["defaults"] = new
-        page.save(ps["path"], kept)
+        with page.LOCK:                                  # (v0.16) another writer's change is never undone
+            kept = page.load(ps["path"])
+            kept["defaults"] = new
+            page.save(ps["path"], kept)
         self.page_defaults = new
         self.apply_answer_defaults()
         print(f"[server] answer defaults: {', '.join(f'{k}={v}' for k, v in new.items()) or 'none from the page'}", flush=True)
@@ -1332,29 +1341,30 @@ class Service:
                 except Exception:
                     pass
             ps = self.page_settings
-            kept = page.load(ps["path"])
-            if "context" in job:
-                kept["max_context"] = job["context"]
-                ps["context_source"] = "page"
-            if "vision" in job:
-                kept["vision"] = job["vision"]
-                ps["vision_source"] = "page"
-            if "drafts" in job:
-                kept["drafts"] = ps["drafts_kept"] = job["drafts"]
-                ps["drafts_source"] = "page"
-            for k in page.CHOICES:
-                if k in job:
-                    kept[k] = job[k]
-                    ps["choices"][k]["source"] = "page"
-            if "lora" in job:                            # (v0.16) kept for the next start, the page's from now on
-                kept["lora"] = job["lora"]
-                ps["lora"].update(kept=job["lora"], source="page", left_out=[])
-            note = None
-            try:
-                page.save(ps["path"], kept)
-            except OSError as e:
-                note = f"not kept for the next start ({e})"
-                print(f"[server] warning: engine settings applied, {note}", flush=True)
+            with page.LOCK:                              # (v0.16) another writer's change is never undone
+                kept = page.load(ps["path"])
+                if "context" in job:
+                    kept["max_context"] = job["context"]
+                    ps["context_source"] = "page"
+                if "vision" in job:
+                    kept["vision"] = job["vision"]
+                    ps["vision_source"] = "page"
+                if "drafts" in job:
+                    kept["drafts"] = ps["drafts_kept"] = job["drafts"]
+                    ps["drafts_source"] = "page"
+                for k in page.CHOICES:
+                    if k in job:
+                        kept[k] = job[k]
+                        ps["choices"][k]["source"] = "page"
+                if "lora" in job:                            # (v0.16) kept for the next start, the page's from now on
+                    kept["lora"] = job["lora"]
+                    ps["lora"].update(kept=job["lora"], source="page", left_out=[])
+                note = None
+                try:
+                    page.save(ps["path"], kept)
+                except OSError as e:
+                    note = f"not kept for the next start ({e})"
+                    print(f"[server] warning: engine settings applied, {note}", flush=True)
             self.settings_state = {"status": "ok", "at": int(time.time()), **job, **({"note": note} if note else {})}
             done = True
             return dict(self.settings_state)

@@ -599,6 +599,56 @@ class Start(unittest.TestCase):
             self.assertEqual(s.page_settings["lora"]["left_out"], [{"name": "other", "why": "another model of this server has the name"}])
 
 
+
+class AfterAnApply(unittest.TestCase):
+    """(v0.16) A request whose adapters were resolved before an Apply that took them all away, and the settings file's other
+    writers while the engine starts."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.folder = adapters_folder(self.root)
+        tok = ByteTokenizer()
+        self.engine = PageEngine(tok, ["--model", str(self.root / "m.basalt"), "--max-context", "32768"])
+        self.svc = Service(self.engine, tok, ChatTemplate.from_file(TEMPLATE), model_name="m")
+        self.svc.page_settings = page_settings(self.root, self.folder, source="page", places=8)
+
+    def test_a_mix_resolved_before_an_apply_that_takes_every_adapter_away_is_refused(self):
+        from serve.api.lora import CHECK_KEY
+        self.svc.lora, _ = self.svc._page_adapters(block(), [])
+        mix, check = self.svc.lora.resolve(None, None)               # hotdogs for everyone, resolved as the request came
+        self.assertEqual(mix, [(0, 1.0)])
+        self.svc.lora, _ = self.svc._page_adapters(block(adapters=()), [])   # the Apply: no adapter, no name
+        self.assertIsNone(self.svc.lora)
+        with self.assertRaises(LoraError) as e:                     # the server's refusal, not the engine's error
+            self.svc._lora_recheck({REQUEST_KEY: mix, CHECK_KEY: check}, settle=False)
+        self.assertEqual(str(e.exception), "lora: adapter 0 changed while this request waited: send it again")
+        self.svc._lora_recheck({}, settle=False)                    # a request without adapters goes on
+
+    def test_the_answer_defaults_and_the_engines_count_never_undo_each_other(self):
+        path = self.svc.page_settings["path"]
+        page.save(path, {"lora": block()})
+        real, loaded = page.load, threading.Event()
+
+        def slow_load(p):                                           # the first reader waits for the other one to read too
+            got = real(p)
+            if threading.current_thread().name == "engine-start":
+                loaded.wait(1.0)
+            else:
+                loaded.set()
+            return got
+        self.engine.info = {"context": 4096, "lora": 6}
+        with mock.patch.object(page, "load", side_effect=slow_load):
+            th = threading.Thread(target=self.svc._note_lora_places, name="engine-start")
+            th.start()
+            time.sleep(0.1)
+            self.svc.set_answer_defaults({"temperature": 0.5})
+            th.join(10)
+        kept = real(path)
+        self.assertEqual((kept.get("lora_places"), kept.get("defaults")), (6, {"temperature": 0.5}))
+        self.assertEqual(kept["lora"], block())
+
 NODE = shutil.which("node")
 # (v0.16) the page's own LoRA edits: lapilli-langue.js and lapilli.js run in node over a stub DOM (each element a stub that
 # keeps its listeners; the globals the page's other scripts define are stubs too), the block set as the server sends it,
