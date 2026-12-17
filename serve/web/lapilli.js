@@ -432,8 +432,8 @@ function dessinerLora(L, occupe) {
   const chemin = `<span class="lora__chemin">${esc(L.folder || "")}</span>`;
   dossier.innerHTML = offerts.length
     ? tr(`From the folder ${chemin}: a GGUF file, or a PEFT folder.`, `Depuis le dossier ${chemin}\u00a0: un fichier GGUF, ou un dossier PEFT.`)
-    : tr(`No adapter in ${chemin} yet: put a GGUF file or a PEFT folder there, then open this card again.`,
-         `Aucun adaptateur dans ${chemin} pour l'instant\u00a0: mets-y un fichier GGUF ou un dossier PEFT, puis rouvre cette carte.`);
+    : tr(`No adapter in ${chemin} yet: put a GGUF file or a PEFT folder there, then close About and open it again.`,
+         `Aucun adaptateur dans ${chemin} pour l'instant\u00a0: mets-y un fichier GGUF ou un dossier PEFT, puis ferme «\u00a0À propos\u00a0» et rouvre-le.`);
   const verrou = $("m-lora-verrou");
   verrou.hidden = !fixe;
   if (fixe) {
