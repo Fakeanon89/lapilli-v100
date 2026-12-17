@@ -448,7 +448,9 @@ class Start(unittest.TestCase):
     """The server's start (server.main over a config of one model, as test_lora.Room.start, with the model file's page
     settings read): the command line's adapters before the page's, and a page's adapter whose file is gone left out."""
 
-    def start(self, entry: dict, kept: dict | None, root: Path):
+    def start(self, entry: dict, kept: dict | None, root: Path, more=(), served=None):
+        """(v0.16) `more`: other models of the config (each with a settings file of its own), `served`: the name a pack
+        serves, by file name, when its file's meta gives one (else its alias or its file's name). All the slots: self.slots."""
         from serve import server
         err, out, made = io.StringIO(), io.StringIO(), []
 
@@ -474,28 +476,42 @@ class Start(unittest.TestCase):
             real_sleep(0.01)
 
         def config(spec, binary):
-            return {"args": ["--model", spec.path, *spec.engine_words], "engine_bin": binary, "log": None,
+            return {"args": ["--model", spec.path, *spec.engine_words], "engine_bin": binary, "log": str(root / "engine.log"),
                     "tokenizer": {"vocab.json": b"{}", "merges.txt": b"", "token_type.json": b"[]"},
-                    "model_name": spec.alias or Path(spec.path).name}
+                    "model_name": spec.alias or (served or {}).get(Path(spec.path).name) or Path(spec.path).name}
         store = root / "store"
         store.mkdir(exist_ok=True)
         if kept is not None:
             page.save(store / page.FILE, kept)
         meta = {"gguf_kv": {"general.architecture": "gemma4", "gemma4.context_length": 65536}}
-        mf = mock.MagicMock()
-        mf.read.side_effect = lambda name: json.dumps(meta)
-        mf.sections = {}
+
+        def model_file(path):
+            mf = mock.MagicMock()
+            mf.read.side_effect = lambda name: json.dumps(meta)
+            mf.sections, mf.name = {}, Path(path).name
+            return mf
+
+        def cache(mf):
+            if mf.name == "m.basalt":
+                return store
+            own = root / f"store-{mf.name}"
+            own.mkdir(exist_ok=True)
+            return own
+        for x in more:
+            (root / x["model"]).write_bytes(b"")
         eng = root / "eng"
         eng.write_bytes(b"")
         (root / "m.basalt").write_bytes(b"")
         conf = root / "c.json"
-        conf.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", "alias": "m", **entry}]}))
+        conf.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", "alias": "m", **entry}, *more]}))
         args = ["server", "--config", str(conf), "--engine-bin", str(eng), "--lazy", "--port", "0"]
         with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", out), \
                 mock.patch("serve.engine.modelfile.model_config", side_effect=config), \
-                mock.patch("serve.engine.modelfile.ModelFile", return_value=mf), \
-                mock.patch("serve.engine.modelfile.cache_dir", return_value=store), \
+                mock.patch("serve.engine.modelfile.ModelFile", side_effect=model_file), \
+                mock.patch("serve.engine.modelfile.cache_dir", side_effect=cache), \
                 mock.patch.object(server, "model_plan", side_effect=lambda *a: {"devices": "0", "cards": [{"smi": 0}]}), \
+                mock.patch.object(server, "pool_plans", side_effect=lambda *a: [{"devices": str(i), "cards": [{"smi": i}]}
+                                                                               for i in (0, 1)]), \
                 mock.patch.object(server, "flag_refused", side_effect=lambda *a: False), \
                 mock.patch.object(server, "engine_flags_of", return_value={"--lora-vram-mib", "--max-context"}), \
                 mock.patch.object(server, "Registry", Spy), mock.patch.object(server.threading, "Thread", thread), \
@@ -505,6 +521,9 @@ class Start(unittest.TestCase):
                 server.main()
             except SystemExit:
                 pass
+        if not made:
+            self.fail("no model was registered: " + (out.getvalue() + err.getvalue())[-3000:])
+        self.slots = made[0].slots
         return made[0].slots[0], out.getvalue() + err.getvalue()
 
     def test_the_pages_adapters_start_with_their_room(self):
@@ -582,6 +601,35 @@ class Start(unittest.TestCase):
             left = slot.svc.page_settings["lora"]["left_out"]
             self.assertEqual([x["name"] for x in left], ["hotdogs"])
             self.assertTrue(left[0]["why"].startswith("the adapters of the start need "), left)
+
+    def test_a_name_another_model_serves_from_its_file_is_left_out_not_that_model(self):
+        # (v0.16) q.basalt has no --alias: it serves the name its file's meta gives, Qwen4-35B-A3B, which the page gives m
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            adapters_folder(root)
+            slot, said = self.start({}, {"lora": block(names={"Qwen4-35B-A3B": {"hotdogs": 1.0}, "m-lora": {"hotdogs": 1.0}})}, root,
+                                    more=[{"model": "q.basalt"}], served={"q.basalt": "Qwen4-35B-A3B"})
+            self.assertEqual([(s.state, s.error) for s in self.slots], [("ready", None), ("ready", None)], said)
+            self.assertEqual(self.slots[1].svc.model, "Qwen4-35B-A3B")
+            self.assertEqual(slot.svc.lora.alias_names(), ["m-lora"])
+            self.assertIn({"name": "Qwen4-35B-A3B", "why": "another model of this server has the name"},
+                          slot.svc.page_settings["lora"]["left_out"])
+
+    def test_a_pool_takes_its_adapters_from_its_command_line_only(self):
+        # (v0.16) the page kept adapters for m; m now runs on several engines (--gpu-mode pool): they stay kept, unused, and
+        # the page says why, as it does
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            adapters_folder(root)
+            slot, said = self.start({"gpu": "0,1", "gpu-mode": "pool"}, {"lora": block(names={"m-lora": {"hotdogs": 1.0}})}, root)
+            self.assertEqual(slot.state, "ready", (said, slot.error))
+            svc = slot.svc
+            self.assertIsNone(svc.lora)
+            self.assertNotIn("m-lora", svc.served_names())
+            self.assertNotIn("--lora-vram-mib", svc.engine.spawn[1])
+            lp = svc.page_settings["lora"]
+            self.assertEqual((lp["source"], lp["pool"], lp["kept"]["names"]), ("none", True, {"m-lora": {"hotdogs": 1.0}}))
+            self.assertEqual(svc.page_lora_view()["locked"], LOCKED_POOL)
 
     def test_a_name_another_model_has_is_left_out(self):
         from serve.server import drop_taken_page_names

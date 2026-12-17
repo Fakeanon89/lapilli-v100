@@ -300,9 +300,12 @@ def page_settings_for(a, file_engine: list[str], cli_engine: list[str]) -> tuple
     # command line's are (start_adapters)
     lora_given = bool(getattr(a, "lora", None) or getattr(a, "lora_alias", None)
                       or getattr(a, "lora_init_without_apply", False) is True or getattr(a, "lora_text_only", False) is True)
-    lora = {"source": "command line" if lora_given else "page" if saved.get("lora") is not None else "none",
+    # a model on several engines (--gpu-mode pool) takes its adapters from its command line only: what the page kept for it
+    # before stays kept, unused, until it runs on one engine again (the page says so: LOCKED_POOL)
+    pool = gpu_text(getattr(a, "gpu_mode", None)) == "pool"
+    lora = {"source": "command line" if lora_given else "page" if saved.get("lora") is not None and not pool else "none",
             "folder": str(Path(a.model).resolve().parent / LORA_FOLDER), "kept": None if lora_given else saved.get("lora"),
-            "places": saved.get("lora_places"), "pool": gpu_text(getattr(a, "gpu_mode", None)) == "pool", "left_out": []}
+            "places": saved.get("lora_places"), "pool": pool, "left_out": []}
     return mode, {"path": str(store), "native_context": native, "context_source": context_source,
                   "arch": arch, "choices": choices,
                   "vision_source": vision_source, "vision_available": has_projector,
@@ -341,6 +344,15 @@ def drop_taken_page_names(s, others, configured) -> None:
             s.lora.drop_name(alias, why)
             lp.setdefault("left_out", []).append({"name": alias, "why": why})
             print(f"[server] warning: lora: the page's {alias} is left out: {why}", flush=True)
+
+
+def names_of_others(m, models) -> list[str]:
+    """(Lapilli, v0.16) The names the models served beside `m` take, from their checked settings (model, cfg): the name each
+    one serves (cfg's model_name: a pack without --alias serves the name its file's meta gives, not its file's name), its
+    alias and its file's name."""
+    return [n for c, cfg in models if c is not m and c.model
+            for n in ((cfg or {}).get("model_name") or c.alias or Path(c.model).name, c.alias or Path(c.model).name,
+                      Path(c.model).name)]
 
 
 def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: list[str], known, plan, page=None) -> dict:
@@ -1087,8 +1099,8 @@ def main() -> int:
             replicas = [build_model(m, c, logs, several or len(configs) > 1, known) for c in configs]
             s = replicas[0]
             # (Lapilli, v0.16) a model name the page's adapters give it that another model has: left out, not the model
-            drop_taken_page_names(s, router.services, [n for c, *_ in checked if c is not m and c.model
-                                                       for n in (c.alias or Path(c.model).name, Path(c.model).name)])
+            drop_taken_page_names(s, router.services, names_of_others(m, [(checked[j][0], cfgs[j]) for j in ok]
+                                                                      + [(om, ocfg) for om, _, ocfg in offered]))
             check_models([*router.services, s], {**router.pools, s: replicas})
             for replica in replicas[1:]:
                 replica.share_model_state(s)
