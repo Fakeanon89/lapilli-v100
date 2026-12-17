@@ -3,6 +3,7 @@ whole, what two items share kept, a damaged or hostile archive refused, Remove."
 import hashlib
 import io
 import os
+import shutil
 import tarfile
 import tempfile
 import time
@@ -107,11 +108,16 @@ class Case(unittest.TestCase):
         both = len(PROGRAM) + 5300 + len(WHEEL) + 400
         plan = self.i.plan(["fr", "en"])
         self.assertEqual((plan["files"], plan["download"], len(plan["licenses"])), (5, both, 1))       # the program counts once
-        room = self.i.plan("fr")["free"]
-        with mock.patch("serve.voice_install.MARGIN", room - self.i.plan("fr")["disk"] - 10):           # each fits, not both
-            self.assertIsNone(self.i.plan("fr")["blocked"])
-            with self.assertRaisesRegex(InstallError, "free on this disk"):
-                self.i.start(["fr", "en"], True)
+        # (v0.16) the disk as read once: every reading below sees the same free space, so another process that writes on the
+        # same disk between two of them (the suite runs its modules side by side) never decides; the plan still reads it
+        seen = shutil.disk_usage(self.dir.parent)
+        with mock.patch("serve.voice_install.shutil.disk_usage", return_value=seen):
+            room = self.i.plan("fr")["free"]
+            self.assertEqual(room, seen.free)
+            with mock.patch("serve.voice_install.MARGIN", room - self.i.plan("fr")["disk"] - 10):       # each fits, not both
+                self.assertIsNone(self.i.plan("fr")["blocked"])
+                with self.assertRaisesRegex(InstallError, "free on this disk"):
+                    self.i.start(["fr", "en"], True)
         job = self.get(["fr", "en"])
         self.assertEqual((job["state"], job["steps"]), ("done", 5))
         self.assertEqual(self.web.asked.count("https://x/prog.tar.gz"), 1)
