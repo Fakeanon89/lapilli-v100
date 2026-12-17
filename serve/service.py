@@ -32,8 +32,7 @@ from serve.util.lazy import Lazy
 from serve.util.turn import Turn
 from serve.models import Dialect, dialect_for
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptIds, PromptText, overflow_error, reply_head, room_error
-from serve.markup import (TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, prose_after_opener,
-                          tool_retry_note)
+from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
 from serve.util.text import IM_END, Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
@@ -3363,9 +3362,6 @@ class Service:
             done["tool_markup_retry"] = markup_retried
         if hold.armed and declared:                        # the reply the client got ends in markup that is no call
             tail_markup = dead_markup_tail(hold.reply_text())
-            if tail_markup is not None and tail_markup[1] == "cut_off" and prose_after_opener(hold.reply_text()[tail_markup[0]:]):
-                tail_markup = None                         # (v0.16) a sentence after an opener never closed: prose that named
-                #                                            the form, which the hold let go; a block that closed is reported
             if tail_markup is not None:
                 done["unread_tool_markup"] = {"reason": tail_markup[1],
                                               "chars": len(hold.reply_text()) - tail_markup[0],

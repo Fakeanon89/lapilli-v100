@@ -64,13 +64,24 @@ class Hold(unittest.TestCase):
         self.assertEqual(hold.held, [])
 
     def test_a_text_is_judged_the_same_however_its_tokens_fall(self):
-        # (v0.16, the second review) the openers whole, as the parser gives them, the rest in one piece, by 4 or by 1: the
-        # same text held, the same text sent; a closer in the piece of the body's first line changes nothing
-        texts = {"prose": ("To call a tool, the model writes\n<function=name>\nthen its parameters.\n\nMore.", False),
+        # (v0.16, the reviews) the openers whole, as the parser gives them, the rest in one piece, by 4 or by 1: the same
+        # text held, the same text sent. Basalt's hold keeps every block from its opener on, prose that names the form too,
+        # and every call written wrong
+        more = "More of the answer. " * 3
+        texts = {"prose": ("To call a tool, the model writes\n<function=name>\nthen its parameters.\n\n" + more, True),
+                 "prose, call": ("To call a tool, the model writes\n<tool_call>\nthen its parameters.\n\n" + more, True),
                  "call": ('Listing.\n<tool_call>\nbash(command="ls")\n</tool_call>', True),
                  "fence": ('Listing.\n<tool_call>\n```json\n{"name": "bash"}\n```\n</tool_call>', True),
                  "list": ('Listing.\n<tool_call>\n[{"name": "bash"}]\n</tool_call>', True),
-                 "sentence": ("Reading.\n<tool_call>\nread the file /tmp/a\n</tool_call>", False),
+                 "sentence": ("Reading.\n<tool_call>\nread the file /tmp/a\n</tool_call>", True),
+                 "sentence, closed": ("Listing.\n<tool_call>\nI will list the files now.\n</tool_call>", True),
+                 "name": ("Listing.\n<tool_call>\nbash\n<parameter=command>\nls\n</parameter>\n</tool_call>", True),
+                 "name, json": ('Listing.\n<tool_call>\nbash\n{"command": "ls"}\n</tool_call>', True),
+                 "yaml": ("Listing.\n<tool_call>\nname: bash\narguments:\n  command: ls\n</tool_call>", True),
+                 "shell": ("Listing.\n<tool_call>\nls -la /tmp\n</tool_call>", True),
+                 "inline code": ("To call a tool, the model writes\n<tool_call>\n`name` is the tool.\n\n" + more, True),
+                 "long line": ("Listing.\n<tool_call>\nI will list the files in this folder now, then read the README.\n"
+                               "</tool_call>", True),
                  "xml": ("Reading.\n<tool_call>\n<function=read>\n<parameter=path>\n/tmp/a\n</parameter>\n</function>\n"
                          "</tool_call>", True)}
         for name, (s, held) in texts.items():
@@ -156,49 +167,24 @@ class Retry(unittest.TestCase):
         self.assertIn("unread_tool_markup", done)
         self.assertIn(done["unread_tool_markup"]["reason"], ("fence", "unreadable"))
 
-    # (Lapilli, v0.16) three cases of the retry, upstream's 54a12eadb (our 91e801c10)
-    def test_an_opener_that_prose_names_is_no_block(self):
-        # a reply that explains the form: the opener starts a line, the next line is prose. It goes out whole, as it is
-        # written, and nothing is written again
-        prose = ("To call a tool, the model writes\n<function=name>\nthen its parameters.\n\n" + "More of the answer. " * 44)
-        engine, text, calls, done, _ = self.run_reply([prose, "never read"])
-        self.assertEqual(len(engine.prompts), 1)
-        self.assertEqual(text, prose)
-        self.assertNotIn("tool_markup_retry", done)
-        self.assertNotIn("unread_tool_markup", done)
-        from serve.markup import prose_after_opener
-        self.assertTrue(prose_after_opener(prose[prose.index("<function="):]))
-        self.assertFalse(prose_after_opener("<tool_call>\n<function=bash>\n"))                       # a call cut off is no prose
-        self.assertEqual(dead_markup_tail("answer\n\n<tool_call>\n<function=bash>\n"), (8, "cut_off"))
-
-    def test_the_prose_after_such_an_opener_streams(self):
-        hold = ToolMarkupHold(armed=True)
-        self.assertEqual(hold.push([Event("content", "To call a tool, the model writes\n<function=name>\n")]),
-                         [Event("content", "To call a tool, the model writes\n")])
-        out = hold.push([Event("content", "then its parameters.\n")])           # its next line is prose: all goes out
-        self.assertEqual("".join(e.text for e in out), "<function=name>\nthen its parameters.\n")
-        self.assertEqual(hold.push([Event("content", "More.")]), [Event("content", "More.")])
-        held = ToolMarkupHold(armed=True)                                     # a block's next line is markup: held
-        self.assertEqual(held.push([Event("content", "<tool_call>\n<function=bash>\n<parameter=command>\nls\n")]), [])
-
+    # (Lapilli, v0.16) the retry, upstream's 54a12eadb (our 91e801c10), with Basalt's hold
     def test_a_closed_block_written_another_way_is_written_again(self):
-        # (v0.16, the second review) a block the parser read as no call, whose body is no sentence: JSON in a code fence, a
-        # call written bash(...). Held, and written again, as before the hold read the line after an opener
-        for body in ('```json\n{"name": "bash", "arguments": {"command": "ls"}}\n```', 'bash(command="ls -la")'):
+        # (v0.16, the second and third reviews) a block the parser read as no call: JSON in a code fence, a call written
+        # bash(...), the name alone on its line then its parameters, a shell command, JSON with no brace, YAML, a sentence or
+        # two. Held, and written again, as Basalt does
+        for body in ('```json\n{"name": "bash", "arguments": {"command": "ls"}}\n```', 'bash(command="ls -la")',
+                     "bash\n<parameter=command>\nls -la\n</parameter>", 'bash\n{"command": "ls -la"}', "ls -la /tmp",
+                     '"name": "bash", "arguments": {"command": "ls"}', "name: bash\narguments:\n  command: ls",
+                     "I will list the files now.", "read the file /tmp/a",
+                     "I will list the files in this folder now, then read the README to see what it does.",
+                     "I will list the files in this folder.\nThen I will read the README to see what it does.",
+                     "I will list the files.\n\nThen read them."):
             with self.subTest(body=body[:12]):
                 engine, text, calls, done, _ = self.run_reply([f"Listing the files.\n<tool_call>\n{body}\n</tool_call>", CALL])
                 self.assertEqual(len(engine.prompts), 2)
                 self.assertEqual(calls, ["bash"])
                 self.assertEqual(done["tool_markup_retry"]["reason"], "unreadable")
                 self.assertEqual(text, "Listing the files.\n")
-
-    def test_a_closed_block_whose_body_is_a_sentence_is_reported(self):
-        # its sentence goes out as it comes, so nothing is written again; but the reply ends in a block that closed, and the
-        # done line says so (only an opener that never closed, followed by a sentence, is prose that named the form)
-        engine, text, calls, done, _ = self.run_reply(["Reading it.\n<tool_call>\nread the file /tmp/a\n</tool_call>"])
-        self.assertEqual(len(engine.prompts), 1)
-        self.assertTrue(text.endswith("read the file /tmp/a\n</tool_call>"))
-        self.assertEqual(done["unread_tool_markup"]["reason"], "unreadable")
 
     def test_the_retry_turn_opens_as_the_models_own_template_does(self):
         # Qwen3.5's family (the Flash-Next and Tinfield-1, the 27B and DaisyRose-27B, Qwen3.6-35B-A3B) writes thinking off with

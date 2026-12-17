@@ -21,32 +21,6 @@ def _line_start(text: str, at: int) -> bool:
     return not head or head.endswith("\n")
 
 
-_WORD = re.compile(r"[^\W\d][\w.\-]*")
-
-
-def _prose_start(head: str, final: bool) -> bool | None:
-    """(Lapilli, v0.16) What a block's first written characters after its opener's line say (`head`, leading blanks off):
-    True a sentence, so the opener was prose that names the form; False markup: `<`, `{`, `[`, a code fence, or a call
-    written `name(`; None not known yet (`final` False: more of it may come; at the text's end, a lone word is no sentence)."""
-    if not head:
-        return None if not final else False
-    if head[0] in "<{[`":
-        return False
-    m = _WORD.match(head)
-    if m is None:
-        return True
-    if m.end() == len(head):
-        return None if not final else False
-    return head[m.end()] != "("
-
-
-def prose_after_opener(body: str) -> bool:
-    """(Lapilli, v0.16) A block (`body`: from its opener on) whose first written line after the opener's is a sentence
-    (_prose_start): the opener was prose that names the form, not a call.  The hold reads the same, as the text comes
-    (ToolMarkupHold.push)."""
-    return _prose_start(body.partition("\n")[2].lstrip(), final=True) is True
-
-
 def markup_names(text: str) -> list[str]:
     """The tool names written in `<function=NAME>` openers of a piece of text."""
     return [m.group(1).strip() for m in re.finditer(r"<function=([^<>\n]+?)>", text)]
@@ -114,10 +88,6 @@ class ToolMarkupHold:
         self.prev = ""                     # the last characters sent (a line start at the reply's start)
         self.fences = 0                    # ``` marks sent so far
         self.calls = False                 # a tool call came out: the reply does not end in dead markup
-        # (v0.16) the held block's first written characters after its opener's line say what it is: `unread` 1 while the
-        # opener's line goes on, 2 once it ended (`head`: what came after it, until it says), 0 once known; 1 again as each
-        # block starts
-        self.unread, self.head = 1, ""
 
     def _send(self, ev: Event) -> Event:
         if ev.text:
@@ -152,26 +122,11 @@ class ToolMarkupHold:
                 if at:
                     out.append(self._send(Event("content", text[:at])))
                 ev, text = Event("content", text[at:]), text[at:]
-                self.unread, self.head = 1, ""          # (v0.16) a block starts
             self.held.append(ev)
             self.text += text
             if not self.closed:                         # until a closer arrives the block is open: held, no scan
                 near = self.text[-(len(text) + len(CALL_END)):]
                 self.closed = CALL_END in near or FUNC_END in near
-            # (v0.16) the block's first written characters after its opener's line say what the block is: read once, as
-            # they arrive, whether its closer came with them or not (the same text, however its tokens fall, is judged the
-            # same; a long line held is never scanned again and again)
-            if self.unread and (self.unread == 2 or "\n" in text):
-                after = text.partition("\n")[2] if self.unread == 1 else text   # what follows the opener's line
-                head = (self.head + after).lstrip()
-                self.unread, self.head = 2, head
-                if head:                                # markup at once (most blocks), else a word: _prose_start
-                    kind = False if head[0] in "<{[`" else _prose_start(head, final=False)
-                    if kind is not None:
-                        self.unread = 0
-                        if kind:                        # a sentence: prose that names the form, as prose_after_opener
-                            out += self.release()       # says of a whole text: it goes out, and on as it comes
-                            continue
             if self.closed and text.strip() and dead_markup_tail(self.text) is None:
                 out += self.release()                   # text after the block: the reply goes on
         return out
