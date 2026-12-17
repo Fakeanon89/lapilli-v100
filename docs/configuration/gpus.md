@@ -111,7 +111,7 @@ main card that holds every expert a peer holds copies only.
   conversation decodes: the main card reads the first layers of a chunk and hands it on, a peer reads the next layers while the cards
   before it read the next chunks, and the main card reads the last chunk whole. Decode never uses the stage. (Lapilli) On V100s the
   Flash-Next's main card reads its chunks in two halves instead and the start says the split is off: measured on Qwen4-35B-A3B with every
-  expert in RAM, 19 to 25% faster from 3,800 to 25,000 tokens, about the same at 50,000, 3 to 5% slower at 100,000 (one of the two cards on a x4
+  expert in RAM, 19 to 25% faster from 3,800 to 25,000 tokens, 1 to 5% faster at 50,000, 3 to 5% slower at 100,000 (one of the two cards on a x4
   link). `BASALT_LANES=0` in the environment brings the pipeline back.
   - Flash-Next's cuts come from the shares over layers 2 to the last. With two cards and no `gpu-share`, the share's cut is the most
     layers the stage reads: after each long read the cut moves toward the main card when the stage was the pipeline's long pole
