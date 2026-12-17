@@ -64,7 +64,7 @@ class Hold(unittest.TestCase):
 
 
 class Retry(unittest.TestCase):
-    def run_reply(self, scripts, max_tokens=2000, tools=None):
+    def run_reply(self, scripts, max_tokens=2000, tools=None, sampling=None, template=None):
         class Rec(MockEngine):
             def __init__(self, tok, sc):
                 super().__init__(tok, sc, max_context=200000)
@@ -76,9 +76,9 @@ class Retry(unittest.TestCase):
 
         tok = ByteTokenizer()
         engine = Rec(tok, scripts)
-        svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        svc = Service(engine, tok, template or ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
         evs, done = [], None
-        for kind, x in svc.run(tok.encode("hi"), False, tools if tools is not None else TOOLS, max_tokens, {},
+        for kind, x in svc.run(tok.encode("hi"), False, tools if tools is not None else TOOLS, max_tokens, sampling or {},
                                threading.Event()):
             if kind == "event":
                 evs.append(x)
@@ -131,6 +131,62 @@ class Retry(unittest.TestCase):
         self.assertEqual(len(engine.prompts), 1)
         self.assertIn("unread_tool_markup", done)
         self.assertIn(done["unread_tool_markup"]["reason"], ("fence", "unreadable"))
+
+    # (Lapilli, v0.16) three cases of the retry, upstream's 54a12eadb (our 91e801c10)
+    def test_an_opener_that_prose_names_is_no_block(self):
+        # a reply that explains the form: the opener starts a line, the next line is prose. It goes out whole, as it is
+        # written, and nothing is written again
+        prose = ("To call a tool, the model writes\n<function=name>\nthen its parameters.\n\n" + "More of the answer. " * 44)
+        engine, text, calls, done, _ = self.run_reply([prose, "never read"])
+        self.assertEqual(len(engine.prompts), 1)
+        self.assertEqual(text, prose)
+        self.assertNotIn("tool_markup_retry", done)
+        self.assertNotIn("unread_tool_markup", done)
+        from serve.markup import prose_after_opener
+        self.assertTrue(prose_after_opener(prose[prose.index("<function="):]))
+        self.assertFalse(prose_after_opener("<tool_call>\n<function=bash>\n"))                       # a call cut off is no prose
+        self.assertEqual(dead_markup_tail("answer\n\n<tool_call>\n<function=bash>\n"), (8, "cut_off"))
+
+    def test_the_prose_after_such_an_opener_streams(self):
+        hold = ToolMarkupHold(armed=True)
+        self.assertEqual(hold.push([Event("content", "To call a tool, the model writes\n<function=name>\n")]),
+                         [Event("content", "To call a tool, the model writes\n")])
+        out = hold.push([Event("content", "then its parameters.\n")])           # its next line is prose: all goes out
+        self.assertEqual("".join(e.text for e in out), "<function=name>\nthen its parameters.\n")
+        self.assertEqual(hold.push([Event("content", "More.")]), [Event("content", "More.")])
+        held = ToolMarkupHold(armed=True)                                     # a block's next line is markup: held
+        self.assertEqual(held.push([Event("content", "<tool_call>\n<function=bash>\n<parameter=command>\nls\n")]), [])
+
+    def test_the_retry_turn_opens_as_the_models_own_template_does(self):
+        # Qwen3.5's family (the Flash-Next and Tinfield-1, the 27B and DaisyRose-27B, Qwen3.6-35B-A3B): the bundled template
+        # (Strata's, for the Flash-Next) and Qwen3.6-35B-A3B's (the fixture) write thinking off with newlines
+        for template in (None, ChatTemplate((ROOT / "serve/tests/fixtures/qwen36_chat_template.jinja").read_text(encoding="utf-8"))):
+            engine, _, _, done, tok = self.run_reply([STRAY, CALL], template=template)
+            self.assertIn("tool_markup_retry", done)
+            self.assertTrue(tok.decode(engine.prompts[1]).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        # Qwen4-35B-A3B: the dialect the server picks for its pack (its chat protocol), with Qwen's own encoder, built as
+        # build_model builds it; Qwen's reference (the golden file) writes thinking off, with tools, as `<think></think>`
+        from serve.engine.mock import MockEngine
+        from serve.models import dialect_for
+        from serve.models.qwen4 import QWEN4_PROTOCOL
+        from serve.tests.test_qwen4_encoder import GOLDEN, Tok
+        from serve.util.lazy import Lazy
+        case = next(c for c in GOLDEN["render"] if c["name"] == "thinking off with tools")
+        want = "".join(s for s, _ in case["segments"]).rsplit("<|im_start|>assistant\n", 1)[1]
+        dialect, tok = dialect_for("qwen4exp", None, QWEN4_PROTOCOL), Tok()
+        svc = Service(MockEngine(tok, ["x"]), tok, Lazy(lambda: dialect.template("")), dialect=dialect)
+        self.assertEqual((type(dialect).__name__, want), ("Qwen4", "<think></think>"))
+        self.assertEqual(svc._thinking_off_opening(), want)
+
+    def test_a_stop_strings_held_tail_goes_with_the_dropped_block(self):
+        # the dead block ends in a blank line, which the stop string "\n\nUser:" holds back: it goes with the block, and the
+        # retry's own "User: ..." is no stop string
+        engine, text, calls, done, _ = self.run_reply([STRAY + "\n\n", "User: the files are listed."],
+                                                      sampling={"stop": ["\n\nUser:"]})
+        self.assertEqual(len(engine.prompts), 2)
+        self.assertIn(done["tool_markup_retry"]["reason"], ("fence", "unreadable"))
+        self.assertTrue(text.endswith("User: the files are listed."), text[-80:])
+        self.assertNotIn("<tool_call>\n<function=bash>", text)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,8 @@ from serve.util.lazy import Lazy
 from serve.util.turn import Turn
 from serve.models import Dialect, dialect_for
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptIds, PromptText, overflow_error, reply_head, room_error
-from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
+from serve.markup import (TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, prose_after_opener,
+                          tool_retry_note)
 from serve.util.text import IM_END, Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
@@ -692,6 +693,22 @@ class Service:
         placed = ", ".join(f"{a.number} {a.name} (rank {a.rank})" for a in self.lora.adapters())
         if placed:
             print(tagged("lora", f"adapters {placed}"), flush=True)
+
+    def _thinking_off_opening(self) -> str:
+        """(v0.16) An assistant turn's opening with thinking off, as this model's template writes it (Qwen3.5's
+        `<think>\n\n</think>\n\n`, Qwen4's `<think></think>`): the tool-markup retry's turn opens with it. Read once."""
+        off = getattr(self, "_off_opening", None)
+        if off is None:
+            off = "<think>\n\n</think>\n\n"
+            try:
+                p = self.template.render([{"role": "user", "content": "x"}], enable_thinking=False)
+                i = p.rfind("<|im_start|>assistant\n")
+                if i >= 0:
+                    off = p[i + len("<|im_start|>assistant\n"):]
+            except Exception:                            # a template that cannot say: Qwen3.5's form, as before
+                pass
+            self._off_opening = off
+        return off
 
     def _lora_recheck(self, sampling, settle: bool) -> None:
         """(Lapilli) The adapters the request's mix holds are still those (Adapters.recheck), once it counts as running: a
@@ -3079,12 +3096,14 @@ class Service:
                                 kind = "rejected" if names else dead[1]
                                 note = tool_retry_note(kind, names[:3], declared)
                                 extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
-                                                        + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+                                                        + "\n<|im_start|>assistant\n" + self._thinking_off_opening(),
                                                         parse_special=True)
                                 if max_new - n - len(extra) >= TOOL_RETRY_MIN_ROOM:
                                     for ev in hold.split(dead[0]):   # its prose before that block goes out as it is
                                         yield "event", ev
                                     dropped = hold.drop()
+                                    if stops is not None:   # (v0.16) the block's end a stop string held back goes too
+                                        stops.held = ""
                                     hold.armed = False          # one retry: its own reply goes out as it is written
                                     markup_retried = {"reason": kind, "chars": len(dropped), "names": names[:3]}
                                     print(f"[server] the reply ended in tool-call markup that is no call ({kind}"
@@ -3339,6 +3358,8 @@ class Service:
             done["tool_markup_retry"] = markup_retried
         if hold.armed and declared:                        # the reply the client got ends in markup that is no call
             tail_markup = dead_markup_tail(hold.reply_text())
+            if tail_markup is not None and prose_after_opener(hold.reply_text()[tail_markup[0]:]):
+                tail_markup = None                         # (v0.16) prose that named the form, which the hold let go
             if tail_markup is not None:
                 done["unread_tool_markup"] = {"reason": tail_markup[1],
                                               "chars": len(hold.reply_text()) - tail_markup[0],

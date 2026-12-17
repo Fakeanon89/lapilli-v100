@@ -21,6 +21,14 @@ def _line_start(text: str, at: int) -> bool:
     return not head or head.endswith("\n")
 
 
+def prose_after_opener(body: str) -> bool:
+    """(Lapilli, v0.16) A block (`body`: from its opener on) whose first written character after the opener's line is no
+    markup (not `<` or `{`): the opener was prose that names the form, not a call.  The hold reads the same, as the text
+    comes (ToolMarkupHold.push)."""
+    rest = body.partition("\n")[2].lstrip()
+    return bool(rest) and rest[0] not in "<{"
+
+
 def markup_names(text: str) -> list[str]:
     """The tool names written in `<function=NAME>` openers of a piece of text."""
     return [m.group(1).strip() for m in re.finditer(r"<function=([^<>\n]+?)>", text)]
@@ -88,6 +96,9 @@ class ToolMarkupHold:
         self.prev = ""                     # the last characters sent (a line start at the reply's start)
         self.fences = 0                    # ``` marks sent so far
         self.calls = False                 # a tool call came out: the reply does not end in dead markup
+        # (v0.16) the held block's first written character after its opener's line says what it is: `unread` 1 while the
+        # opener's line goes on, 2 once it ended (blanks so far), 0 once seen; 1 again as each block starts
+        self.unread = 1
 
     def _send(self, ev: Event) -> Event:
         if ev.text:
@@ -122,11 +133,23 @@ class ToolMarkupHold:
                 if at:
                     out.append(self._send(Event("content", text[:at])))
                 ev, text = Event("content", text[at:]), text[at:]
+                self.unread = 1                         # (v0.16) a block starts
             self.held.append(ev)
             self.text += text
             if not self.closed:                         # until a closer arrives the block is open: held, no scan
                 near = self.text[-(len(text) + len(CALL_END)):]
                 self.closed = CALL_END in near or FUNC_END in near
+                # (v0.16) the block's first written character after its opener's line says what the block is: read once,
+                # where it arrives (a long line held is never scanned again and again)
+                if self.unread and not self.closed and (self.unread == 2 or "\n" in text):
+                    rest = (text if self.unread == 2 else text.partition("\n")[2]).lstrip()   # after the opener's line
+                    if not rest:
+                        self.unread = 2
+                    else:
+                        self.unread = 0
+                        if rest[0] not in "<{":         # prose that names the form, as prose_after_opener says of a
+                            out += self.release()       # whole text: it goes out, and on as it comes
+                            continue
             if self.closed and text.strip() and dead_markup_tail(self.text) is None:
                 out += self.release()                   # text after the block: the reply goes on
         return out
