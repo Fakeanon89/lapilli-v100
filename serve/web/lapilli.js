@@ -1484,11 +1484,17 @@ function dessinerGpus(m) {
   boite.hidden = !gpus.length;
   if (!gpus.length) return;
   boite.dataset.n = String(gpus.length);
+  // the card's number when the model runs on two or more (even if one of them has no reading now)
+  const plusieurs = (Array.isArray(liste) ? liste.length : gpus.length) > 1;
   while (boite.children.length > gpus.length) boite.lastChild.remove();
   while (boite.children.length < gpus.length) {
     const el = document.createElement("span");
     el.className = "gpu-haut";
-    el.innerHTML = '<span class="gpu-haut__num" aria-hidden="true"></span><span class="gpu-haut__nom" aria-hidden="true">VRAM</span>'
+    // a gauge for screen readers: the card's VRAM in use, and the whole of it in words (its parts are hidden from them)
+    el.setAttribute("role", "meter");
+    el.setAttribute("aria-valuemin", "0");
+    el.setAttribute("aria-valuemax", "100");
+    el.innerHTML = '<span class="gpu-haut__num" aria-hidden="true"></span>' + ic("vram", "ic ic--p gpu-haut__nom")
       + '<span class="gpu-haut__pct" aria-hidden="true"></span><span class="gpu-haut__barre" aria-hidden="true"><i></i></span>'
       + '<span class="gpu-haut__reste" aria-hidden="true"></span>';
     boite.appendChild(el);
@@ -1496,7 +1502,7 @@ function dessinerGpus(m) {
   gpus.forEach((g, k) => {
     const el = boite.children[k], part = Math.max(0, Math.min(100, (g.mem_used / g.mem_total) * 100));
     const num = el.querySelector(".gpu-haut__num");
-    num.hidden = gpus.length < 2;
+    num.hidden = !plusieurs;
     num.textContent = String(g.index);
     el.querySelector(".gpu-haut__pct").textContent = tr(`${nf(part)}%`, `${nf(part)}\u00a0%`);
     el.querySelector(".gpu-haut__barre > i").style.width = `${part.toFixed(1)}%`;
@@ -1509,12 +1515,25 @@ function dessinerGpus(m) {
                  g.power != null ? tr(`${nf(g.power)} W`, `${nf(g.power)}\u00a0W`) : null,
                  g.util != null ? tr(`${nf(g.util)}% load`, `charge ${nf(g.util)}\u00a0%`) : null,
                  g.temp != null ? tr(`${nf(g.temp)} °C`, `${nf(g.temp)}\u00a0°C`) : null].filter(Boolean).join(", ");
-    const titre = `${tr(`GPU ${g.index}`, `Carte\u00a0${g.index}`)}${tr(": ", "\u00a0: ")}${dit}`;
-    if (el.title !== titre) { el.title = titre; el.setAttribute("aria-label", titre); }
+    const nom = tr(`GPU ${g.index}`, `Carte\u00a0${g.index}`), titre = `${nom}${tr(": ", "\u00a0: ")}${dit}`;
+    if (el.title !== titre) {
+      el.title = titre;
+      el.setAttribute("aria-label", nom);
+      el.setAttribute("aria-valuenow", String(Math.round(part)));
+      el.setAttribute("aria-valuetext", dit);
+    }
   });
-  requestAnimationFrame(ajusterGpus);               // once this reading's tabs and pill are in place
+  prevoirAjustement();                              // once this reading's tabs and pill are in place
 }
-/** (v0.16) The level the header has room for (3: everything; 2: without power and load; 1: without the word VRAM; 0: the bars;
+/** (v0.16) One fitting at the next frame, never more: a hidden browser tab runs no frame while the readings go on (each
+ *  one asked for its own, they piled up and all ran at once on its return). */
+let ajustementPrevu = false;
+function prevoirAjustement() {
+  if (ajustementPrevu) return;
+  ajustementPrevu = true;
+  requestAnimationFrame(() => { ajustementPrevu = false; ajusterGpus(); });
+}
+/** (v0.16) The level the header has room for (3: everything; 2: without power and load; 1: without the VRAM icon; 0: the bars;
  *  "aucun": none): the highest at which the pill still has the room of its longest usual text ("Writing · 888.8 tokens/s") beside
  *  every other item of the header. It depends on the header's width and items only, not on the pill's text of the moment: the
  *  cards do not change from one state to the next, and the pill keeps its speed while it writes. */
@@ -1533,17 +1552,65 @@ function pastilleLongue() {
   }
   return largeurPastilleLongue;
 }
+/** (v0.16) The conversations' button's width, measured once (as shown, or from an unseen copy when the page opens on another tab). */
+let largeurBoutonPanneau = null;
+function largeurPanneau(bouton) {
+  if (largeurBoutonPanneau == null) {
+    const c = bouton.cloneNode(true);
+    c.removeAttribute("id");
+    c.hidden = false;
+    Object.assign(c.style, {position: "absolute", visibility: "hidden", left: "-9999px", top: "0"});
+    bouton.parentElement.appendChild(c);
+    largeurBoutonPanneau = c.getBoundingClientRect().width;
+    c.remove();
+  }
+  return largeurBoutonPanneau;
+}
+/** (v0.16) The tabs show the open one's name only: what the tabs would take more if the longest name were the one shown (each
+ *  visible tab's name measured once, as an open tab writes it; the page reloads to change its language), so that the cards'
+ *  level does not change from one tab to the next. */
+let nomsOnglets = null;
+function ecartNomOnglet(barre) {
+  if (!nomsOnglets) {
+    nomsOnglets = new Map();
+    for (const o of barre.querySelectorAll(".onglet[role=tab]")) {
+      const s = o.querySelector("span");
+      if (!s) continue;
+      const c = s.cloneNode(true);
+      Object.assign(c.style, {position: "absolute", visibility: "hidden", display: "inline", left: "-9999px", whiteSpace: "nowrap", fontWeight: "650"});
+      o.appendChild(c);
+      nomsOnglets.set(o.id, c.getBoundingClientRect().width);
+      c.remove();
+    }
+  }
+  let plusLong = 0, montre = 0;
+  for (const o of barre.querySelectorAll(".onglet[role=tab]")) {
+    if (o.hidden) continue;
+    const l = nomsOnglets.get(o.id) || 0;
+    plusLong = Math.max(plusLong, l);
+    const s = o.querySelector("span");
+    if (s && getComputedStyle(s).display !== "none") montre = s.getBoundingClientRect().width;
+  }
+  // a name shown: the open tab's, measured as it is; none (a narrow screen hides them all): nothing to keep room for
+  return montre ? Math.max(0, plusLong - montre) : 0;
+}
 function ajusterGpus() {
   const boite = $("gpus-haut");
   if (boite.hidden || matchMedia("(max-width: 720px)").matches) return;
   const entete = boite.parentElement, cs = getComputedStyle(entete), ecart = parseFloat(cs.columnGap) || 0;
   let pris = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight), autres = 0;
   for (const el of entete.children) {
-    if (el === boite || el.hidden || getComputedStyle(el).display === "none") continue;
+    if (el === boite) continue;
+    if (el.hidden || getComputedStyle(el).display === "none") {
+      // the conversations' button shows in the chat only: its room is kept on the other tabs too (the cards stay as they are)
+      if (el.id === "btn-panneau" && !matchMedia("(max-width: 720px)").matches) { autres++; pris += largeurPanneau(el); }
+      continue;
+    }
     autres++;
     if (el.id === "pastille" || el.classList.contains("entete__espace")) continue;
     const s = getComputedStyle(el);
     pris += el.getBoundingClientRect().width + parseFloat(s.marginLeft) + parseFloat(s.marginRight);
+    if (el.classList.contains("onglets")) pris += ecartNomOnglet(el);   // as if the longest name were the one shown
   }
   // the room left for the cards: the header's width, less every other item, the gaps, the spacer's least and the pill's longest text
   const place = entete.clientWidth - pris - ecart * autres - 8 - pastilleLongue();
@@ -1561,7 +1628,13 @@ function ajusterGpus() {
   pieces.forEach((x, k) => { x.innerHTML = avant[k]; });
   boite.dataset.niveau = niveau;
 }
-addEventListener("resize", () => requestAnimationFrame(ajusterGpus));
+addEventListener("resize", prevoirAjustement);
+// the widths measured once (the pill's longest text, the tabs' names, the conversations' button) are measured again once the
+// page's font has loaded (it swaps in: a first measure may be the fallback font's)
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => {
+  largeurPastilleLongue = null; nomsOnglets = null; largeurBoutonPanneau = null;
+  prevoirAjustement();
+});
 
 // ------------------------------------------------------------------ Monitor and Experts (web/lapilli-monitor.js)
 const nomProcesseur = (st) => {

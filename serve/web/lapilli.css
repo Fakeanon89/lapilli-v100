@@ -174,7 +174,7 @@ select.entree { cursor: pointer; }
 @keyframes pouls { 50% { opacity: .45; } }
 /* (v0.16) beside the pill, the cards the model runs on: each one's VRAM in use with its bar, its power and its load, from the
    reading the page takes each second. It never cuts a word: where the header has no room, a level goes (data-niveau, chosen
-   by the page so that nothing overflows and the pill keeps its first word whole: power and load, then the word VRAM, then the
+   by the page so that nothing overflows and the pill keeps its first word whole: power and load, then the VRAM icon, then the
    figure, then the whole), and on a phone the whole of it. The level is chosen with the widest figures: it does not change
    with them */
 .gpus-haut { flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--r-pilule);
@@ -186,7 +186,7 @@ select.entree { cursor: pointer; }
 .gpu-haut__num { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 5px;
                  background: var(--surface-3); color: var(--encre-douce); font-size: 11px; font-weight: 650; }
 .gpu-haut__num[hidden] { display: none; }
-.gpu-haut__nom { color: var(--encre-douce); font-weight: 600; letter-spacing: .02em; }
+.gpu-haut__nom { color: var(--encre-douce); }                    /* the VRAM icon (i-vram): a memory chip */
 .gpu-haut__pct { color: var(--encre); font-weight: 650; }
 .gpu-haut__barre { width: 56px; height: 6px; flex: none; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .gpu-haut__barre > i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-vif));
@@ -1437,9 +1437,11 @@ div.outil__cle { margin: 0 0 6px; }
    that stays at the bottom). On a phone, two screens: the list, then the section. lapilli-apropos.js runs it. */
 .onglets__liste { display: contents; }
 .onglet--fenetre[aria-expanded="true"] { background: var(--surface); color: var(--encre); font-weight: 650; box-shadow: var(--ombre-carte); }
-/* (v0.16) About: its icon only (its name stays in the tooltip and for screen readers, title and aria-label), as square as the
-   icon-only tabs of a narrow screen */
-.onglet--fenetre { padding: 0 11px; }
+/* (v0.16) the tabs show their icons, the one open its name too; About, which opens a window over the page, its icon only.
+   Each one's name stays in its tooltip and for screen readers (title, aria-label). Unnamed, as square as the icon-only tabs
+   of a narrow screen */
+.onglet:not([aria-selected="true"]) span { display: none; }
+.onglet:not([aria-selected="true"]) { padding: 0 11px; }
 
 .reglages { position: fixed; width: min(1080px, calc(100vw - 48px)); height: min(780px, calc(100dvh - 48px)); max-width: none; max-height: none;
             margin: auto; padding: 0; border: 0; border-radius: var(--r-tg); overflow: hidden; background: var(--surface); color: var(--encre);
