@@ -1,6 +1,6 @@
 # The Images tab: pictures and videos on V100
 
-The Lapilli page's **Images** tab draws a picture from a prompt, edits your own pictures, and makes videos of up to five
+The Lapilli page's **Images** tab (a framed landscape) draws a picture from a prompt, edits your own pictures, and makes videos of up to five
 seconds, with their sound for LTX-2.3. Behind it, the Lapilli server runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s
 `sd-server` (leejet, MIT), as it is published, as a second engine on the same cards.
 
