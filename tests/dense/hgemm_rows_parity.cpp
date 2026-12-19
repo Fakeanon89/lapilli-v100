@@ -103,7 +103,9 @@ int64_t group_parity(basalt::dense::Hgemm& hg, const Group& g, std::mt19937& rng
     std::vector<float> part;
     for (const Hgemm::Way way : {Hgemm::Way::Count, Hgemm::Way::Image, Hgemm::Way::Blocks}) {
         hg.set_way(way);
-        for (const int64_t T : {1, 2, 31, 64, 100, 128, 129, 300, 512, 700, 1000, 1500}) {
+        // 17 to 49 rows too: there a run's route depends on the matrices in it (Hgemm::faster), so a matrix launched with
+        // fewer beside it (a chunk's last layer without q) must keep its bits
+        for (const int64_t T : {1, 2, 17, 18, 24, 31, 37, 42, 48, 49, 64, 100, 128, 129, 300, 512, 700, 1000, 1500}) {
             const int64_t at = (int64_t) (rng() % (uint32_t) (kFull - T));
             hg.act(dx + (size_t) (at * g.k), T, g.k, st);
             hg.products(p.data(), (int) p.size(), g.k, T, st, g.type);
@@ -472,7 +474,9 @@ int main() {
     const Group groups[] = {{"27b gate + up", 40, 5120, {17408, 17408}}, {"27b qkv + z", 40, 5120, {10240, 6144}},
                             {"27b q + k + v", 40, 5120, {12288, 1024, 1024}}, {"27b k + v", 40, 5120, {1024, 1024}},
                             {"a3b qkv + z", 8, 2048, {8192, 4096}}, {"a3b q + k + v", 8, 2048, {8192, 512, 512}},
-                            {"a3b shared gate + up", 8, 2048, {512, 512}}, {"four matrices", 8, 2048, {512, 64, 1024, 192}}};
+                            {"a3b shared gate + up", 8, 2048, {512, 512}}, {"four matrices", 8, 2048, {512, 64, 1024, 192}},
+                            // DaisyRose-27B's attention: Q8_0 (turned from F8) at the 27B's shapes
+                            {"dr q + k + v", 8, 5120, {12288, 1024, 1024}}, {"dr k + v", 8, 5120, {1024, 1024}}};
     for (const Group& g : groups)
         if (!set || (std::strcmp(set, "a3b") == 0 ? g.type == 8 : std::strcmp(set, "27b") == 0 ? g.type == 40 : true))
             default_same = group_parity(hg, g, rng, st) == 0 && default_same;
