@@ -2460,6 +2460,15 @@ basalt_embed_manifest(ppl_gate_test)
 basalt_cpu_test(NAME ppl_gate_test COMMAND ppl_gate_test)
 set_tests_properties(ppl_gate_test PROPERTIES TIMEOUT 60)
 
+# (Lapilli) the draft copy of a decode window, read against a guard page: a read past its buffer faults on every run,
+# not by the luck of the heap's placement (copy_drafts, src/program/serve/draft_copy.hpp) (CPU only)
+add_executable(host_guard_test tests/program/host_guard_test.cpp)
+target_include_directories(host_guard_test PRIVATE src)
+target_link_libraries(host_guard_test PRIVATE warnings)
+basalt_embed_manifest(host_guard_test)
+basalt_cpu_test(NAME host_guard_test COMMAND host_guard_test)
+set_tests_properties(host_guard_test PROPERTIES TIMEOUT 60)
+
 # quality suite safetensors reader, Basalt row parser, KLD / top-1 / PPL / bootstrap math (CPU only)
 add_executable(quality_suite_test tests/program/quality_suite_test.cpp src/program/quality_suite.cpp)
 target_include_directories(quality_suite_test PRIVATE src/program include)

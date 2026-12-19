@@ -7,6 +7,7 @@
 #include "prompt_parts.hpp"
 #include "prompt_window.hpp"
 #include "decode_loop.hpp"
+#include "draft_copy.hpp"
 #include "basalt_version.h"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/diag.hpp"
@@ -1528,7 +1529,9 @@ public:
         }
     }
     void fill_drafts(int T, bool from_sfx) {
-        for (int i = 1; i < T; ++i) window[(size_t) i] = from_sfx ? sbuf_[(size_t) i - 1] : drafts_[(size_t) i - 1];
+        // (Lapilli) no more drafts than the buffer holds: a quality gate's window (max_verify_window()) can be wider
+        const std::vector<int32_t>& src = from_sfx ? sbuf_ : drafts_;
+        copy_drafts(window.data(), T, src.data(), src.size());
         own_drafts_ = !from_sfx;
         grammar_mutated_ = false;
     }
