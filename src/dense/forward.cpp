@@ -460,6 +460,7 @@ void chunk_act(Model& m, const float* x, std::initializer_list<const Linear*> ls
 struct Read {
     const Linear* l;
     float* y;
+    bool skip = false;   // (Lapilli) true: the matrix has its say in its run's route (chunk_act) but is not multiplied
 };
 // the products y[i] = W_i . x of k matrices of one type from chunk_act's activations, on the FP16 route in as few launches as
 // may be; `scaled`: by the matrices' scales (gemm_scaled)
@@ -468,11 +469,14 @@ void gemms(Model& m, const Read* r, int k, int T, cudaStream_t s, bool scaled) {
     const Linear& f = *r[0].l;
     if (m.f16_act && (f.type == kTypeNvfp4 || f.type == kTypeQ8_0) && k <= kMost) {
         Hgemm::Product p[kMost];
-        for (int i = 0; i < k; ++i) p[i] = {r[i].l->w, r[i].l->rows, r[i].y, scaled ? post_scale(*r[i].l) : nullptr};
-        m.hg->products(p, k, f.cols, T, s, f.type);
+        int n = 0;
+        for (int i = 0; i < k; ++i)
+            if (!r[i].skip) p[n++] = {r[i].l->w, r[i].l->rows, r[i].y, scaled ? post_scale(*r[i].l) : nullptr};
+        m.hg->products(p, n, f.cols, T, s, f.type);
         return;
     }
     for (int i = 0; i < k; ++i) {
+        if (r[i].skip) continue;
         if (scaled) gemm_scaled(m, *r[i].l, r[i].y, T, s);
         else gemm(m, *r[i].l, r[i].y, T, s);
     }
@@ -1065,11 +1069,13 @@ void chunk_attn(Model& m, const Layer& L, uint16_t* kc, uint16_t* vc, int T, int
         else chunk_residual_fp4(m, L.o, bf(b.ag), b.hmax, AQ, T, s);
         return;
     }
-    const bool readied = cells_only ? norm_readied(m, L.attn_norm, nullptr, {&L.k, &L.v}, T, s)
-                                    : norm_readied(m, L.attn_norm, nullptr, {&L.q, &L.k, &L.v}, T, s);
+    // (Lapilli) k and v take the full layer's route also when q is not made (cells_only): a run's route depends on the
+    // matrices in it (Hgemm::faster), so q keeps its say without its product, and the cells are the same bits whether a
+    // drafter reads the layer's rows or not
+    const bool readied = norm_readied(m, L.attn_norm, nullptr, {&L.q, &L.k, &L.v}, T, s);
     if (!readied) kernels::rms_norm_rows(residual(b), L.attn_norm, b.xn, T, H, g.eps, s);
     if (cells_only) {
-        products(m, b.xn, {{&L.k, b.k}, {&L.v, b.v}}, T, s, true, readied);
+        products(m, b.xn, {{&L.q, nullptr, true}, {&L.k, b.k}, {&L.v, b.v}}, T, s, true, readied);
         kernels::attn_qk_prepare(nullptr, b.k, b.v, nullptr, L.k_norm, g.eps, g.rope, b.pos, T, 0, g.n_kv, nullptr, kc, vc, pos, s,
                                  256, true, 0, nullptr, q8, far_kv);
         return;
