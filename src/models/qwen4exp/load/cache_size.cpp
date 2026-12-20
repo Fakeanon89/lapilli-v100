@@ -144,6 +144,7 @@ int cache_size(Context& context) {
         // counted as measured (runtime_figures.hpp).
         int64_t late_b = 0, first_b = 0;
         int64_t runtime_b = 0;   // (Lapilli) of late_b, the CUDA runtime's own memory: the streams, the kernels' modules, the graphs
+        int64_t graphs_b = 0;    // (Lapilli) of first_b, the room a V100 keeps beside its reserve for the batch windows' graphs
         const bool batch_windows = o.serve && o.batch >= 2 && slot0_is_solo;
         const bool slot_windows = !bslot_ss.empty() && cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
         // the verify window's arena as init lays it out for windows of `rows` rows
@@ -204,8 +205,12 @@ int cache_size(Context& context) {
             // cannot shrink, so the room is left now for what the slots' first use allocates: the graphs of the row
             // counts the start did not capture, and the other slots' drafter rings
             if (o.serve && o.batch >= 2 && kv_floor <= 0) {
-                const int64_t reserve = counts * kBatchGraphReservePerCount;
+                // (Lapilli) a V100 plans each count's graphs at the verifier's own budget for them: there they take several
+                // times kBatchGraphReservePerCount.  That room stays beside the reserve (`graphs_b`, out of `inside` below)
+                const bool v100 = basalt::volta::card();
+                const int64_t reserve = counts * (v100 ? (int64_t) basalt::core::Verifier::kBatchGraphBytes : kBatchGraphReservePerCount);
                 if (slot_windows && reserve > o.window_graph_bytes) first_b += reserve - o.window_graph_bytes;
+                if (v100 && slot_windows && reserve > o.window_graph_bytes) graphs_b = reserve - o.window_graph_bytes;
                 if (batch_windows && *context.df_on) {
                     const uint64_t gran = std::max<uint64_t>(basalt::core::vmm::granularity(), 1);
                     first_b += (int64_t) ((context.dflash2->ring_set_bytes() + gran - 1) / gran * gran) * (o.batch - 1);
@@ -274,9 +279,10 @@ int cache_size(Context& context) {
         // (Lapilli) on a V100 the reserve is what its help says, the room the graphs and the kernels' scratch load into, as it was up to
         // v0.15: the runtime's own memory and the first requests' come out of it, down to the floor the driver needs, and only the
         // buffers with a shape (the windows' arena, the checkpoint's spare) are counted beside it.  Counted whole beside it,
-        // --vram-reserve-mib 700 left 116 experts of 8,467 out of the cache for room that stayed free
+        // --vram-reserve-mib 700 left 116 experts of 8,467 out of the cache for room that stayed free.  The batch windows'
+        // graphs (`graphs_b`) stay beside it: the first use of every row count fills their room
         const int64_t inside = !basalt::volta::card() ? 0
-            : std::min(runtime_b + first_b, std::max<int64_t>(0, reserve_b - ((int64_t) vram_floor_mib() << 20)));
+            : std::min(runtime_b + first_b - graphs_b, std::max<int64_t>(0, reserve_b - ((int64_t) vram_floor_mib() << 20)));
         int64_t reserve = reserve_b + ((int64_t) prefill_mib << 20) + draft_bind + late_b - inside;
         const int64_t blob = (int64_t) cache_slot_bytes;
         int64_t slots = ((int64_t) free_b - reserve) / blob;
