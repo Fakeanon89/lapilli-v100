@@ -12,9 +12,11 @@ bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char*
         if (graph) cudaGraphDestroy(graph);
         return false;
     }
-    if (ce != cudaSuccess || cudaGraphInstantiate(&exec, graph, 0) != cudaSuccess) {
+    // (Lapilli) the error named is the instantiation's when the capture itself ended well
+    const cudaError_t ie = ce != cudaSuccess ? ce : cudaGraphInstantiate(&exec, graph, 0);
+    if (ie != cudaSuccess) {
         if (graph) cudaGraphDestroy(graph);
-        err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ce);
+        err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ie);
         return false;
     }
     cudaGraphDestroy(graph);
