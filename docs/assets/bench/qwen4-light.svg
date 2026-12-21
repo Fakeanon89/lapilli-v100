@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 684" width="960" height="684" role="img" aria-label="Qwen4-35B-A3B on one V100 32 GB">
 <title>Qwen4-35B-A3B on one V100 32 GB</title>
-<desc>New in v0.12. Its two packs on the same engine: the official one and its GPTQ version, closer to the full model.</desc>
+<desc>Its two packs on the same engine: the official one and its GPTQ version, closer to the full model.</desc>
 <style>
 text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; }
 .t1 { fill: #1c1917; } .t2 { fill: #57534e; } .t3 { fill: #6f6862; }
@@ -14,12 +14,12 @@ text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neu
 <path d="M64.2,41.0 L59.0,44.0 L53.8,41.0 L53.8,35.0 L59.0,32.0 L64.2,35.0 Z" class="c-lapilli" opacity="0.75"/>
 <path d="M63.5,56.0 L60.0,58.0 L56.5,56.0 L56.5,52.0 L60.0,50.0 L63.5,52.0 Z" class="c-lapilli" opacity="0.6"/>
 <text x="76.0" y="54.0" class="t1" font-size="22" font-weight="700">Qwen4-35B-A3B on one V100 32 GB</text>
-<text x="32.0" y="86.0" class="t2" font-size="14">New in v0.12. Its two packs on the same engine: the official one and its GPTQ version, closer to the full model.</text>
+<text x="32.0" y="86.0" class="t2" font-size="14">Its two packs on the same engine: the official one and its GPTQ version, closer to the full model.</text>
 <text x="32.0" y="122.0" class="t1" font-size="16" font-weight="650">Writing, with its MTP drafter</text>
 <rect x="32.0" y="142.0" width="12" height="12" rx="3" class="c-previous"/>
-<text x="52.0" y="152.5" class="t2" font-size="13">Lapilli v0.12, the official pack</text>
+<text x="52.0" y="152.5" class="t2" font-size="13">Lapilli v0.16, the official pack</text>
 <rect x="264.5" y="142.0" width="12" height="12" rx="3" class="c-lapilli"/>
-<text x="284.5" y="152.5" class="t2" font-size="13">Lapilli v0.12, its GPTQ version</text>
+<text x="284.5" y="152.5" class="t2" font-size="13">Lapilli v0.16, its GPTQ version</text>
 <line x1="134.0" y1="164.0" x2="134.0" y2="304.0" class="base" stroke-width="1"/>
 <text x="134.0" y="320.0" class="t3" font-size="12" text-anchor="middle">0</text>
 <line x1="322.1" y1="164.0" x2="322.1" y2="304.0" class="grid" stroke-width="1"/>
@@ -31,51 +31,49 @@ text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neu
 <line x1="886.2" y1="164.0" x2="886.2" y2="304.0" class="grid" stroke-width="1"/>
 <text x="886.2" y="320.0" class="t3" font-size="12" text-anchor="middle">200</text>
 <text x="122.0" y="191.5" class="t2" font-size="13" text-anchor="end">conversation</text>
-<path d="M134.0,170.0 H664.1 Q668.1,170.0 668.1,174.0 V182.0 Q668.1,186.0 664.1,186.0 H134.0 Z" class="c-previous"><title>Lapilli v0.12, the official pack, conversation: 142</title></path>
-<text x="674.1" y="182.5" class="t2 over" font-size="12.5">142</text>
-<path d="M134.0,188.0 H656.5 Q660.5,188.0 660.5,192.0 V200.0 Q660.5,204.0 656.5,204.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.12, its GPTQ version, conversation: 140</title></path>
-<text x="666.5" y="200.5" class="t1 over" font-size="12.5" font-weight="650">140</text>
+<path d="M134.0,170.0 H681.0 Q685.0,170.0 685.0,174.0 V182.0 Q685.0,186.0 681.0,186.0 H134.0 Z" class="c-previous"><title>Lapilli v0.16, the official pack, conversation: 147</title></path>
+<text x="691.0" y="182.5" class="t2 over" font-size="12.5">147</text>
+<path d="M134.0,188.0 H673.8 Q677.8,188.0 677.8,192.0 V200.0 Q677.8,204.0 673.8,204.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.16, its GPTQ version, conversation: 145</title></path>
+<text x="683.8" y="200.5" class="t1 over" font-size="12.5" font-weight="650">145</text>
 <text x="122.0" y="239.5" class="t2" font-size="13" text-anchor="end">JSON</text>
-<path d="M134.0,218.0 H807.0 Q811.0,218.0 811.0,222.0 V230.0 Q811.0,234.0 807.0,234.0 H134.0 Z" class="c-previous"><title>Lapilli v0.12, the official pack, JSON: 180</title></path>
-<text x="817.0" y="230.5" class="t2 over" font-size="12.5">180</text>
-<path d="M134.0,236.0 H822.0 Q826.0,236.0 826.0,240.0 V248.0 Q826.0,252.0 822.0,252.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.12, its GPTQ version, JSON: 184</title></path>
-<text x="832.0" y="248.5" class="t1 over" font-size="12.5" font-weight="650">184</text>
+<path d="M134.0,218.0 H829.9 Q833.9,218.0 833.9,222.0 V230.0 Q833.9,234.0 829.9,234.0 H134.0 Z" class="c-previous"><title>Lapilli v0.16, the official pack, JSON: 186</title></path>
+<text x="839.9" y="230.5" class="t2 over" font-size="12.5">186</text>
+<path d="M134.0,236.0 H831.8 Q835.8,236.0 835.8,240.0 V248.0 Q835.8,252.0 831.8,252.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.16, its GPTQ version, JSON: 187</title></path>
+<text x="841.8" y="248.5" class="t1 over" font-size="12.5" font-weight="650">187</text>
 <text x="122.0" y="287.5" class="t2" font-size="13" text-anchor="end">prose</text>
-<path d="M134.0,266.0 H620.8 Q624.8,266.0 624.8,270.0 V278.0 Q624.8,282.0 620.8,282.0 H134.0 Z" class="c-previous"><title>Lapilli v0.12, the official pack, prose: 131</title></path>
-<text x="630.8" y="278.5" class="t2 over" font-size="12.5">131</text>
-<path d="M134.0,284.0 H630.2 Q634.2,284.0 634.2,288.0 V296.0 Q634.2,300.0 630.2,300.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.12, its GPTQ version, prose: 133</title></path>
-<text x="640.2" y="296.5" class="t1 over" font-size="12.5" font-weight="650">133</text>
+<path d="M134.0,266.0 H637.0 Q641.0,266.0 641.0,270.0 V278.0 Q641.0,282.0 637.0,282.0 H134.0 Z" class="c-previous"><title>Lapilli v0.16, the official pack, prose: 135</title></path>
+<text x="647.0" y="278.5" class="t2 over" font-size="12.5">135</text>
+<path d="M134.0,284.0 H643.4 Q647.4,284.0 647.4,288.0 V296.0 Q647.4,300.0 643.4,300.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.16, its GPTQ version, prose: 137</title></path>
+<text x="653.4" y="296.5" class="t1 over" font-size="12.5" font-weight="650">137</text>
 <text x="886.2" y="336.0" class="t3" font-size="12" text-anchor="end">tokens per second, higher is better</text>
 <text x="32.0" y="382.0" class="t1" font-size="16" font-weight="650">Reading a prompt</text>
 <rect x="32.0" y="402.0" width="12" height="12" rx="3" class="c-previous"/>
-<text x="52.0" y="412.5" class="t2" font-size="13">Lapilli v0.12, the official pack</text>
+<text x="52.0" y="412.5" class="t2" font-size="13">Lapilli v0.16, the official pack</text>
 <rect x="264.5" y="402.0" width="12" height="12" rx="3" class="c-lapilli"/>
-<text x="284.5" y="412.5" class="t2" font-size="13">Lapilli v0.12, its GPTQ version</text>
+<text x="284.5" y="412.5" class="t2" font-size="13">Lapilli v0.16, its GPTQ version</text>
 <line x1="134.0" y1="424.0" x2="134.0" y2="564.0" class="base" stroke-width="1"/>
 <text x="134.0" y="580.0" class="t3" font-size="12" text-anchor="middle">0</text>
-<line x1="319.1" y1="424.0" x2="319.1" y2="564.0" class="grid" stroke-width="1"/>
-<text x="319.1" y="580.0" class="t3" font-size="12" text-anchor="middle">1,000</text>
-<line x1="504.1" y1="424.0" x2="504.1" y2="564.0" class="grid" stroke-width="1"/>
-<text x="504.1" y="580.0" class="t3" font-size="12" text-anchor="middle">2,000</text>
-<line x1="689.2" y1="424.0" x2="689.2" y2="564.0" class="grid" stroke-width="1"/>
-<text x="689.2" y="580.0" class="t3" font-size="12" text-anchor="middle">3,000</text>
+<line x1="380.8" y1="424.0" x2="380.8" y2="564.0" class="grid" stroke-width="1"/>
+<text x="380.8" y="580.0" class="t3" font-size="12" text-anchor="middle">2,000</text>
+<line x1="627.5" y1="424.0" x2="627.5" y2="564.0" class="grid" stroke-width="1"/>
+<text x="627.5" y="580.0" class="t3" font-size="12" text-anchor="middle">4,000</text>
 <line x1="874.3" y1="424.0" x2="874.3" y2="564.0" class="grid" stroke-width="1"/>
-<text x="874.3" y="580.0" class="t3" font-size="12" text-anchor="middle">4,000</text>
+<text x="874.3" y="580.0" class="t3" font-size="12" text-anchor="middle">6,000</text>
 <text x="122.0" y="451.5" class="t2" font-size="13" text-anchor="end">4K</text>
-<path d="M134.0,430.0 H653.0 Q657.0,430.0 657.0,434.0 V442.0 Q657.0,446.0 653.0,446.0 H134.0 Z" class="c-previous"><title>Lapilli v0.12, the official pack, 4K: 2,826</title></path>
-<text x="663.0" y="442.5" class="t2 over" font-size="12.5">2,826</text>
-<path d="M134.0,448.0 H654.7 Q658.7,448.0 658.7,452.0 V460.0 Q658.7,464.0 654.7,464.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.12, its GPTQ version, 4K: 2,835</title></path>
-<text x="664.7" y="460.5" class="t1 over" font-size="12.5" font-weight="650">2,835</text>
+<path d="M134.0,430.0 H767.3 Q771.3,430.0 771.3,434.0 V442.0 Q771.3,446.0 767.3,446.0 H134.0 Z" class="c-previous"><title>Lapilli v0.16, the official pack, 4K: 5,165</title></path>
+<text x="777.3" y="442.5" class="t2 over" font-size="12.5">5,165</text>
+<path d="M134.0,448.0 H767.9 Q771.9,448.0 771.9,452.0 V460.0 Q771.9,464.0 767.9,464.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.16, its GPTQ version, 4K: 5,170</title></path>
+<text x="777.9" y="460.5" class="t1 over" font-size="12.5" font-weight="650">5,170</text>
 <text x="122.0" y="499.5" class="t2" font-size="13" text-anchor="end">16K</text>
-<path d="M134.0,478.0 H722.3 Q726.3,478.0 726.3,482.0 V490.0 Q726.3,494.0 722.3,494.0 H134.0 Z" class="c-previous"><title>Lapilli v0.12, the official pack, 16K: 3,201</title></path>
-<text x="732.3" y="490.5" class="t2 over" font-size="12.5">3,201</text>
-<path d="M134.0,496.0 H722.7 Q726.7,496.0 726.7,500.0 V508.0 Q726.7,512.0 722.7,512.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.12, its GPTQ version, 16K: 3,203</title></path>
-<text x="732.7" y="508.5" class="t1 over" font-size="12.5" font-weight="650">3,203</text>
+<path d="M134.0,478.0 H756.4 Q760.4,478.0 760.4,482.0 V490.0 Q760.4,494.0 756.4,494.0 H134.0 Z" class="c-previous"><title>Lapilli v0.16, the official pack, 16K: 5,077</title></path>
+<text x="766.4" y="490.5" class="t2 over" font-size="12.5">5,077</text>
+<path d="M134.0,496.0 H756.7 Q760.7,496.0 760.7,500.0 V508.0 Q760.7,512.0 756.7,512.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.16, its GPTQ version, 16K: 5,079</title></path>
+<text x="766.7" y="508.5" class="t1 over" font-size="12.5" font-weight="650">5,079</text>
 <text x="122.0" y="547.5" class="t2" font-size="13" text-anchor="end">32K</text>
-<path d="M134.0,526.0 H718.3 Q722.3,526.0 722.3,530.0 V538.0 Q722.3,542.0 718.3,542.0 H134.0 Z" class="c-previous"><title>Lapilli v0.12, the official pack, 32K: 3,179</title></path>
-<text x="728.3" y="538.5" class="t2 over" font-size="12.5">3,179</text>
-<path d="M134.0,544.0 H718.5 Q722.5,544.0 722.5,548.0 V556.0 Q722.5,560.0 718.5,560.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.12, its GPTQ version, 32K: 3,180</title></path>
-<text x="728.5" y="556.5" class="t1 over" font-size="12.5" font-weight="650">3,180</text>
+<path d="M134.0,526.0 H742.3 Q746.3,526.0 746.3,530.0 V538.0 Q746.3,542.0 742.3,542.0 H134.0 Z" class="c-previous"><title>Lapilli v0.16, the official pack, 32K: 4,963</title></path>
+<text x="752.3" y="538.5" class="t2 over" font-size="12.5">4,963</text>
+<path d="M134.0,544.0 H744.3 Q748.3,544.0 748.3,548.0 V556.0 Q748.3,560.0 744.3,560.0 H134.0 Z" class="c-lapilli"><title>Lapilli v0.16, its GPTQ version, 32K: 4,979</title></path>
+<text x="754.3" y="556.5" class="t1 over" font-size="12.5" font-weight="650">4,979</text>
 <text x="874.3" y="596.0" class="t3" font-size="12" text-anchor="end">prompt tokens per second, higher is better</text>
 <text x="32.0" y="638.0" class="t3" font-size="12">One V100-SXM2-32GB at 300 W, Windows. basalt-bench, seed 7: -t conv,struct,prose for writing, -p 4096,16384,32768 for reading; its mean of</text>
 <text x="32.0" y="655.0" class="t3" font-size="12">three runs, then the mean of two sessions in alternation. The quality of each pack is in the table under the chart.</text>

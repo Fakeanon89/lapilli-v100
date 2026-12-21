@@ -1,5 +1,3 @@
-
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/lapilli-banner-dark.png">
@@ -28,7 +26,7 @@
   <a href="docs/voice-tutorial.md">Voice guide</a> ·
   <a href="#recommended-models">Downloads</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#whats-new-in-v014">What's new</a> ·
+  <a href="#whats-new-in-v016">What's new</a> ·
   <a href="#tested-by-the-community">Community</a> ·
   <a href="#quick-start-windows">Quick start</a> ·
   <a href="#build">Build</a> ·
@@ -38,7 +36,7 @@
 Upstream Basalt targets Blackwell (sm_120) only. Lapilli is for V100 cards only (sm_70): for a Blackwell card, use Basalt. One
 `basalt.exe` runs seven of Basalt's nine model families on V100 cards, and fine-tunes of them made with Basalt's own converter;
 the server keeps Basalt's OpenAI and Anthropic APIs and serves the Lapilli page at `/` (Basalt's dashboard moves to
-`/dashboard`). The page's **Images** tab draws, edits and films, with sound, through
+`/dashboard`). The page's **Images** tab (a framed landscape) draws, edits and films, with sound, through
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server`, on the same cards. And you can talk to
 the model and hear it answer ([The voice](#the-voice)).
 
@@ -47,38 +45,38 @@ the model and hear it answer ([The voice](#the-voice)).
 <p align="center"><img src="docs/img/lapilli-chat.png" alt="The Lapilli chat page: a question, the collapsed reasoning and the formatted answer with its table" width="860"></p>
 <p align="center"><img src="docs/img/lapilli-images.png" alt="The Images tab: a picture made by Qwen Image 2.1 Turbo from a prompt" width="390">&nbsp;&nbsp;<img src="docs/img/lapilli-video.png" alt="The Images tab with LTX-2.3 Video: a video with its sound, ready to play" width="462"></p>
 <p align="center"><img src="docs/img/lapilli-monitor.png" alt="The Monitor while the model writes: its status, the writing speed, both V100s and the CPU" width="600">&nbsp;&nbsp;<img src="docs/img/lapilli-phone.png" alt="The chat page on a phone" width="178"></p>
-<p align="center"><img src="docs/img/lapilli-about.png" alt="About: the page's settings with Keep conversations and images on the server turned on, and what the server keeps" width="600"></p>
-<p align="center"><img src="docs/img/lapilli-settings.png" alt="The Engine settings card of the Flash-Next: the context length, the image input, the drafts and the same text every time, kept for each model" width="600"></p>
+<p align="center"><img src="docs/img/lapilli-about.png" alt="The About window: the page's settings with Keep conversations and images on the server turned on, and what the server keeps" width="860"></p>
+<p align="center"><img src="docs/img/lapilli-settings.png" alt="The Engine settings section of the Flash-Next: the context length, the image input, the drafts and the same text every time, kept for each model" width="600"></p>
 <p align="center"><img src="docs/img/lapilli-experts.png" alt="The Experts tab: all 24,576 experts of the Flash-Next, by where they are kept and how much they are used" width="860"></p>
 <p align="center"><sub>The chat page and the same page on a phone, with Qwen3.8-Flash-Next on two V100s; a picture made by Qwen Image
-2.1 Turbo and a video with its sound made by LTX-2.3, in the Images tab; the Monitor and the Experts tab, all 24,576 experts of
-the Flash-Next, while it writes code; About, with the conversations and the images kept on the server; the Flash-Next's Engine
-settings card. Screenshots of this build. The page is in English or in French (About, <b>Page settings</b>).</sub></p>
+2.1 Turbo and a video with its sound made by LTX-2.3, in the Images tab; the Monitor (the tab with a pulse line) and the Experts tab
+(three hexagons), all 24,576 experts of the Flash-Next, while it writes code; the About window (the ⓘ button at the end of the
+tabs), with the conversations and the images kept on the server; the Flash-Next's Engine settings. Screenshots of this build. The
+page is in English or in French (About, <b>Page settings</b>).</sub></p>
 
-> Based on Basalt 0.6.2 and the 663 upstream commits after it (`main` at `84cc024c`, December 5, 2026).
+> Based on Basalt 0.7.3 (`fc721dec`, December 10, 2026) and 57 of its later commits (up to `aaec0942`, December 14, 2026).
 > Provided as is, without support (see [Support](#support)).
 
 ## The models
 
 | | GPUs | Pack | Writing speed | Prompt reading | Quality against BF16 |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 45.4 GB, the official pack, or its GPTQ version (see below) | **142** tokens/s with its drafter on a conversation, 180 on structured output | 2,826 tokens/s at 4K, 3,201 at 16K, 3,179 at 32K | KLD 0.08935, same top-1 92.80% (its conversation suite); GPTQ: 0.07026, 93.70% |
-| **Qwen3.6-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 22.6 GB, the official pack | **279** tokens/s with its drafter on a conversation, 496 on structured output | 6,151 tokens/s at 4K, 5,362 at 16K, 4,522 at 32K | KLD 0.01220, same top-1 96.77% (its conversation suite) |
-| **Qwen3.8-27B**<br><sub>dense, NVFP4</sub> | **1 × V100** | 21 GB, the official pack | **86** tokens/s with its drafters on a conversation, 237 on structured output | 1,208 tokens/s at 16K, 1,086 at 32K | KLD 0.02280, same top-1 93.32% |
-| **Inkling 2 Mini**<br><sub>26B mixture of experts</sub> | **1 × V100** | 19.7 GB, the official `DQ8` pack | **137** tokens/s with its DSpark drafter on a conversation, 264 on structured output; **149** and 259 with DFlash 2 | 2,890 tokens/s at 16K, 2,570 at 32K | KLD 0.00290, same top-1 97.82% |
-| **DaisyRose-27B**<br><sub>a fine-tune of the 27B</sub> | **1 × V100** | 23.7 GB, converted (see below) | **89** tokens/s with its drafter on a conversation, 208 on structured output | 1,196 tokens/s at 16K, 1,085 at 32K | KLD 0.02475, same top-1 92.31% |
-| **Gemma 4 26B A4B**<br><sub>mixture of experts, image input</sub> | **1 × V100** | 18.4 GB, the official pack | **220** tokens/s with its drafter on a conversation, 352 on structured output | 3,918 tokens/s at 16K, 3,234 at 32K | KLD 0.03057, same top-1 96.17% (its conversation suite) |
-| **DeepSeek-V4.1-Flash Coder**<br><sub>192 experts, IQ2_XXS</sub> | 2 × V100 | 192 GB, converted (see below) | **96** tokens/s on code, 62 on prose, with its DSpark drafter | | no BF16 reference for this pack ([see below](#measured-details)) |
-| **Qwen3.8-Flash-Next**<br><sub>mixture of experts</sub> | 2 × V100 | 115 GB, `UD-Q4_K_XL` | **136** tokens/s on a long answer with reasoning, 101 on a short one | 1,201 tokens/s at 4K, 1,453 at 16K | KLD 0.04963, same top-1 92.68% |
-| **Tinfield-1**<br><sub>a fine-tune of the Flash-Next</sub> | 2 × V100 | 115 GB, converted (see below) | **138** tokens/s on a long answer with reasoning, 99 on a short one | 1,200 tokens/s at 4K, 1,452 at 16K | against the Flash-Next's BF16: KLD 0.04923, same top-1 92.68% |
-| **Hy4-flash**<br><sub>220B, 12B active</sub> | 2 × V100 | 159 GB, the official pack | **83** tokens/s on a long answer with reasoning, 92 on code | 826 tokens/s at 16K | KLD 0.20857, same top-1 86.36% |
+| **Qwen4-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 45.4 GB, the official pack, or its GPTQ version (see below) | **147** tokens/s with its drafter on a conversation, 186 on structured output | 5,165 tokens/s at 4K, 5,077 at 16K, 4,963 at 32K | KLD 0.08923, same top-1 92.85% (its conversation suite); GPTQ: 0.07022, 93.68% |
+| **Qwen3.6-35B-A3B**<br><sub>35B mixture of experts, 3B active</sub> | **1 × V100** | 22.6 GB, the official pack | **303** tokens/s with its drafter on a conversation, 496 on structured output | 7,059 tokens/s at 4K, 6,113 at 16K, 5,063 at 32K | KLD 0.01218, same top-1 96.79% (its conversation suite) |
+| **Qwen3.8-27B**<br><sub>dense, NVFP4</sub> | **1 × V100** | 21 GB, the official pack | **93** tokens/s with its drafters on a conversation, 234 on structured output | 1,351 tokens/s at 4K, 1,232 at 16K, 1,102 at 32K | KLD 0.02286, same top-1 93.45% |
+| **Inkling 2 Mini**<br><sub>26B mixture of experts</sub> | **1 × V100** | 19.7 GB, the official `DQ8` pack | **137** tokens/s with its DSpark drafter on a conversation, 262 on structured output; **149** and 259 with DFlash 2 | 3,038 tokens/s at 4K, 2,707 at 16K, 2,448 at 32K | KLD 0.00290, same top-1 97.82% |
+| **DaisyRose-27B**<br><sub>a fine-tune of the 27B</sub> | **1 × V100** | 23.7 GB, converted (see below) | **73** tokens/s with its drafter on a conversation, 204 on structured output | 1,360 tokens/s at 4K, 1,236 at 16K, 1,101 at 32K | KLD 0.02474, same top-1 92.24% |
+| **Gemma 4 26B A4B**<br><sub>mixture of experts, image input</sub> | **1 × V100** | 18.4 GB, the official pack | **221** tokens/s with its drafter on a conversation, 351 on structured output | 4,596 tokens/s at 4K, 3,880 at 16K, 3,202 at 32K | KLD 0.03057, same top-1 96.17% (its conversation suite) |
+| **DeepSeek-V4.1-Flash Coder**<br><sub>192 experts, IQ2_XXS</sub> | 2 × V100 | 192 GB, converted (see below) | **96** tokens/s on code, 64 on prose, with its DSpark drafter | 532 tokens/s at 4K | no BF16 reference for this pack ([see below](#measured-details)) |
+| **Qwen3.8-Flash-Next**<br><sub>mixture of experts</sub> | 2 × V100 | 115 GB, `UD-Q4_K_XL` | **145** tokens/s on a long answer with reasoning, 103 on a short one | 2,980 tokens/s at 4K, 3,524 at 16K, 3,432 at 32K | KLD 0.04945, same top-1 92.75% |
+| **Tinfield-1**<br><sub>a fine-tune of the Flash-Next</sub> | 2 × V100 | 115 GB, converted (see below) | **147** tokens/s on a long answer with reasoning, 103 on a short one | 2,993 tokens/s at 4K, 3,529 at 16K, 3,437 at 32K | against the Flash-Next's BF16: KLD 0.04867, same top-1 92.82% |
+| **Hy4-flash**<br><sub>220B, 12B active</sub> | 2 × V100 | 159 GB, the official pack | **81** tokens/s on a long answer with reasoning, 90 on code | 502 tokens/s at 4K, 844 at 16K | KLD 0.21097, same top-1 86.20% |
 
 Measured on one machine: 2 × V100-SXM2 32 GB at their default 300 W power limit (on PCIe 3.0 x16 and x4 links, peer-to-peer
 off: see below), Intel Core i9-14900K, 96 GB of RAM, Windows 10, CUDA 12.6, NVIDIA driver 561.17, the packs on an NVMe SSD.
-Measured from December 7 to 9, 2026, with the build from this repository, one model after the other through whole nights, in
-two sessions where v0.11 ran beside it in alternation (the order turned for the second): each figure is the mean of the two
-sessions, and v0.11's figures of the same nights are on the [benchmarks page](docs/benchmarks.md#against-v011). Speeds
-measured through the server are the median of three runs; `basalt-bench`'s are its mean of three runs. Quality is Basalt's
+Measured from December 19 to 21, 2026, with the build from this repository, one model after the other, in two sessions where v0.14 ran beside it in
+alternation (the order turned for the second): each figure is the mean of the two sessions, and v0.14's figures of the same
+nights are on the [benchmarks page](docs/benchmarks.md#against-v014). Speeds measured through the server are the median of three runs; `basalt-bench`'s are its mean of three runs. Quality is Basalt's
 own gate (`basalt-bench --kld 100`: 100 chunks through the decode path, against the BF16 reference; for Qwen4-35B-A3B,
 Qwen3.6-35B-A3B and Gemma 4, `--quality` on upstream's suite of 417 conversations). Tinfield-1 has no BF16 reference of its
 own: against the Flash-Next's, its figure measures how far it is from the Flash-Next in BF16, its fine-tuning included.
@@ -89,8 +87,8 @@ own: against the Flash-Next's, its figure measures how far it is from the Flash-
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench/a3b-writing-dark.svg"><img src="docs/assets/bench/a3b-writing-light.svg" alt="Qwen3.6-35B-A3B on one V100: writing speed on eight prompts, Lapilli v0.11 against llama.cpp at 250 W and against NInfer's published figures at 200 W" width="860"></picture></p>
 
 Solid bars were measured here, on the same card, with the same client and the same prompts; hatched bars are another
-project's own published figures. The comparison with other engines was measured with v0.11, and v0.12 runs that model at
-v0.11's speed or faster ([against v0.11](docs/benchmarks.md#against-v011)). **[All the charts, their tables, their data and
+project's own published figures. The comparison with other engines was measured with v0.11; v0.16 against v0.14, model by
+model: [against v0.14](docs/benchmarks.md#against-v014). **[All the charts, their tables, their data and
 their conditions](docs/benchmarks.md)**, the prompts where another engine is ahead among them · **[How Lapilli runs on a
 V100](docs/v100.md)**: what replaces what Blackwell has, what each part brought and what did not help.
 
@@ -169,7 +167,7 @@ does. Off, the default, the voice runs nothing.
   then goes over plain requests, by itself.
 - **For your own programs**: OpenAI's `/v1/audio/transcriptions` and `/v1/audio/speech`.
 
-<p align="center"><img src="docs/img/voice/install.png" alt="The Voice card in About: 1, its switch; 2, the licenses to accept; 3, the download; below, the language you speak" width="600">&nbsp;&nbsp;<img src="docs/img/voice/phone.png" alt="A spoken conversation on a phone" width="167"></p>
+<p align="center"><img src="docs/img/voice/install.png" alt="The Voice section of the About window: 1, its switch; 2, the licenses to accept; 3, the download; below, the language you speak" width="600">&nbsp;&nbsp;<img src="docs/img/voice/phone.png" alt="A spoken conversation on a phone" width="167"></p>
 
 About, **Voice**, turns it on and downloads what it needs: 1.0 GB for one language, and 2.1 GB more for the large ear. Everything
 else, and what each part was measured at: [docs/voice.md](docs/voice.md).
@@ -187,7 +185,7 @@ packs can share one server: list them in a config file and switch between them i
 that the server does not have, builds those that have no ready pack, and adds them to its list without a restart: see
 [Downloading models from the page](docs/configuration/models.md#downloading-models-from-the-page).
 
-<p align="center"><img src="docs/img/lapilli-downloads.png" alt="The Models card in About: the model this server has, and the ones it can download, each with its size and the V100s it was measured on" width="600"></p>
+<p align="center"><img src="docs/img/lapilli-downloads.png" alt="The Models section of the About window: the model this server has, and the ones it can download, each with its size and the V100s it was measured on" width="600"></p>
 
 ### Qwen4-35B-A3B, on one V100
 
@@ -204,10 +202,14 @@ Two packs of the same model, at the same speed. Pick one:
   token as the full model 93.7% of the time against 92.8%. It writes and reads at the speed of the first one. About,
   **Models**, builds it from the first pack and about 18 GB of the newer one.
 
+About, **Models**, also builds **Qwen4-35B-A3B, DFlash 2**, the same pack with RadixArk's DFlash 2 block drafter added, and starts it with that drafter:
+JSON is written much faster, prose a little slower ([What's new in v0.16](#whats-new-in-v016)).
+
 Basalt's newest pack for this model (revision `1b307022` and later) also changes its other weights to formats this release
 does not read (int8 dense layers and head, FP8 hyper-connections): use the revisions below.
 
-- **Pack**: `Qwen4-35B-A3B-NVFP4.basalt`, 45.4 GB: the official Basalt pack, revision `48ac2749`
+- **Pack**: `Qwen4-35B-A3B-NVFP4.basalt`, 45.4 GB: the official Basalt pack, revision `48ac2749`. Its figures here were measured
+  with its first upload (`c0bba5d2`): the same weights; only the license text embedded in its metadata differs.
 - **Download**: [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (revision `48ac2749`) ·
   [direct
   link](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/48ac27498ea36dbcc56db55fe96eba6b4b05626a/Qwen4-35B-A3B-NVFP4.basalt)
@@ -456,30 +458,57 @@ which leaves fewer experts on the card and slows writing by about a third.
 
 ## Measured details
 
-The figures below are v0.12's, measured from December 7 to 9, 2026 (the conditions are under [The models](#the-models));
-"v0.11" is v0.11 measured the same nights, in alternation. More prompts, other lengths, other power limits and other
-engines: [Benchmarks](docs/benchmarks.md).
+The figures below are v0.16's, measured from December 19 to 21, 2026 (the conditions are under [The models](#the-models)); "v0.14" is v0.14
+measured the same nights, in alternation. More prompts, other lengths, other power limits and other engines:
+[Benchmarks](docs/benchmarks.md).
+
+A writing speed depends on the text written: a drafter guesses some texts better than others. On one card a release writes
+the same text run after run, but v0.16 and v0.14 do not always write the same one: for Qwen3.8-27B and DaisyRose-27B in
+conversation and prose, for Qwen3.6-35B-A3B in prose and perhaps in conversation. There the gap between their two rows, up to
+15% either way, comes with a change of text, and these runs cannot tell what the engine adds to it. On two cards the text
+changes from run to run (see the Flash-Next and Tinfield-1).
 
 <details>
 <summary><b>Qwen4-35B-A3B on one V100</b></summary>
 
 The whole model is on one card, its NVFP4 experts decoded as they are read and its n-gram table read from the pack at every
-token. Its drafter is the model's own MTP layer. Two packs, the same engine: the official one and its GPTQ version.
+token. Its drafter is the model's own MTP layer, which picks its token from an index of the whole head. Two packs, the same
+engine: the official one and its GPTQ version.
 
 | Against BF16 (upstream's suite of 417 conversations) | Mean KLD | Same top-1 token |
 |---|---|---|
-| The official pack | 0.08935 | 92.80% |
-| Its GPTQ version | 0.07026 | 93.70% |
+| The official pack | 0.08923 | 92.85% |
+| Its GPTQ version | 0.07022 | 93.68% |
 
 | Writing (`basalt-bench -t conv,struct,prose`, seed 7) | conversation | structured | prose |
 |---|---|---|---|
-| The official pack, its MTP drafter (the default) | 142 | 180 | 131 |
-| Its GPTQ version | 140 | 184 | 133 |
+| The official pack, its MTP drafter (the default) | 147 | 186 | 135 |
+| The official pack, v0.14, the same nights | 142 | 180 | 131 |
+| Its GPTQ version | 145 | 187 | 136 |
 
 | Prompt reading, tokens/s | 4K | 16K | 32K |
 |---|---|---|---|
-| The official pack | 2,826 | 3,201 | 3,179 |
-| Its GPTQ version | 2,835 | 3,203 | 3,180 |
+| The official pack | 5,165 | 5,077 | 4,963 |
+| The official pack, v0.14, the same nights | 2,945 | 3,197 | 3,165 |
+| Its GPTQ version | 5,170 | 5,079 | 4,979 |
+| The official pack on two cards (`--gpu 0,1`, which v0.14 refuses) | 4,741 | 5,079 | 4,917 |
+
+| A message through the server, first word | 200 tokens | 400 | 1,500 | 12,000 |
+|---|---|---|---|---|
+| v0.16 | 0.13 s | 0.18 s | 0.40 s | 2.66 s |
+| v0.14, the same nights | 0.29 s | 0.39 s | 0.78 s | 4.13 s |
+
+The official pack with RadixArk's DFlash 2 drafter added, the same engine:
+
+| Writing (`basalt-bench -t conv,struct,prose`, seed 7) | conversation | structured | prose |
+|---|---|---|---|
+| Its MTP drafter (the default on a V100) | 147 | 186 | 135 |
+| `--drafter dflash2` | 151 | 298 | 128 |
+
+| Prompt reading, tokens/s | 4K | 16K | 32K |
+|---|---|---|---|
+| Its MTP drafter | 5,170 | 5,086 | 4,976 |
+| `--drafter dflash2` | 4,815 | 5,023 | 4,960 |
 
 </details>
 
@@ -493,19 +522,24 @@ index of the whole head.
 
 | | Lapilli, 1 × V100 | Basalt's figures on an RTX 5090 |
 |---|---|---|
-| Mean KLD (upstream's suite of 417 conversations) | 0.01220 | 0.0119 |
-| Same top-1 token | 96.77% | 96.82% |
+| Mean KLD (upstream's suite of 417 conversations) | 0.01218 | 0.0119 |
+| Same top-1 token | 96.79% | 96.82% |
 
 | Writing (`basalt-bench -t conv,struct,prose`, seed 7) | conversation | structured | prose |
 |---|---|---|---|
-| v0.12, its MTP drafter (the default) | 279 | 496 | 260 |
-| v0.11, the same nights | 278 | 496 | 261 |
-| Without a drafter (`--spec 0`) | 144 | 141 | 144 |
+| v0.16, its MTP drafter (the default) | 303 | 496 | 256 |
+| v0.14, the same nights | 278 | 497 | 259 |
+| Without a drafter (`--spec 0`) | 143 | 139 | 143 |
 
-| Prompt reading, tokens/s | 4K | 16K | 32K | 64K |
+| Prompt reading, tokens/s | 4K | 16K | 32K |
+|---|---|---|---|
+| v0.16 | 7,059 | 6,113 | 5,063 |
+| v0.14, the same nights | 6,468 | 5,626 | 4,705 |
+
+| A message through the server, first word | 200 tokens | 400 | 1,500 | 12,000 |
 |---|---|---|---|---|
-| v0.12 | 6,151 | 5,362 | 4,522 | 3,430 |
-| v0.11, the same nights | 6,190 | 5,367 | 4,537 | 3,434 |
+| v0.16 | 0.10 s | 0.11 s | 0.25 s | 1.79 s |
+| v0.14, the same nights | 0.13 s | 0.15 s | 0.28 s | 1.91 s |
 
 </details>
 
@@ -514,27 +548,33 @@ index of the whole head.
 
 A V100 has neither FP4 nor FP8 tensor cores. At load, the pack's NVFP4 planes become ggml's NVFP4 blocks in place and the
 FP8 head becomes Q8_0; the products run on the dp4a path and, for prompts and for windows of five rows or more, on Volta's
-own tensor cores. A prompt's products decode the NVFP4 weights to FP16 in slices (exactly) and run as FP16 products on the
-tensor cores, with one fixed algorithm, so that a row's result does not depend on the chunk's size; that route is taken
-where it takes less time than the integer one (`BASALT_DENSE_HGEMM=0` turns it off). A window's tensor-core products give
+own tensor cores. A prompt's products read the NVFP4 blocks where they are and turn them into FP16 on their way to the tensor
+cores, up to about a thousand tokens at a time; past that, the weights are decoded to FP16 in slices first (exactly), with one
+fixed algorithm. Both give a row the same bits, whatever the chunk's size (`BASALT_DENSE_DIRECT=0` turns the first off,
+`BASALT_DENSE_HGEMM=0` the second). A window's tensor-core products give
 the bits of the dp4a ones. The activations stay in 8 bits on the dp4a path, where Blackwell rounds them to 4.
 
 | | Lapilli, 1 × V100 | Basalt's figures on an RTX 5090 (int8 cache) |
 |---|---|---|
-| Perplexity (BF16: 6.7411) | 6.8298 | 6.826 |
-| Mean KLD | 0.02280 | 0.0259 |
-| Same top-1 token | 93.32% | 92.89% |
+| Perplexity (BF16: 6.7411) | 6.8294 | 6.826 |
+| Mean KLD | 0.02286 | 0.0259 |
+| Same top-1 token | 93.45% | 92.89% |
 
 | Writing (`basalt-bench -t conv,struct,prose`, seed 7) | conversation | structured | prose |
 |---|---|---|---|
-| v0.12, its two drafters (the default) | 86 | 237 | 76 |
-| v0.11, the same nights | 84 | 235 | 75 |
-| Without a drafter (`--spec 0`) | 40 | 39 | 39 |
+| v0.16, its two drafters (the default) | 93 | 234 | 72 |
+| v0.14, the same nights | 81 | 234 | 74 |
+| Without a drafter (`--spec 0`) | 39 | 39 | 39 |
 
-| Prompt reading, tokens/s | 16K | 32K | 64K |
+| Prompt reading, tokens/s | 4K | 16K | 32K |
 |---|---|---|---|
-| v0.12 | 1,208 | 1,086 | 902 |
-| v0.11, the same nights | 1,208 | 1,085 | 902 |
+| v0.16 | 1,351 | 1,232 | 1,102 |
+| v0.14, the same nights | 1,281 | 1,182 | 1,073 |
+
+| A message through the server, first word | 200 tokens | 400 | 1,500 | 12,000 |
+|---|---|---|---|---|
+| v0.16 | 0.27 s | 0.40 s | 1.13 s | 9.24 s |
+| v0.14, the same nights | 0.37 s | 0.51 s | 1.18 s | 9.54 s |
 
 Tokens/s, in tokens of the answer.
 
@@ -551,14 +591,18 @@ Tokens/s, in tokens of the answer.
 
 | Writing (`basalt-bench -t conv,struct,prose`, seed 7) | conversation | structured | prose |
 |---|---|---|---|
-| v0.12, the pack's DSpark drafter (the default) | 137 | 264 | 118 |
-| v0.12, the DFlash 2 drafter | 149 | 259 | 139 |
-| v0.11, the same nights (DSpark) | 138 | 264 | 119 |
-| v0.11, the same nights (DFlash 2) | 149 | 260 | 139 |
-| Without a drafter (`--spec 0`) | 106 | 102 | 105 |
+| v0.16, the pack's DSpark drafter (the default) | 137 | 262 | 118 |
+| v0.16, the DFlash 2 drafter | 149 | 259 | 138 |
+| v0.14, the same nights (DSpark) | 138 | 265 | 118 |
+| v0.14, the same nights (DFlash 2) | 150 | 260 | 138 |
+| Without a drafter (`--spec 0`) | 106 | 102 | 106 |
 
-Prompt reading: 2,890 tokens/s at 16K tokens, 2,570 at 32K (v0.11, the same nights: 2,889 and 2,569): its attention, its
-experts and its 8-bit projections on Volta's tensor cores, its loop controllers in FP32. On V100 the experts' L2 read-ahead,
+| Prompt reading, tokens/s | 4K | 16K | 32K |
+|---|---|---|---|
+| v0.16 | 3,038 | 2,707 | 2,448 |
+| v0.14, the same nights | 3,005 | 2,693 | 2,439 |
+
+A prompt runs its attention, its experts and its 8-bit projections on Volta's tensor cores, its loop controllers in FP32. On V100 the experts' L2 read-ahead,
 made for Blackwell's large L2, is off.
 
 </details>
@@ -568,13 +612,18 @@ made for Blackwell's large L2, is off.
 
 | | DaisyRose-27B | Qwen3.8-27B, same runs |
 |---|---|---|
-| Perplexity (its own BF16: 6.7646) | 6.8337 | 6.8298 |
-| Mean KLD | 0.02475 | 0.02280 |
-| Same top-1 token | 92.31% | 93.32% |
-| Writing with the drafter, conversation / structured / prose | 89 / 208 / 60 | 86 / 237 / 76 |
-| The same, v0.11, the same nights | 88 / 206 / 60 | 84 / 235 / 75 |
-| Prompt reading at 16K / 32K | 1,196 / 1,085 | 1,208 / 1,086 |
-| The same, v0.11, the same nights | 1,206 / 1,086 | 1,208 / 1,085 |
+| Perplexity (its own BF16: 6.7646) | 6.8338 | 6.8294 |
+| Mean KLD | 0.02474 | 0.02286 |
+| Same top-1 token | 92.24% | 93.45% |
+| Writing with the drafter, conversation / structured / prose | 73 / 204 / 60 | 93 / 234 / 72 |
+| The same, v0.14, the same nights | 82 / 204 / 59 | 81 / 234 / 74 |
+| Prompt reading at 4K / 16K / 32K | 1,360 / 1,236 / 1,101 | 1,351 / 1,232 / 1,102 |
+| The same, v0.14, the same nights | 1,282 / 1,183 / 1,066 | 1,281 / 1,182 / 1,073 |
+
+| A message through the server, first word | 200 tokens | 400 | 1,500 | 12,000 |
+|---|---|---|---|---|
+| v0.16 | 0.27 s | 0.40 s | 1.13 s | 9.18 s |
+| v0.14, the same nights | 0.37 s | 0.51 s | 1.19 s | 9.55 s |
 
 </details>
 
@@ -587,17 +636,18 @@ Volta's tensor cores. Measured on one card, with its fp16 cache (the default).
 
 | Writing (`basalt-bench -t conv,struct,prose`, seed 7) | conversation | structured | prose |
 |---|---|---|---|
-| v0.12, with its drafter (the default) | 220 | 352 | 173 |
-| v0.11, the same nights | 220 | 351 | 173 |
-| v0.12, without a drafter (`--spec 0`) | 115 | 110 | 116 |
+| v0.16, with its drafter (the default) | 221 | 351 | 174 |
+| v0.14, the same nights | 221 | 352 | 174 |
+| Without a drafter (`--spec 0`) | 114 | 109 | 115 |
 
-| Prompt reading, tokens/s | 1K | 4K | 16K | 32K |
-|---|---|---|---|---|
-| v0.12 | 4,521 | 4,631 | 3,918 | 3,234 |
-| v0.11, the same nights | 4,501 | 4,476 | 3,918 | 3,231 |
+| Prompt reading, tokens/s | 4K | 16K | 32K |
+|---|---|---|---|
+| v0.16 | 4,596 | 3,880 | 3,202 |
+| v0.14, the same nights | 4,592 | 3,874 | 3,192 |
+
 
 Against its BF16 on upstream's conversation suite (417 conversations, `--quality`): KLD 0.03057 ± 0.0015, same top-1 token
-96.17% (v0.11: 0.03057, 96.17%; Basalt on an RTX 5090: 0.0293, 96.25%). Its window products are checked on a V100 against
+96.17% (v0.14: 0.03057, 96.17%; Basalt on an RTX 5090: 0.0293, 96.25%). Its window products are checked on a V100 against
 double precision (`q8_blocks_window_test`), each row of a window of 16 giving the same bits as alone.
 
 </details>
@@ -606,13 +656,17 @@ double precision (`q8_blocks_window_test`), each row of a window of 16 giving th
 <summary><b>DeepSeek-V4.1-Flash Coder on two V100s</b></summary>
 
 Writing, greedy, through the server (the median of three runs after a warm-up): 96 tokens/s on code (a complete Python
-class, 512 tokens), 62 on prose (256 tokens), with the DSpark drafter (v0.11, the same nights: 99 and 64; its experts move
-as a conversation goes, and a speed with them by 4% from one run to the next). Over twelve prompts, two answers each, in six
-rounds against v0.11: -0.34% (-0.54% and -0.14% depending on which ran first).
+class, 512 tokens), 64 on prose (256 tokens), with the DSpark drafter, both about the same as v0.14, the same
+nights. Its experts move as a conversation goes, and its text and its speed with them, from one run to the next. Over twelve texts written one at a time against v0.14: +10.2%.
+
+| Prompt reading through the server | 330 tokens | 1,500 | 5,700 |
+|---|---|---|---|
+| v0.16 | 2.3 s | 4.8 s | 9.4 s |
+| v0.14, the same nights | 2.4 s | 6.1 s | 12.3 s |
 
 There is no BF16 reference for this pack. Against the one of the full DeepSeek-V4.1-Flash (384 experts, Basalt's
-`dsv41-bf16-base.kld`, base PPL 2.7314), it scores PPL 5.4213, KLD 0.85408 and the same top-1 token 70.29% over the 100
-chunks of wikitext-2 (v0.6: 5.4196, 0.85367 and 70.27%). These figures measure what half of the experts removed and IQ2_XXS
+`dsv41-bf16-base.kld`, base PPL 2.7314), it scores PPL 5.4274, KLD 0.85421 and the same top-1 token 70.37% over the 100
+chunks of wikitext-2 (v0.12: 5.4213, 0.85408 and 70.29%). These figures measure what half of the experts removed and IQ2_XXS
 cost together on prose, not the pack's own error: the pack is made for code.
 
 This model keeps a faster V100 layout for its Q5_K products, on by default for it alone: with it a row's bits depend on
@@ -626,24 +680,28 @@ the width of its window, but its text already depends on where its experts live 
 
 | | Flash-Next | Tinfield-1 | Basalt's published figures for the Flash-Next pack (RTX 5090) |
 |---|---|---|---|
-| Perplexity (the Flash-Next's BF16: 3.2733) | 3.3224 | 3.2144 | 3.321 |
-| Mean KLD, against the Flash-Next's BF16 | 0.04963 | 0.04923 | 0.0496 |
-| Same top-1 token | 92.68% | 92.68% | 92.63% |
+| Perplexity (the Flash-Next's BF16: 3.2733) | 3.3234 | 3.2170 | 3.321 |
+| Mean KLD, against the Flash-Next's BF16 | 0.04945 | 0.04867 | 0.0496 |
+| Same top-1 token | 92.75% | 92.82% | 92.63% |
 
-v0.11, run again the same night with the same command: KLD 0.04900 and 0.04850, the same top-1 token 92.67% and 92.62%.
-v0.12 computes these two models a little differently: of the 25,500 tokens scored, 3 and 2 come out identical to the bit.
-Token by token, its mean KLD differs from v0.11's by +0.00063 ± 0.00056 and +0.00073 ± 0.00042, its same top-1 token by
-+0.00 ± 0.11 and +0.05 ± 0.11 points (one standard error, from the spread between the 100 chunks).
+v0.14, run again the same night with the same command: KLD 0.04963 and 0.04923, the same top-1 token 92.68% and 92.68%.
 
-| | Flash-Next, v0.12 | v0.11, the same nights | Tinfield-1, v0.12 | v0.11, the same nights |
+| Tokens/s | Flash-Next, v0.16 | v0.14, the same nights | Tinfield-1, v0.16 | v0.14, the same nights |
 |---|---|---|---|---|
-| Writing, short answer (256 tokens, temperature 0) | 101 tokens/s | 100 | 99 tokens/s | 103 |
-| Writing, long answer with reasoning (1,500 tokens) | 136 tokens/s | 135 | 138 tokens/s | 138 |
-| Prompt reading, ~4,200 / ~16,000 tokens | 1,201 / 1,453 | 1,196 / 1,449 | 1,200 / 1,452 | 1,197 / 1,448 |
+| Writing, short answer (256 tokens, temperature 0) | 103 | 102 | 103 | 97 |
+| Writing, long answer with reasoning (1,500 tokens) | 145 | 135 | 147 | 138 |
+| Writing, conversation / structured / prose (`basalt-bench`) | 102 / 200 / 95 | 95 / 185 / 91 | 102 / 199 / 93 | 95 / 186 / 90 |
+| Prompt reading at 4K / 16K / 32K | 2,980 / 3,524 / 3,432 | 1,262 / 1,548 / 1,575 | 2,993 / 3,529 / 3,437 | 1,258 / 1,547 / 1,571 |
 
-One prompt run three times says little on two cards: there the text itself can change with the place of the experts, and one
-release can write, three times, a text its drafter guesses less well than the other's. Over 24 answers in six rounds against
-v0.11: Tinfield-1 +2.2%, the Flash-Next +1.3%.
+| A message through the server, first word | 200 tokens | 400 | 1,500 | 12,000 |
+|---|---|---|---|---|
+| v0.16 | 0.22 s | 0.32 s | 0.69 s | 3.57 s |
+| v0.14, the same nights | 0.48 s | 0.70 s | 1.40 s | 7.75 s |
+
+A single prompt says little on two cards: there the text itself changes from one run to the next, even at temperature 0, with
+the place of the experts, and the speed with it. Between two runs of one release, the same night: up to 7% on the short and the
+long answer, 10% in conversation, 6% in prose; structured output keeps its length, and its speed within 2%. Over twelve texts written one at a time
+against v0.14: Tinfield-1 +17.4%, the Flash-Next +19.2%.
 
 </details>
 
@@ -652,31 +710,28 @@ v0.11: Tinfield-1 +2.2%, the Flash-Next +1.3%.
 
 | | Lapilli, 2 × V100 | Basalt's figures (RTX 5090 and RTX 5060 Ti) |
 |---|---|---|
-| Mean KLD | 0.20857 | 0.201 |
-| Same top-1 token | 86.36% | 86.09% |
+| Mean KLD | 0.21097 | 0.201 |
+| Same top-1 token | 86.20% | 86.09% |
 
-v0.11, run again the same night with the same command and the same reserve: KLD 0.21165, the same top-1 token 86.11%. Token
-by token, v0.12's mean KLD differs by -0.00308 ± 0.00370, its same top-1 token by +0.25 ± 0.16 points.
+v0.14, run again the same night with the same command and the same reserve: KLD 0.20848, the same top-1 token 86.20%.
 
-NVFP4 costs this model more than the others, on Blackwell as here. Writing: 83 tokens/s on a long answer with reasoning
-(1,500 tokens), 92 on code (a complete Python class, 512 tokens); prompt reading 636 tokens/s at 4K, 826 at 16K (v0.11, the
-same nights: 79 and 75 in writing, 633 and 819 in reading). Over twelve prompts in two sessions against v0.11: text -0.3%,
-code +10.7%, structured output +0.3%, +3.4% in all. Its first card keeps 141 of the 512 experts of each layer, as in v0.11:
-its reserve is 856 MiB. Upstream now uses 0.15 GiB less VRAM elsewhere; a 142nd expert would write 0.9% and 1.3% faster over
-the same twelve prompts, but would take 12 to 18 ms more to copy per long prompt. Its prompt attention (MLA) runs on Volta's
+NVFP4 costs this model more than the others, on Blackwell as here. Writing: 81 tokens/s on a long answer with reasoning
+(1,500 tokens), 90 on code (a complete Python class, 512 tokens), about the same as v0.14, the same nights (its text changes
+from one run to the next, and its speed with it); prompt reading 502 tokens/s at 4K, 844 at 16K (502 and 800
+with v0.14). Over twelve texts written one at a time: about the same speed as v0.14. Its first card keeps 141 of the 512 experts of each layer: its reserve is 856 MiB. Its prompt attention (MLA) runs on Volta's
 tensor cores (WMMA); the second card's expert rows are summed for each token in FP16 before they cross the bus.
 
 </details>
 
-On one V100, 156 of the 197 GPU parity tests pass and 31 are skipped: they test paths a V100 does not take and say so
+On one V100, 184 of the 229 GPU parity tests pass and 45 are skipped: they test paths a V100 does not take and say so
 (Blackwell's and Hopper's kernels: FP8, FP4, TMA, block-scaled tensor cores; thread-block clusters; int8 tensor cores; a
 fused read the V100 does not run; the caches it refuses), or want a model pack or a second card the run did not give them,
-or the driver's virtual memory management. 10 fail (9 in v0.11): five fingerprints recorded on Blackwell, whose bits add in
-another order on Volta (their numerical checks pass); three of upstream's tolerances, tighter than the V100 paths (by at
-most 6 × 10⁻⁵); one difference on a V100: the GDN mixer split between two cards, wrong in some cases and never taken with
-two cards alike; and upstream's new check that a prompt's products give the same bits at every chunk width
-(`prefill_width_test`): on a V100 one of its four shapes, 640 × 2560, has no cuBLAS algorithm valid at every width, so it
-keeps cuBLAS's choice at each width, as every shape did before. For the models of one card, every row of a product gives the
+or the driver's virtual memory management. 0 fail (10 in v0.14). Those ten were fingerprints recorded on Blackwell, whose
+bits add in another order on Volta (the V100's own fingerprints are now kept beside them), tolerances of upstream's tighter
+than the V100 paths, and a test of the GDN mixer split between two cards that wrote the whole layer and its halves into the
+same buffer (the split itself was right). Upstream's check that a prompt's products give the same bits at every chunk width (`prefill_width_test`),
+which a V100 failed on one shape of four, passes with the setting it asks for, `--exp prefill_narrow=2`. By default, for
+speed, the shapes cuBLAS has no such algorithm for (640 × 2560 and smaller) keep those bits up to 1,024 rows a chunk only. For the models of one card, every row of a product gives the
 same bits whatever the width of its window, so a drafter changes the speed, never the answer; on two cards that holds for a
 given place of the experts, which by default moves as the model writes (`--adapt-fixed` keeps it fixed). The same goes for
 one card when its experts do not all fit on it, as with the Qwen4 at a 1M context (three quarters of them in RAM): an answer
@@ -704,6 +759,180 @@ once the answer is over (Qwen3.6-35B-A3B leaves the thinking of the earlier answ
 thinking channel): before, those two read the whole conversation again at every turn
 ([measured](docs/benchmarks.md#long-conversations)). In an agent's loop, the checkpoints of its steps leave the cache before
 the checkpoint of the user's own turn.
+
+## What's new in v0.16
+
+v0.15 was not published: what it did is here too. v0.16 runs on Basalt 0.7.3 and 57 of its later commits (v0.14 ran on
+Basalt 0.6.2 and its `main` of December 5). Every figure below is v0.16 against v0.14, measured the same nights on the same machine.
+
+- **The Flash-Next and Tinfield-1 read prompts 2.0 to 2.3 times as fast on two V100s.** The same texts, the same night, Flash-Next, first word:
+
+  | New tokens | v0.14 | v0.16 |
+  |---|---|---|
+  | 352 | 0.59 s | 0.28 s |
+  | 1,322 | 1.23 s | 0.61 s |
+  | 6,258 | 4.27 s | 1.96 s |
+  | 11,827 | 7.75 s | 3.57 s |
+  | 21,131 | 11.99 s | 5.69 s |
+
+  An agent's turn (600 or 2,500 new tokens over a conversation of 6,000 to 92,000) is read 1.9 to 2.1 times as fast, and
+  with one answer at a time (the default) the experts the read moved aside come back beside the first words,
+  whereas v0.14 gave them back within the read. The quality is the same: KLD 0.0495 against 0.0496 for
+  the Flash-Next; 0.0892 against 0.0894 over the 417 conversations of the Qwen4's suite. What changed, step by step:
+  [How Lapilli runs on a V100](docs/v100.md#what-v016-changed-on-a-v100).
+- **Cards in line read long prompts 1.8 to 2.1 times as fast** (`--gpu-mode split`): the prompt is cut so that no card waits for the others. Qwen4-35B-A3B on two
+  V100s with INT8 K/V: 807 tokens in 244 ms instead of 509, 25,635 in 3.69 s instead of 6.19; with `basalt-bench`, a prompt of 4,096 / 16,384 / 32,768 tokens is read at 5,618 / 6,836 / 7,206 tokens/s instead of
+  2,968 / 3,913 / 4,352. The question was BumBee-dev's, with three V100s (#13).
+- **On one V100, Qwen4-35B-A3B reads 1.6 to 2.3 times as fast**: 360 tokens in 148 ms instead of 342, 2,802 in 0.66 s instead of 1.14, 15,212 in 2.9 s instead of 4.7.
+- **The other models of one card read 2 to 45% faster, short messages most.** Qwen3.8-27B and DaisyRose-27B read a message of 200 tokens 44 to 45% faster (the 27B: 215 ms instead of 310), one of 400
+  21%, a long prompt 2 to 4%; Qwen3.6-35B-A3B reads 6 to 17% faster at every length.
+- **Several answers at once write up to 3.4 times as fast.** With several slots, Qwen3.6-35B-A3B lost its drafts as soon as two answers wrote together, and the 27B's and
+  DaisyRose's shared windows grew past the 16 rows a V100's window kernels take. Both are repaired. Tokens per second, all the answers together, on one V100, each answer
+  with the very text it writes alone:
+
+  | Answers at once | Qwen3.6-35B-A3B, v0.14 | v0.16 | Qwen3.8-27B, v0.14 | v0.16 |
+  |---|---|---|---|---|
+  | 2 | 193 | 357 | 114 | 127 |
+  | 4 | 192 | 486 | 84 | 157 |
+  | 8 | 172 | 586 | 64 | 189 |
+
+  Several answers at once is now asked for, in About, **Engine settings**, **Requests served at once**, or with `--max-running`: one is the default, under Linux too
+  ([Upgrading from v0.14](#upgrading-from-v014)).
+  With several slots, what the Qwen4's MTP drafter remembers of a prompt of more than 64 new tokens now goes to that prompt's own slot (a fix
+  from Basalt). Measured apart, with and without it, on one V100 with two slots (`--max-running 2`) and prompts of about 465 words: the same
+  texts, to the character; 66.6% of the drafts kept instead of 65.6% for an answer alone, which writes 1.0 to 2.4% faster (136.8 to 138.5 tokens/s instead of
+  135.3 to 135.5); 67.1% instead of 66.1% for the first of two answers at once, 0.2 point more for the second. A prompt of 64 new tokens or fewer goes
+  through the decode windows (`--short-read 64`): nothing changes for it. With one answer at a time, the default, the speed is the same.
+  On a V100, the Qwen4, the Flash-Next and Tinfield-1 now give each of several answers only the drafts worth their time, not its whole
+  window: the engine times its windows and shares the drafts out in order of their chance to be kept, as long as each brings more
+  tokens per second (`BASALT_EXP_DRAFT_COST=0` turns this off; one answer at a time and `--reproducible` stay as they were). With and
+  without it, the Qwen4 writes the same texts, to the character. All the answers together, against v0.14: on one V100, Qwen4-35B-A3B
+  writes two answers 18% faster (four: 220 tokens/s, 218 with v0.14); on two V100s, the Flash-Next writes two
+  31% faster (four: 133 tokens/s, 116 with v0.14), Tinfield-1 two 25% faster.
+- **With several slots, a conversation keeps its own state.** On those three models, the last tokens of an answer could be replaced, in what the model
+  remembers of its conversation, by tokens of the answer written beside it, when the first one had just ended. In Lapilli since v0.12 (under Linux by default, under
+  Windows only with `--max-running` 2 or more): with a neighbour writing between its two turns, 12 conversations of 12 got another second turn, none of 12 now. Fixed, and reported to Basalt.
+- **A server whose conversation memory is nearly full no longer stops** (several slots): a long read that made room for running answers kept its own place, they
+  waited for it, and it waited for them, for good. In the same conditions a short request was refused that had room, and an answer could end in its middle.
+  Found by playing random clients against the real server with a stand-in model: 65 seeds of 80 passed with v0.14, all of them since.
+- **A title asked between two messages no longer costs the whole conversation.** Chat pages ask the model for a title, tags or ideas after each answer. With one answer at a
+  time (the default), such a request took the conversation's place, and the next message read all of it again. The conversation now waits in RAM (one, while
+  2.5 GB stay free); prompts that never come back stop being copied after three (`--conversation-cache-min-tokens`
+  with a huge number turns it off). Five messages over a text of 3,000 tokens, a title and tags after each; the first word, from the second message on:
+
+  | | v0.14 | v0.16 |
+  |---|---|---|
+  | Qwen3.8-Flash-Next, two V100s | 2.43 s | 0.41 s |
+  | Qwen3.8-27B | 2.68 s | 0.72 s |
+  | Qwen3.6-35B-A3B | 0.54 s | 0.19 s |
+
+  Fixes from Basalt: with several slots, a named session whose program does not send the thinking back is no longer read whole at each message; a reply the model spelled in other tokens than the tokenizer's is
+  recognised; Inkling 2's stored conversations are taken back instead of read from their start; a turn after a long pause keeps its place in the cache.
+- **A client waiting for its turn hears from the server.** A request that waits (for another answer to end, for a picture to be read, for a model to load)
+  gets a sign of life every 10 seconds, on the four APIs, so the client does not give up. Claude Code still gives up after 10 minutes without text: `docs/running.md`
+  says how to give it more time.
+- **Tool calls.** A call Qwen4 writes inside its thinking is run instead of shown; with Qwen4, an answer that only shows what a call looks like is not run as one; a value that holds
+  the closing tag of a parameter no longer loses the call; `tool_choice: required` with several tools leaves the model free to write their names as it learned them;
+  tools with dangling references, lists of 2,000 elements or fixed choices are accepted. Gemma 4 no longer loses a call whose parameter holds a list or
+  an object. A parameter that takes a number or text gives a number as a number and keeps a date, or `3.10`, as written. An apostrophe in an answer
+  ("it's called 'strata'") no longer shows `<|im_end|>`.
+- **Codex, Claude Code and other clients**: a Codex run that offers no tools of its own gets those its input declares; a resumed Codex session, a history compacted by
+  another service and `allowed_tools` are accepted; the thinking also goes out as the summaries Codex shows; a call cut short is reported as incomplete, and one cut by
+  the token limit no longer comes out as text; `/v1/chat/completions` counts the reasoning tokens. A tool search answers with the tools it loaded. A stop sent
+  between two requests is no longer lost. Half of an emoji alone, from a client or cut by a title, is read as `�` instead
+  of a refused request.
+- **Pictures and videos** from a folder whose name has a space are read. A model with `idle-unload` is no longer unloaded as soon as it has loaded. A model built
+  from the page shows its progress and leaves no unfinished file behind.
+- **About opens a window of its own**, the right size, over the view in use. On its left: who answers, a search through every setting,
+  in English or in French (**Search settings**, or the `/` key), and the sections: **Models**, **Model and engine**, **Engine settings**,
+  **Default answers**, **Voice**, **Hardware**, **Connect your tools**, **Page settings**, **Credits**. On its right, one section at a time.
+  On a phone, the list of sections first, then the section. Its cross, Esc or a click on the dimmed page closes it; on a phone, its arrow
+  goes back to the list.
+- **The cards at the top of the page**: beside the model's status, each card it runs on shows its VRAM in use (a memory chip, the
+  percentage and a bar), its power in watts and its load, from the readings the page already takes; the card's number when the model has
+  two or more. Where the header has less room, the power and the load give way first, then the chip, then the percentage, then the bar;
+  a phone shows none. The tabs show their icons, the open one its name too; About, its ⓘ button only. Each name stays in the tooltip
+  and for screen readers.
+- **The French page says the server's reasons in French** where a gesture brings them up: Engine settings or Default answers refused,
+  a restart's result, **Load**, **Use**, **Unload** or a download refused in **Models**, a picture or an install that fails in Images, the
+  **Voice** section's https switch and its files, a chat request refused (the engine's own lines stay in English). A sentence that starts
+  with a model, file or folder name keeps its case, in English too.
+- **The thread follows a compaction.** While the page writes the summary of a long conversation (**Compacting conversation**), the thread follows it as
+  it follows an answer: the summary and the message that waits for it no longer slip below the bottom.
+- **Engine settings says the change under way** right after **Apply and restart**: **Waiting for the current response to finish…** only while
+  a response is being written, **Restarting the engine…** otherwise; the result of the change before no longer shows again for a moment.
+- **A Q8_0 GGUF of Qwen4-35B-A3B converts** (Unsloth's and bartowski's, asked by Factual6672 in #19). Their 41st block is a draft layer, not a layer of the model:
+  it is left out, and the drafter and the vision come from the official pack. On two V100s in line (`--gpu 0,1 --gpu-mode split`): 134 tokens/s in conversation, 166 in JSON, KLD 0.0344. A GGUF without
+  a tokenizer is refused in a sentence. See [From a GGUF](docs/models/qwen4-35b-a3b.md#from-a-gguf).
+- **The Qwen4's drafter with `--kv int8`** runs its attention on the V100's tensor cores: Andrew Leech's pull request #15, his commits; the same answers
+  (`BASALT_DRAFT_V70=0` turns it off). The Qwen4's drafter now picks its token from an index of the whole head.
+- **The Qwen4's DFlash 2 drafter on a V100.** A Qwen4-35B-A3B pack takes RadixArk's DFlash 2 block drafter (`convert.py --drafter … --into …`:
+  [Drafting](docs/models/qwen4-35b-a3b.md#drafting)). About, **Models**, offers **Qwen4-35B-A3B, DFlash 2**: the Qwen4 pack with that drafter added, started
+  with it (`--drafter dflash2`), as on a V100 the MTP stays the default drafter of a pack that has both. Qwen4-35B-A3B stays the one advised. One V100, tokens/s,
+  the MTP then DFlash 2: 147 and 151 in conversation,
+  186 and 298 in JSON, 135 and 128 in prose; a prompt of 16,384 tokens read at 5,086 and 5,023.
+  Greedy answers keep the same words with either drafter and with none (8 answers compared).
+- **The processor's part**: the experts in RAM run on kernels that take eight tokens at a time again (2-bit to 4-bit GGUF formats), and on AVX-VNNI where the processor has it.
+  DeepSeek-V4.1-Flash Coder reads a prompt of 1,400 to 7,000 tokens 27 to 30% faster.
+- **Basalt 0.7.3 underneath, and 57 of its later commits.** What they bring with the ten models on a V100:
+  - with several answers at once on one card, Qwen4-35B-A3B reads a long prompt in pieces of 8,192 tokens, and the others write between them; it can start a
+    request from the checkpoint of another slot, even while that slot writes;
+  - conversations parked in RAM stay in RAM, their memory locked while they wait; the disk tier writes a conversation while the other answers go on and reads it
+    back a piece at a time (`--conversation-cache-disk-queue-mib`, `--conversation-cache-disk-min-tokens`); `--conversation-cache-eviction value` lets go first of
+    the conversation that saves the least reading;
+  - in a request, `thinking_temperature` sets the thinking's own temperature, and `/v1/responses` takes a `tool_choice` of type `allowed_tools`; `/v1/models`
+    gives each model's `context_length` and its reasoning efforts; `--script-filter auto` keeps an answer in the scripts of its prompt (no Chinese or Cyrillic
+    creeping into an English answer); `--thinking-max-codeblocks N` ends a thinking that writes its code again and again;
+  - a config file takes `//` comments; `--health-loading 503` for a proxy in front that takes any 200 as ready; `--reproducible` makes the engine's choices from
+    fixed costs, so that a greedy request replayed alone gives the same text;
+  - the Experts tab of a model whose experts all fit on its card now counts them: it stayed at zero.
+
+  Basalt 0.7 rewrote kernels and copies a V100 runs: the head and the router of the Flash-Next's family, the copies between two cards, the relay of the
+  drafter's rows between cards in line, Hy4-flash's projections. Where its version is slower on a V100, v0.16 keeps the V100's own or reworks it for a V100.
+  On two V100s, the Flash-Next writes 200 tokens/s in JSON (185 with v0.14) and is not slower in conversation or
+  prose (102 and 95, where its text changes from run to run), and Hy4-flash 124 in JSON, about the same as v0.14: see [What v0.16 changed on a V100](docs/v100.md#what-v016-changed-on-a-v100). A kernel written for a
+  newer card, which a V100 cannot run, stops with a device error if it is ever launched, instead of computing something wrong. Writing and reading, model by
+  model, against v0.14: [Measured details](#measured-details).
+- **LoRA adapters, on Gemma 4 26B A4B** (asked by nebod99, #31). An adapter in llama.cpp's GGUF or in Hugging Face's PEFT form changes Gemma 4's
+  answers without changing its pack: on every matrix of a layer (q, k, v, the attention's output, gate, up, down), not on its routed experts. With llama.cpp's
+  options and request field, and a model name of its own:
+
+  ```sh
+  bin/basalt serve models/Gemma-4-26B-A4B-it-NVFP4-F8.basalt --alias gemma4 --lora style=lora/style.gguf --lora-init-without-apply --lora-alias gemma4-style=style:1.0
+  ```
+
+  `gemma4` answers as the model alone and `gemma4-style` with the adapter, from one copy of the weights; both are in `/v1/models`. A request can also name its own
+  mix in llama.cpp's `lora` field (`[{"id": 0, "scale": 0.5}]`). Up to 8 adapters are loaded at once and 4 mixed in one answer; answers with different mixes write
+  together, and one without an adapter runs the same kernels as the model alone. Each mix keeps its own conversations. vLLM's routes load and unload an adapter
+  while the server runs, from the `lora` folder beside the model only; the server counts the VRAM the adapters need and keeps it at start. Writing with an
+  adapter at scale 1: 200 tokens/s in conversation (without: 220), where the adapter also changes the text and its drafter guesses less of it; reading a 16K prompt, 3,866 tokens/s (without: 3,907); at scale 0, the speed of the model alone (220 in conversation). Against llama.cpp with the same adapter, KLD 0.0343 (the model alone against the same llama.cpp: 0.0303).
+  The page does the same without a command line (About, **Engine settings**, **LoRA adapters**): **Add an adapter** takes a file of the `lora` folder beside the
+  model, with its **Scale**, and the card also sets **Requests that choose no adapter** and **Other model names**; **Apply and restart** applies them, and the
+  server keeps them for the model. What is refused, and why: [LoRA adapters](docs/lora.md).
+
+  <p align="center"><img src="docs/img/lapilli-lora.png" alt="The LoRA adapters block of Engine settings: the adapter style and its file, Add an adapter, The model alone chosen for the requests that choose no adapter, Other model names with a name that answers with style, and what serves now" width="600"></p>
+- **Lapilli 0.16.0** in About and `/metrics`.
+
+### Upgrading from v0.14
+
+- **One answer at a time by default, under Linux too.** v0.14 under Linux ran as many answers at once as the card held; under Windows, one. Now one on both.
+  To serve several: About, **Engine settings**, **Requests served at once** (the counts measured for each model, up to 8), or `--max-running N` at start
+  (in a config file, `"max-running": N` in the model's entry): the windows are sized for N at start, so more costs more memory.
+- **The packs of v0.14 run as they are.** The Qwen4-35B-A3B packs of Basalt 0.7 (its 34.4 GB pack, its 8-bit MXFP8 pack, the STQ packs of its community) hold
+  their dense matrices as int8 or FP8 rows, which a V100 cannot read: the engine refuses them at start, in a sentence. Keep the pack of About > Models.
+- **The converter's `--nvfp4-scales` is gone.** A Qwen4 checkpoint's routed experts are now always rounded to NVFP4 by least squares, as Basalt does
+  (v0.14's `--nvfp4-scales least-squares`; its default was Model Optimizer's rule). The packs of About > Models do not change: its six built packs were built again with this
+  converter, and the five that v0.14 builds come out byte for byte the same.
+- **A config file** may hold `//` comments. One of the old shape (a single model, without a `"models"` list) is still refused at start, with the command
+  that converts it: `python3 tools/migrations/config_v1_to_v2.py OLD.json -o NEW.json`.
+- **New options worth knowing on a V100**: `--conversation-cache-eviction value`, `--conversation-cache-disk-queue-mib N`, `--conversation-cache-disk-min-tokens N`
+  and `--conversation-cache-prefault-mib N` for the conversations kept in RAM and on disk; `--script-filter auto`; `--thinking-max-codeblocks N`;
+  `--health-loading 503`; `--reproducible`; `--vision-exe PATH` and `--media-cache` for the pictures. Each one's `--help` says what it does.
+- **Conversations parked in RAM are locked there** (`--conversation-cache-mib`): the system takes memory back from elsewhere first, so a prompt read cold may wait a
+  little longer on the disk.
+- **`basalt-probe` goes in the next release.** What it suggested, the engine now picks itself (its CPU workers, the expert cache, the size of the swaps), or
+  `basalt-bench` measures.
+- The server still runs on Python 3.10 or newer.
 
 ## What's new in v0.14
 
@@ -812,7 +1041,7 @@ the checkpoint of the user's own turn.
     penalties) and the thinking (effort and budget) of the requests that set none, for every app that uses the server,
     kept for each model and applied without a restart. Each value says where it comes from: the model file, this card, or
     the server's command line or config file, which still win. A request's own value wins too.
-  - **Drafts on or off** (About, **Engine settings**): off, the model writes one token at a time, the same answers, more
+  - **Drafts on or off** (About, **Engine settings**, **Drafts**): off, the model writes one token at a time, the same answers, more
     slowly.
   - **What the engine runs with** (About, **Engine settings**): every setting of the running engine, its value and where it
     comes from (the config file, the command line, the page, the default, the engine's own choice of cards or the server
@@ -843,7 +1072,7 @@ the checkpoint of the user's own turn.
   kernels, its vision encoder and its drafters, each conflict read and written down. What upstream runs only on Blackwell
   stays in the sources and is left out on a V100.
 - **Every model at v0.11's speed or faster**: the nine models of v0.11 were measured against it the same nights, in
-  alternation, in two sessions ([the tables](docs/benchmarks.md#against-v011)). On two cards, where one prompt can give each
+  alternation, in two sessions ([the tables](https://github.com/chris83-dev/lapilli-v100/blob/v0.12.0-v100.1/docs/benchmarks.md#against-v011)). On two cards, where one prompt can give each
   release another text (the experts move while the model writes), over many prompts: Tinfield-1 +2.2% and the Flash-Next
   +1.3% (24 answers, six rounds), Hy4-flash +3.4% (twelve prompts, two sessions), the DeepSeek Coder -0.3% (twelve prompts,
   six rounds: within the noise). On the way, an upstream change made Hy4-flash read long prompts 19 to 31% slower on a V100
@@ -1056,15 +1285,16 @@ People tested Lapilli on their own machines and shared everything. Their figures
 | **[nkhaooat](docs/community/three-engines-two-v100-pcie.md)** | 2 × V100 PCIe 32 GB (Gen3 x8, peer access on), Ryzen 9 7945HX3D, 96 GB, Linux | v0.5, Qwen3.8-Flash-Next `UD-Q4_K_XL`, 262K context, two slots, against Strata and sFNX on 966 graded trials | the same quality as the two others (860 passes; Strata 864, sFNX 858); **146.2 tokens/s** on edits and **117.6** on code (sFNX 107.7 / 101.3, Strata 59.5 / 77.1); prompt reading 1,453 tokens/s at 35.8K (sFNX 2,060) |
 | **[igorxp5](docs/community/one-v100-avx-only-v0.12.md)** | 1 × V100 PCIe 32 GB, 2 × Xeon E5-2660 v2 (**no AVX2**, no FMA), 112 GB over 2 NUMA nodes (48 + 64 GB, 3 of 4 channels on one), Linux | v0.12, the AVX1 CPU expert kernels in the engine, Qwen3.8-Flash-Next `UD-IQ3_XXS`, int8 KV, 66K context | the CPU expert tier runs on a CPU without AVX2 from the engine itself: **132.6 tokens/s** writing (conv 90.8 / struct 158.7 / prose 81.4), prompt reading 1,050 / 1,081 tokens/s at 16K / 64K, one card at 250 W (v0.7: 135.7) |
 | **[themactep](docs/community/v100-16gb-avx-only-v0.11.md)** | 4 × V100-SXM2 **16 GB** (NVLink pairs), Xeon E5-2697 v2 (no AVX2), 121 GiB, Linux | v0.11 with their fork's 16 GB layout, Qwen3.8-Flash-Next `UD-IQ3_XXS`, on one to four cards | peer access byte-exact on every pair over NVLink; writing **39.0 tokens/s** on two cards and **57.2** on three (20.4 on one); prompt reading 833 and 882 tokens/s at 8K |
+| **[rolsch](docs/community/one-v100-qwen4-debian.md)** | 1 × V100 PCIe 32 GB at 250 W, Debian 13 (CUDA 12.9), 2 × Xeon E5-2673 v4, 512 GB | v0.14 (`5e0c7193e`), **Qwen4-35B-A3B** NVFP4-GPTQ, every expert on the card, the image server beside it | **110.5 to 175.5 tokens/s** writing, over eight workloads (structured JSON 175.5, code 140.7, conversation 127.8, prose 118.4, story 110.5); prompt reading **2,725 / 2,975 / 2,950 / 2,795 tokens/s** at 4K / 16K / 32K / 64K |
 
-Thank you, nebod99, ildargiv, Csavoldi, koldfrontier, nkhaooat, igorxp5 and themactep. Lapilli had only ever run on one
-machine; you took it to Linux, to a single card, to a 16 GB V100, to a new model, to PCIe pairs with peer access on, to a
-CPU without AVX2 and to four cards with NVLink, measured it carefully against other engines and wrote down what others need
-to do the same. Every V100 owner benefits from your work.
+Thank you, nebod99, ildargiv, Csavoldi, koldfrontier, nkhaooat, igorxp5, themactep and rolsch. Lapilli had only ever run
+on one machine; you took it to Linux, to a single card, to a 16 GB V100, to a new model, to PCIe pairs with peer access on,
+to a CPU without AVX2 and to four cards with NVLink, measured it carefully against other engines and wrote down what others
+need to do the same. Every V100 owner benefits from your work.
 
 ## Quick start (Windows)
 
-1. Download `lapilli-v100-v0.14.0-v100.1-windows-x64.zip` from the
+1. Download `lapilli-v100-v0.16.0-v100.1-windows-x64.zip` from the
 [releases](https://github.com/chris83-dev/lapilli-v100/releases) and unzip it. It holds `bin\` (`basalt`, `basalt-bench`,
 `basalt-probe`, `basalt-vision`, `sd-server` and `sd-cli` for the Images tab, `speech` for the voice), the server, the page,
 `data\`, `docs\`, `requirements.txt` and the licences, built for the seven model families; like Basalt's archives, no CUDA
@@ -1079,10 +1309,10 @@ the start: install a model from it. The voice is in About: turn it on there ([st
 
 - One or more NVIDIA V100 GPUs: one 32 GB card for Qwen4-35B-A3B, Qwen3.6-35B-A3B, the 27B, DaisyRose-27B, Inkling 2 Mini
   and Gemma 4 26B A4B; two for the DeepSeek Coder, the Flash-Next, Tinfield-1 and Hy4-flash as measured. Tested by users:
-  V100 PCIe 32 GB cards, alone and in pairs, one V100-SXM2 16 GB and four with NVLink, with the Flash-Next (see [Tested by
-  the community](#tested-by-the-community)).
-- Windows 10 or 11 x64, or Linux (run by users with CUDA 12.6.3 in Docker, on Ubuntu 22.04, and on Ubuntu 26.04 with CUDA
-  12.8; the build steps below are for Windows).
+  V100 PCIe 32 GB cards, alone and in pairs, one V100-SXM2 16 GB and four with NVLink, with the Flash-Next, and one V100
+  PCIe 32 GB with Qwen4-35B-A3B (see [Tested by the community](#tested-by-the-community)).
+- Windows 10 or 11 x64, or Linux (run by users with CUDA 12.6.3 in Docker, on Ubuntu 22.04, on Ubuntu 26.04 with CUDA 12.8
+  and on Debian 13 with CUDA 12.9; the build steps below are for Windows).
 - CUDA Toolkit 12.6 to 12.9 (CUDA 13 dropped Volta), the Visual Studio 2022 Build Tools (C++), CMake 3.24+, Python 3.10+.
 - System RAM and a fast SSD for the experts that do not fit in VRAM. Tested with 96 GB of RAM. The Qwen4, the Flash-Next,
   Tinfield-1, the DeepSeek Coder and Hy4-flash also read a table from the pack at every token (the Qwen4's n-gram table,
@@ -1111,7 +1341,7 @@ py -3 -m venv .venv
 The executables land in `bin\`, built for the seven model families of the ten models in [The models](#the-models)
 (DaisyRose-27B and Tinfield-1 are fine-tunes of the 27B and the Flash-Next). `-DBASALT_MODELS` is required since Basalt
 0.6.0: a shorter list such as `qwen4exp;qwen35` builds fewer, and `all` also builds ERNIE-5.5-Flash and GLM-5.3-Flash, not
-tested on V100. A full build of the seven model families, tests included, took 1 hour 18 minutes on a 24-core i9-14900K with
+tested on V100. A full build of the seven model families, tests included, took 14 minutes on a 24-core i9-14900K with
 8 parallel jobs. `-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared` avoids a duplicate `cudart` at link time on Windows.
 `-DBUILD_TESTING=ON` adds the parity tests (`ctest --test-dir build70 -L gpu`). On Linux, users built it with the same CMake
 options (see their reports).
@@ -1123,23 +1353,28 @@ options (see their reports).
 - **A compatibility layer** (`include/basalt/kernels/volta_compat.cuh`): the newer PTX instructions the engine uses
   (`cp.async`, `ldmatrix`, the `mma` shapes of Turing and Ampere, tf32 and bf16 conversions) get a correct sm_70 equivalent,
   and `griddepcontrol` and the L2 prefetch become no-ops, so the kernels compile and run right on a V100. The kernels that
-  need thread-block clusters get V100 versions without them.
+  need thread-block clusters get V100 versions without them. A kernel written for a newer card, which a V100 cannot run,
+  stops with a device error if it is ever launched there, instead of computing something wrong.
 - **V100 paths for the hot kernels**: llama.cpp's dp4a path for the quantized prompt products, and their NVFP4 version on
   Volta's tensor cores with the same bits; FP16 tensor-core products for the 27B's long prompts; int8 prompt attention on
   the V100 tensor cores (`mma.m8n8k4`, from Strata); the prompt attention of the 27B, Inkling 2 Mini and Hy4-flash on WMMA;
-  hyper-connection reads, the router, the decode experts and the GDN recurrence rewritten for Volta; Inkling's two drafters
+  a prompt's routed experts, its short products and its matrices of few rows on kernels of their own; hyper-connection
+  reads, the router, the decode experts and the GDN recurrence rewritten for Volta; Inkling's two drafters
   on V100; the DeepSeek indexer without clusters; the expert exchange between two cards tuned for V100. What replaces what,
   why and what each part brought: [How Lapilli runs on a V100](docs/v100.md).
 - **Peer-to-peer access is off by default on Volta**: on the test machine, direct copies between the two V100s returned wrong
   data. The copies go through the host instead. `BASALT_PEER_NO_P2P=0` turns peer access back on, at your own risk. Two users
   run it on with PCIe pairs after a byte-exact test passed on their boards (see koldfrontier's and nkhaooat's reports): run
-  such a test before you turn it on.
+  such a test before you turn it on. For models split over two cards, Andrew Leech's branch passes the activations from
+  one card to the other directly instead of through the host, when writing and when reading a prompt, if asked and with
+  peer access on (pull requests #29 and #30): [his branch](https://github.com/andrewleech/lapilli-v100/tree/anl/pr-peer-prefill-handoff), not tried here.
 - **Server**: the exact resume of a follow-up turn (`--exact-resume`); the adaptive expert tier's moves at fixed points, as
   up to v0.11 (`--adapt-fixed`, off by default); the page's conversations and its gallery kept by the server when asked
   (`/api/conversations/`, `/api/galerie/`); the expert map and the slots' figures on `/metrics` and `/slots`; a request's
   `fit_max_tokens: true` cuts its `max_tokens` to the room the context leaves; a conversation that ends with an assistant
   message continues it; the page's engine settings (`/api/engine-settings`), with the default answers of the requests that
-  set none and the drafts switch; once a day, a look for a newer Lapilli release (`--no-update-check` turns it off); images
+  set none, the drafts switch, the requests served at once and the LoRA adapters; LoRA adapters on Gemma 4, with llama.cpp's options
+  and request field and vLLM's routes ([docs/lora.md](docs/lora.md)); once a day, a look for a newer Lapilli release (`--no-update-check` turns it off); images
   and videos through `sd-server` (`/api/images`, and `POST /v1/images/generations`); the voice (`/api/voice`, and OpenAI's
   `/v1/audio/transcriptions` and `/v1/audio/speech`), and https at the same address (`--https`).
 - **The Lapilli page** at `/`, with its Images tab; Basalt's dashboard at `/dashboard`.
@@ -1147,7 +1382,7 @@ options (see their reports).
 The `BASALT_*` environment variables added by the port are the A/B switches used while measuring it; their defaults are the
 best measured on V100, and they are not meant as settings. A few may help: `BASALT_MMQ_HMMA=0` and `BASALT_ATTN_PROMPT=i8`
 put the prompt products and the prompt attention back on their v0.4 paths if a new path misbehaves on your card;
-`BASALT_DENSE_HGEMM=0` puts the 27B's long prompts back on the v0.5 path; `BASALT_MULTI_V70=0` turns off the DeepSeek's faster
+`BASALT_DENSE_HGEMM=0` puts the 27B's long prompts back on the v0.5 path, `BASALT_DENSE_DIRECT=0` its short ones on v0.14's; `BASALT_MULTI_V70=0` turns off the DeepSeek's faster
 Q5_K layout (and `auto` turns it on for the other models).
 
 ## Not tested
@@ -1169,12 +1404,13 @@ MIT, like Basalt ([LICENSE](LICENSE)). Lapilli stands on the work of others:
 
 - [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo (MIT): the engine, its model families and the expert map's
   console, and the fix of the two-card expert tier in v0.12 (`a8c99e072`); TrigrD3's upstream fix of an answer wrapped in
-  quotes in v0.13 (`149d900ed`).
+  quotes in v0.13 (`149d900ed`); in v0.16, its releases 0.7.0 to 0.7.3, with the work of the contributors their notes name,
+  and 57 of its later commits (up to `aaec0942`), with the work of their authors.
 - Andrew Leech: Inkling 2's experts on the second card a whole number of weight blocks apart (pull request #4),
   `batch_identity`'s note on the experts' places (pull request #9), the INT8 prompt on the V100's tensor cores (pull
   request #11), the end of an engine whose driver lock is uncertain (pull request #6), every kernel loaded at start in
-  peer mode (pull request #8) and the identity of a batch slot's request (pull request #10); Paul Philippov: the report
-  on four 16 GB V100s with NVLink (pull request #5). b89703001: the priority of a request (pull request #17).
+  peer mode (pull request #8), the identity of a batch slot's request (pull request #10) and the Qwen4's drafter attention
+  on the tensor cores (pull request #15); Paul Philippov: the report on four 16 GB V100s with NVLink (pull request #5). b89703001: the priority of a request (pull request #17).
 - [Strata](https://github.com/Niko1221/Strata) by Niko1221 and the Strata contributors (MIT): Basalt's origin, and the V100
   prompt-attention kernel used here.
 - [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT): the dp4a prompt products; its page's compaction and
@@ -1206,6 +1442,7 @@ MIT, like Basalt ([LICENSE](LICENSE)). Lapilli stands on the work of others:
 
 Every notice is in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). Basalt's own README, with its models and documentation, is at
 [github.com/jesdga95/basalt](https://github.com/jesdga95/basalt); this repository's `docs/` is Basalt's documentation, written
-for Blackwell, with Lapilli's own pages added (the benchmarks, how it runs on a V100, the Images tab, the community's reports).
+for Blackwell, with Lapilli's own pages added (the benchmarks, how it runs on a V100, the Images tab, the voice, the LoRA adapters,
+the community's reports).
 
 French: [README.fr.md](README.fr.md).

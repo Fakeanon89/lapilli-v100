@@ -1,7 +1,7 @@
 {
  "meta": {
-  "engine": "Lapilli v0.12",
-  "measured": "December 7 to 9, 2026 (the charts that say v0.11: December 3 and 4, 2026), on two V100-SXM2-32GB; the conditions: docs/benchmarks.md#method"
+  "engine": "Lapilli v0.16",
+  "measured": "from December 19 to 21, 2026 (the charts that say v0.11: December 3 and 4, 2026), on two V100-SXM2-32GB; the conditions: docs/benchmarks.md#method"
  },
  "series": {
   "lapilli": {
@@ -47,15 +47,15 @@
    "color": "lapilli"
   },
   "q4a": {
-   "label": "Lapilli v0.12, the official pack",
+   "label": "Lapilli v0.16, the official pack",
    "color": "previous"
   },
   "q4b": {
-   "label": "Lapilli v0.12, its GPTQ version",
+   "label": "Lapilli v0.16, its GPTQ version",
    "color": "lapilli"
   },
-  "ratio12": {
-   "label": "Lapilli v0.12 over v0.11, measured the same nights",
+  "ratio16": {
+   "label": "Lapilli v0.16 over v0.14, measured the same nights",
    "color": "lapilli"
   }
  },
@@ -63,7 +63,7 @@
   {
    "name": "qwen4",
    "title": "Qwen4-35B-A3B on one V100 32 GB",
-   "subtitle": "New in v0.12. Its two packs on the same engine: the official one and its GPTQ version, closer to the full model.",
+   "subtitle": "Its two packs on the same engine: the official one and its GPTQ version, closer to the full model.",
    "footer": "One V100-SXM2-32GB at 300 W, Windows. basalt-bench, seed 7: -t conv,struct,prose for writing, -p 4096,16384,32768 for reading; its mean of three runs, then the mean of two sessions in alternation. The quality of each pack is in the table under the chart.",
    "panels": [
     {
@@ -78,22 +78,22 @@
       {
        "label": "conversation",
        "values": {
-        "q4a": 142.0,
-        "q4b": 140.0
+        "q4a": 146.5,
+        "q4b": 144.6
        }
       },
       {
        "label": "JSON",
        "values": {
-        "q4a": 180.0,
-        "q4b": 184.0
+        "q4a": 186.1,
+        "q4b": 186.6
        }
       },
       {
        "label": "prose",
        "values": {
-        "q4a": 130.5,
-        "q4b": 133.0
+        "q4a": 134.8,
+        "q4b": 136.5
        }
       }
      ]
@@ -110,22 +110,22 @@
       {
        "label": "4K",
        "values": {
-        "q4a": 2826.0,
-        "q4b": 2835.0
+        "q4a": 5165.0,
+        "q4b": 5170.0
        }
       },
       {
        "label": "16K",
        "values": {
-        "q4a": 3200.5,
-        "q4b": 3202.5
+        "q4a": 5076.8,
+        "q4b": 5079.3
        }
       },
       {
        "label": "32K",
        "values": {
-        "q4a": 3179.0,
-        "q4b": 3180.0
+        "q4a": 4963.0,
+        "q4b": 4979.0
        }
       }
      ]
@@ -1040,507 +1040,687 @@
   },
   {
    "name": "releases",
-   "title": "Lapilli v0.12 against v0.11",
-   "subtitle": "The nine models of v0.11, the same machine, in alternation, at 300 W, in two sessions (the order turned for the second).",
-   "footer": "1.0 is v0.11's speed; each figure is the mean of the two sessions. On two cards, one prompt run three times can give each release another text, kept more or less by its drafter: the experts move while the model writes, and a card or the CPU rounds differently. The last panel measures those models over many prompts, both releases in alternation.",
+   "title": "Lapilli v0.16 against v0.14",
+   "subtitle": "The ten models, the same machine, in alternation, at 300 W, in two sessions (the order turned for the second).",
+   "footer": "1.0 is v0.14's speed; each figure is the mean of the two sessions. Messages: real texts sent to the server, the time of their reading. Several answers: the same groups of texts for both releases, 300 tokens each. On two cards, one prompt run three times can give each release another text, kept more or less by its drafter: the experts move while the model writes. On one card, v0.16 and v0.14 do not always write the same text: Qwen3.8-27B and DaisyRose-27B in conversation and prose, Qwen3.6-35B-A3B in prose and perhaps in conversation; there a bar comes with a change of text.",
    "panels": [
     {
-     "title": "Writing",
+     "title": "Reading a message",
      "note": "",
-     "axis": "times v0.11's speed",
+     "axis": "times v0.14's speed",
      "ratio": true,
      "series": [
-      "ratio12"
+      "ratio16"
      ],
      "rows": [
       {
-       "label": "Qwen3.6-35B-A3B, conversation",
+       "label": "Qwen4-35B-A3B, 330 tokens",
        "values": {
-        "ratio12": 1.002
+        "ratio16": 2.318
        },
        "details": {
-        "ratio12": "278 to 278 tokens/s"
+        "ratio16": "336 to 145 ms"
+       }
+      },
+      {
+       "label": "Qwen4-35B-A3B, 11,789 tokens",
+       "values": {
+        "ratio16": 1.568
+       },
+       "details": {
+        "ratio16": "4.1 to 2.6 s"
+       }
+      },
+      {
+       "label": "Qwen3.6-35B-A3B, 359 tokens",
+       "values": {
+        "ratio16": 1.179
+       },
+       "details": {
+        "ratio16": "110 to 93 ms"
+       }
+      },
+      {
+       "label": "Qwen3.6-35B-A3B, 11,827 tokens",
+       "values": {
+        "ratio16": 1.08
+       },
+       "details": {
+        "ratio16": "1.9 to 1.7 s"
+       }
+      },
+      {
+       "label": "Qwen3.8-27B, 359 tokens",
+       "values": {
+        "ratio16": 1.272
+       },
+       "details": {
+        "ratio16": "453 to 356 ms"
+       }
+      },
+      {
+       "label": "Qwen3.8-27B, 11,827 tokens",
+       "values": {
+        "ratio16": 1.032
+       },
+       "details": {
+        "ratio16": "9.5 to 9.2 s"
+       }
+      },
+      {
+       "label": "DaisyRose-27B, 359 tokens",
+       "values": {
+        "ratio16": 1.27
+       },
+       "details": {
+        "ratio16": "446 to 351 ms"
+       }
+      },
+      {
+       "label": "DaisyRose-27B, 11,827 tokens",
+       "values": {
+        "ratio16": 1.039
+       },
+       "details": {
+        "ratio16": "9.5 to 9.1 s"
+       }
+      },
+      {
+       "label": "Inkling 2 Mini, 340 tokens",
+       "values": {
+        "ratio16": 1.0
+       },
+       "details": {
+        "ratio16": "183 to 183 ms"
+       }
+      },
+      {
+       "label": "Inkling 2 Mini, 12,472 tokens",
+       "values": {
+        "ratio16": 0.984
+       },
+       "details": {
+        "ratio16": "4.2 to 4.3 s"
+       }
+      },
+      {
+       "label": "Gemma 4 26B A4B, 338 tokens",
+       "values": {
+        "ratio16": 0.999
+       },
+       "details": {
+        "ratio16": "103 to 103 ms"
+       }
+      },
+      {
+       "label": "Gemma 4 26B A4B, 11,429 tokens",
+       "values": {
+        "ratio16": 1.0
+       },
+       "details": {
+        "ratio16": "2.7 to 2.7 s"
+       }
+      },
+      {
+       "label": "Qwen3.8-Flash-Next, 320 tokens",
+       "values": {
+        "ratio16": 2.306
+       },
+       "details": {
+        "ratio16": "555 to 241 ms"
+       }
+      },
+      {
+       "label": "Qwen3.8-Flash-Next, 11,827 tokens",
+       "values": {
+        "ratio16": 2.21
+       },
+       "details": {
+        "ratio16": "7.7 to 3.5 s"
+       }
+      },
+      {
+       "label": "Tinfield-1, 320 tokens",
+       "values": {
+        "ratio16": 2.345
+       },
+       "details": {
+        "ratio16": "566 to 242 ms"
+       }
+      },
+      {
+       "label": "Tinfield-1, 11,827 tokens",
+       "values": {
+        "ratio16": 2.239
+       },
+       "details": {
+        "ratio16": "7.7 to 3.4 s"
+       }
+      },
+      {
+       "label": "DeepSeek-V4.1-Flash Coder, 331 tokens",
+       "values": {
+        "ratio16": 1.062
+       },
+       "details": {
+        "ratio16": "2.4 to 2.3 s"
+       }
+      },
+      {
+       "label": "DeepSeek-V4.1-Flash Coder, 5,721 tokens",
+       "values": {
+        "ratio16": 1.306
+       },
+       "details": {
+        "ratio16": "12.3 to 9.4 s"
+       }
+      },
+      {
+       "label": "Hy4-flash, 338 tokens",
+       "values": {
+        "ratio16": 0.999
+       },
+       "details": {
+        "ratio16": "1.9 to 1.9 s"
+       }
+      },
+      {
+       "label": "Hy4-flash, 5,797 tokens",
+       "values": {
+        "ratio16": 1.025
+       },
+       "details": {
+        "ratio16": "8.5 to 8.3 s"
+       }
+      }
+     ]
+    },
+    {
+     "title": "Writing one answer",
+     "note": "",
+     "axis": "times v0.14's speed",
+     "ratio": true,
+     "series": [
+      "ratio16"
+     ],
+     "rows": [
+      {
+       "label": "Qwen4-35B-A3B, conversation",
+       "values": {
+        "ratio16": 1.032
+       },
+       "details": {
+        "ratio16": "142 to 147 tokens/s"
+       }
+      },
+      {
+       "label": "Qwen4-35B-A3B, JSON",
+       "values": {
+        "ratio16": 1.035
+       },
+       "details": {
+        "ratio16": "180 to 186 tokens/s"
+       }
+      },
+      {
+       "label": "Qwen4-35B-A3B, prose",
+       "values": {
+        "ratio16": 1.032
+       },
+       "details": {
+        "ratio16": "131 to 135 tokens/s"
+       }
+      },
+      {
+       "label": "Qwen3.6-35B-A3B, conversation",
+       "values": {
+        "ratio16": 1.09
+       },
+       "details": {
+        "ratio16": "278 to 303 tokens/s"
        }
       },
       {
        "label": "Qwen3.6-35B-A3B, JSON",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 0.999
        },
        "details": {
-        "ratio12": "496 to 496 tokens/s"
+        "ratio16": "497 to 496 tokens/s"
        }
       },
       {
        "label": "Qwen3.6-35B-A3B, prose",
        "values": {
-        "ratio12": 0.998
+        "ratio16": 0.989
        },
        "details": {
-        "ratio12": "260 to 260 tokens/s"
+        "ratio16": "259 to 256 tokens/s"
        }
       },
       {
        "label": "Qwen3.8-27B, conversation",
        "values": {
-        "ratio12": 1.024
+        "ratio16": 1.151
        },
        "details": {
-        "ratio12": "84 to 86 tokens/s"
+        "ratio16": "81 to 93 tokens/s"
        }
       },
       {
        "label": "Qwen3.8-27B, JSON",
        "values": {
-        "ratio12": 1.011
+        "ratio16": 1.003
        },
        "details": {
-        "ratio12": "234 to 237 tokens/s"
+        "ratio16": "234 to 234 tokens/s"
        }
       },
       {
        "label": "Qwen3.8-27B, prose",
        "values": {
-        "ratio12": 1.007
+        "ratio16": 0.98
        },
        "details": {
-        "ratio12": "75 to 76 tokens/s"
+        "ratio16": "74 to 72 tokens/s"
        }
       },
       {
        "label": "DaisyRose-27B, conversation",
        "values": {
-        "ratio12": 1.011
+        "ratio16": 0.889
        },
        "details": {
-        "ratio12": "88 to 88 tokens/s"
+        "ratio16": "82 to 73 tokens/s"
        }
       },
       {
        "label": "DaisyRose-27B, JSON",
        "values": {
-        "ratio12": 1.007
+        "ratio16": 1.001
        },
        "details": {
-        "ratio12": "206 to 208 tokens/s"
+        "ratio16": "204 to 204 tokens/s"
        }
       },
       {
        "label": "DaisyRose-27B, prose",
        "values": {
-        "ratio12": 1.008
+        "ratio16": 1.011
        },
        "details": {
-        "ratio12": "60 to 60 tokens/s"
+        "ratio16": "59 to 60 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini (DSpark), conversation",
+       "label": "Inkling 2 Mini, conversation",
        "values": {
-        "ratio12": 0.996
+        "ratio16": 0.995
        },
        "details": {
-        "ratio12": "138 to 137 tokens/s"
+        "ratio16": "138 to 137 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini (DSpark), JSON",
+       "label": "Inkling 2 Mini, JSON",
        "values": {
-        "ratio12": 1.002
+        "ratio16": 0.989
        },
        "details": {
-        "ratio12": "264 to 264 tokens/s"
+        "ratio16": "265 to 262 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini (DSpark), prose",
+       "label": "Inkling 2 Mini, prose",
        "values": {
-        "ratio12": 0.992
+        "ratio16": 0.998
        },
        "details": {
-        "ratio12": "119 to 118 tokens/s"
+        "ratio16": "118 to 118 tokens/s"
        }
       },
       {
        "label": "Gemma 4 26B A4B, conversation",
        "values": {
-        "ratio12": 1.002
+        "ratio16": 0.997
        },
        "details": {
-        "ratio12": "220 to 220 tokens/s"
+        "ratio16": "221 to 221 tokens/s"
        }
       },
       {
        "label": "Gemma 4 26B A4B, JSON",
        "values": {
-        "ratio12": 1.003
+        "ratio16": 0.997
        },
        "details": {
-        "ratio12": "350 to 352 tokens/s"
+        "ratio16": "352 to 351 tokens/s"
        }
       },
       {
        "label": "Gemma 4 26B A4B, prose",
        "values": {
-        "ratio12": 0.997
+        "ratio16": 0.999
        },
        "details": {
-        "ratio12": "173 to 172 tokens/s"
+        "ratio16": "174 to 174 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini (DFlash 2), conversation",
+       "label": "Qwen3.8-Flash-Next, conversation",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 1.072
        },
        "details": {
-        "ratio12": "149 to 149 tokens/s"
+        "ratio16": "95 to 102 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini (DFlash 2), JSON",
+       "label": "Qwen3.8-Flash-Next, JSON",
        "values": {
-        "ratio12": 0.996
+        "ratio16": 1.085
        },
        "details": {
-        "ratio12": "260 to 258 tokens/s"
+        "ratio16": "185 to 200 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini (DFlash 2), prose",
+       "label": "Qwen3.8-Flash-Next, prose",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 1.042
        },
        "details": {
-        "ratio12": "139 to 139 tokens/s"
+        "ratio16": "91 to 95 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-Flash-Next, a short answer",
+       "label": "Tinfield-1, conversation",
        "values": {
-        "ratio12": 1.016
+        "ratio16": 1.076
        },
        "details": {
-        "ratio12": "100 to 101 tokens/s"
+        "ratio16": "95 to 102 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-Flash-Next, a long answer",
+       "label": "Tinfield-1, JSON",
        "values": {
-        "ratio12": 1.007
+        "ratio16": 1.069
        },
        "details": {
-        "ratio12": "135 to 136 tokens/s"
+        "ratio16": "186 to 199 tokens/s"
        }
       },
       {
-       "label": "Tinfield-1, a short answer",
+       "label": "Tinfield-1, prose",
        "values": {
-        "ratio12": 0.963
+        "ratio16": 1.038
        },
        "details": {
-        "ratio12": "103 to 99 tokens/s"
+        "ratio16": "90 to 93 tokens/s"
        }
       },
       {
-       "label": "Tinfield-1, a long answer",
+       "label": "DeepSeek-V4.1-Flash Coder, conversation",
        "values": {
-        "ratio12": 1.002
+        "ratio16": 0.979
        },
        "details": {
-        "ratio12": "138 to 138 tokens/s"
+        "ratio16": "71 to 70 tokens/s"
        }
       },
       {
-       "label": "DeepSeek-V4.1-Flash Coder, code",
+       "label": "DeepSeek-V4.1-Flash Coder, JSON",
        "values": {
-        "ratio12": 0.969
+        "ratio16": 1.014
        },
        "details": {
-        "ratio12": "99 to 96 tokens/s"
+        "ratio16": "121 to 123 tokens/s"
        }
       },
       {
-       "label": "DeepSeek-V4.1-Flash Coder, text",
+       "label": "DeepSeek-V4.1-Flash Coder, prose",
        "values": {
-        "ratio12": 0.966
+        "ratio16": 0.995
        },
        "details": {
-        "ratio12": "64 to 62 tokens/s"
+        "ratio16": "62 to 61 tokens/s"
        }
       },
       {
-       "label": "Hy4-flash, code",
+       "label": "Hy4-flash, conversation",
        "values": {
-        "ratio12": 1.22
+        "ratio16": 0.964
        },
        "details": {
-        "ratio12": "75 to 92 tokens/s"
+        "ratio16": "69 to 67 tokens/s"
        }
       },
       {
-       "label": "Hy4-flash, text",
+       "label": "Hy4-flash, JSON",
        "values": {
-        "ratio12": 0.963
+        "ratio16": 1.007
        },
        "details": {
-        "ratio12": "62 to 60 tokens/s"
+        "ratio16": "123 to 124 tokens/s"
        }
       },
       {
-       "label": "Hy4-flash, a long answer",
+       "label": "Hy4-flash, prose",
        "values": {
-        "ratio12": 1.054
+        "ratio16": 0.996
        },
        "details": {
-        "ratio12": "79 to 83 tokens/s"
+        "ratio16": "57 to 57 tokens/s"
        }
       }
      ]
     },
     {
-     "title": "Reading a prompt",
+     "title": "Several answers at once, all together",
      "note": "",
-     "axis": "times v0.11's speed",
+     "axis": "times v0.14's speed",
      "ratio": true,
      "series": [
-      "ratio12"
+      "ratio16"
      ],
      "rows": [
       {
-       "label": "Qwen3.6-35B-A3B, 4K",
+       "label": "Qwen3.6-35B-A3B, 2 at once",
        "values": {
-        "ratio12": 0.994
+        "ratio16": 1.915
        },
        "details": {
-        "ratio12": "6,190 to 6,151 tokens/s"
+        "ratio16": "193 to 357 tokens/s"
        }
       },
       {
-       "label": "Qwen3.6-35B-A3B, 16K",
+       "label": "Qwen3.6-35B-A3B, 4 at once",
        "values": {
-        "ratio12": 0.999
+        "ratio16": 2.509
        },
        "details": {
-        "ratio12": "5,367 to 5,362 tokens/s"
+        "ratio16": "192 to 486 tokens/s"
        }
       },
       {
-       "label": "Qwen3.6-35B-A3B, 32K",
+       "label": "Qwen3.6-35B-A3B, 8 at once",
        "values": {
-        "ratio12": 0.997
+        "ratio16": 3.419
        },
        "details": {
-        "ratio12": "4,537 to 4,522 tokens/s"
+        "ratio16": "172 to 586 tokens/s"
        }
       },
       {
-       "label": "Qwen3.6-35B-A3B, 64K",
+       "label": "Qwen3.8-27B, 2 at once",
        "values": {
-        "ratio12": 0.999
+        "ratio16": 1.091
        },
        "details": {
-        "ratio12": "3,434 to 3,430 tokens/s"
+        "ratio16": "114 to 127 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-27B, 16K",
+       "label": "Qwen3.8-27B, 4 at once",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 1.86
        },
        "details": {
-        "ratio12": "1,208 to 1,208 tokens/s"
+        "ratio16": "84 to 157 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-27B, 32K",
+       "label": "Qwen3.8-27B, 8 at once",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 2.934
        },
        "details": {
-        "ratio12": "1,085 to 1,086 tokens/s"
+        "ratio16": "64 to 189 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-27B, 64K",
+       "label": "DaisyRose-27B, 2 at once",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 1.044
        },
        "details": {
-        "ratio12": "902 to 902 tokens/s"
+        "ratio16": "107 to 113 tokens/s"
        }
       },
       {
-       "label": "DaisyRose-27B, 16K",
+       "label": "DaisyRose-27B, 4 at once",
        "values": {
-        "ratio12": 0.992
+        "ratio16": 1.979
        },
        "details": {
-        "ratio12": "1,206 to 1,196 tokens/s"
+        "ratio16": "72 to 144 tokens/s"
        }
       },
       {
-       "label": "DaisyRose-27B, 32K",
+       "label": "DaisyRose-27B, 8 at once",
        "values": {
-        "ratio12": 0.999
+        "ratio16": 2.782
        },
        "details": {
-        "ratio12": "1,086 to 1,085 tokens/s"
+        "ratio16": "60 to 167 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini, 16K",
+       "label": "Gemma 4 26B A4B, 2 at once",
        "values": {
-        "ratio12": 1.001
+        "ratio16": 1.046
        },
        "details": {
-        "ratio12": "2,888 to 2,890 tokens/s"
+        "ratio16": "226 to 236 tokens/s"
        }
       },
       {
-       "label": "Inkling 2 Mini, 32K",
+       "label": "Gemma 4 26B A4B, 4 at once",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 1.025
        },
        "details": {
-        "ratio12": "2,569 to 2,570 tokens/s"
+        "ratio16": "313 to 321 tokens/s"
        }
       },
       {
-       "label": "Gemma 4 26B A4B, 1K",
+       "label": "Gemma 4 26B A4B, 8 at once",
        "values": {
-        "ratio12": 1.004
+        "ratio16": 1.016
        },
        "details": {
-        "ratio12": "4,500 to 4,520 tokens/s"
+        "ratio16": "391 to 397 tokens/s"
        }
       },
       {
-       "label": "Gemma 4 26B A4B, 4K",
+       "label": "Inkling 2 Mini, INT8, 2 at once",
        "values": {
-        "ratio12": 1.035
+        "ratio16": 1.016
        },
        "details": {
-        "ratio12": "4,476 to 4,631 tokens/s"
+        "ratio16": "142 to 144 tokens/s"
        }
       },
       {
-       "label": "Gemma 4 26B A4B, 16K",
+       "label": "Inkling 2 Mini, INT8, 4 at once",
        "values": {
-        "ratio12": 1.0
+        "ratio16": 1.024
        },
        "details": {
-        "ratio12": "3,918 to 3,918 tokens/s"
+        "ratio16": "178 to 183 tokens/s"
        }
       },
       {
-       "label": "Gemma 4 26B A4B, 32K",
+       "label": "Inkling 2 Mini, INT8, 8 at once",
        "values": {
-        "ratio12": 1.001
+        "ratio16": 1.027
        },
        "details": {
-        "ratio12": "3,230 to 3,234 tokens/s"
+        "ratio16": "192 to 197 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-Flash-Next, 4K",
+       "label": "Qwen4-35B-A3B, 2 at once",
        "values": {
-        "ratio12": 1.004
+        "ratio16": 1.179
        },
        "details": {
-        "ratio12": "1,196 to 1,201 tokens/s"
+        "ratio16": "151 to 178 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-Flash-Next, 16K",
+       "label": "Qwen4-35B-A3B, 4 at once",
        "values": {
-        "ratio12": 1.003
+        "ratio16": 1.008
        },
        "details": {
-        "ratio12": "1,449 to 1,453 tokens/s"
+        "ratio16": "218 to 220 tokens/s"
        }
       },
       {
-       "label": "Tinfield-1, 4K",
+       "label": "Qwen3.8-Flash-Next, 2 at once",
        "values": {
-        "ratio12": 1.003
+        "ratio16": 1.306
        },
        "details": {
-        "ratio12": "1,197 to 1,200 tokens/s"
+        "ratio16": "81 to 106 tokens/s"
        }
       },
       {
-       "label": "Tinfield-1, 16K",
+       "label": "Qwen3.8-Flash-Next, 4 at once",
        "values": {
-        "ratio12": 1.003
+        "ratio16": 1.136
        },
        "details": {
-        "ratio12": "1,448 to 1,452 tokens/s"
+        "ratio16": "116 to 133 tokens/s"
        }
       },
       {
-       "label": "Hy4-flash, 4K",
+       "label": "Tinfield-1, 2 at once",
        "values": {
-        "ratio12": 1.005
+        "ratio16": 1.249
        },
        "details": {
-        "ratio12": "633 to 636 tokens/s"
+        "ratio16": "87 to 109 tokens/s"
        }
       },
       {
-       "label": "Hy4-flash, 16K",
+       "label": "DeepSeek-V4.1-Flash Coder, 2 at once",
        "values": {
-        "ratio12": 1.009
+        "ratio16": 1.213
        },
        "details": {
-        "ratio12": "819 to 826 tokens/s"
-       }
-      }
-     ]
-    },
-    {
-     "title": "On two cards, over many prompts",
-     "note": "",
-     "axis": "times v0.11's speed",
-     "ratio": true,
-     "series": [
-      "ratio12"
-     ],
-     "rows": [
-      {
-       "label": "Tinfield-1, 24 answers",
-       "values": {
-        "ratio12": 1.0217
-       },
-       "details": {
-        "ratio12": "+2.17%, six rounds"
+        "ratio16": "67 to 81 tokens/s"
        }
       },
       {
-       "label": "Qwen3.8-Flash-Next, 24 answers",
+       "label": "Hy4-flash, 2 at once",
        "values": {
-        "ratio12": 1.0127
+        "ratio16": 0.998
        },
        "details": {
-        "ratio12": "+1.27%, six rounds"
-       }
-      },
-      {
-       "label": "Hy4-flash, 12 prompts",
-       "values": {
-        "ratio12": 1.0335
-       },
-       "details": {
-        "ratio12": "+3.35%, two sessions"
-       }
-      },
-      {
-       "label": "DeepSeek-V4.1-Flash Coder, 12 prompts",
-       "values": {
-        "ratio12": 0.9966
-       },
-       "details": {
-        "ratio12": "-0.34%, six rounds"
+        "ratio16": "60 to 60 tokens/s"
        }
       }
      ]

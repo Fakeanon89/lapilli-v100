@@ -310,7 +310,7 @@ function bitsCache(f) {
 // (v0.16) "Requests served at once": tokens per second of all the answers together on one V100, the notes' own figures (G of the release
 // notes' table). WRITTEN by places_page_v016.py from a campaign's groups, never by hand; the release's step 2 lets this one line change
 // after the measured build, and nothing else in this file (garde_places_v016.py)
-const PLACES_MESUREES = {modele: "Qwen3.6-35B-A3B", deux: 356, huit: 585};
+const PLACES_MESUREES = {modele: "Qwen3.6-35B-A3B", deux: 357, huit: 586};
 // (v0.14) the settings only some models have (serve/engine/settings.py CHOICES): the flag, the line that shows it, its note once free to change
 const CHOIX_MOTEUR = {
   // (v0.16) the requests served at once (--max-running): one by default since Basalt 0.7.2, Linux too; the counts measured for the family
