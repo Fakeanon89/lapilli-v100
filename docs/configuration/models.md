@@ -131,7 +131,7 @@ a note when this server has less: the cards it sees are the engine's (`CUDA_VISI
   model's licenses, to accept first. Then its steps: the download (each file checked by its size and its SHA-256, a cut connection
   resumed), the build when the pack is made here, the check. Each says its speed and the time left, measured as it goes (a
   build's or a check's time left once a whole minute is measured): a hard disk builds and checks several times slower than an
-  NVMe SSD (the DeepSeek Coder took 77 and 29 minutes on one). The model joins the list at the end, without a restart.
+  NVMe SSD (in November, the DeepSeek Coder took 77 and 29 minutes on one). The model joins the list at the end, without a restart.
 - **Built here**: DaisyRose-27B, the DeepSeek Coder, Tinfield-1, Inkling 2 Mini with its DFlash 2 drafter, the GPTQ version of
   Qwen4-35B-A3B and Qwen4-35B-A3B with RadixArk's DFlash 2 drafter have no ready pack;
   the server downloads their published files, builds the pack with `tools/convert/convert.py` (the very command that made the pack measured, at low priority; on Windows each
