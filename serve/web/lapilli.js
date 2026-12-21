@@ -1063,7 +1063,9 @@ let geste = null;                // {quoi: "use"|"unload"|"load"|"remove", model
 let confirmation = null;         // {quoi: "use"|"unload"|"remove", modele}: the row that asks first
 let resultatModeles = null;      // {genre: "ok"|"echec", texte}: the last gesture's result, until closed or the next gesture
 function lectureModeles(m) {
-  const liste = Array.isArray(m && m.models) ? m.models : [];
+  // (v0.16) another name of a model (its adapters: the server lists it with a `parent`, as vLLM lists an adapter) is no model of
+  // its own: no line here, not in the count ("3 models" for two models and a name)
+  const liste = (Array.isArray(m && m.models) ? m.models : []).filter((r) => r && !r.parent);
   const enService = ((m && m.engine) || {}).model || (liste[0] || {}).id || "";
   const bascule = (m && m.swap) || null;
   // a switch waiting for the running responses: the router's queue holds a turn for another model
