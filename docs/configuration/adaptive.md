@@ -8,7 +8,8 @@ used experts into VRAM. The defaults are the fastest the project measured.
 Routing counts rank the experts not in VRAM. A round swaps the most-routed ones in for the least-routed resident ones. A server round
 takes three steps: copy out, copy in on a side stream, then use. Counts decay after each round. On the main card every layer ranks
 together; on a peer card the main card takes its share first. Moving experts changes rounding, so a token's output depends on where the experts were when it ran. Rounds count windows and the window sizes follow the
-drafts' outcomes, never the clock, but a server takes each step of a round once its copies are done: which experts the CPU computes (it
+drafts' outcomes, never the clock (with several slots on a V100, Lapilli sizes a round's windows from their measured times;
+`BASALT_EXP_DRAFT_COST=0` turns that off), but a server takes each step of a round once its copies are done: which experts the CPU computes (it
 rounds differently) then follows the copies' timing, and a greedy reply may differ from run to run. With `adapt-fixed` (Lapilli) each step
 lands at a fixed window, one window after the step before, waiting for its copies: greedy output is then the same run to run for the same
 session history (the same requests in the same order). A

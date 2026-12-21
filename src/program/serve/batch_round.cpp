@@ -8,6 +8,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/trace.hpp"
 #include "basalt/core/window_clock.hpp"
+#include "basalt/kernels/volta_card.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/protocol.hpp"
@@ -18,10 +19,11 @@
 namespace basalt::program::serve {
 
 // A/B switch while the draft cost model is measured: BASALT_EXP_DRAFT_COST=1 prices a round's draft rows (DraftCost)
+// (Lapilli) unset, it is on on a V100 and off elsewhere; BASALT_EXP_DRAFT_COST=0 turns it off on a V100 too
 static bool draft_cost_on() {
     static const bool on = [] {
         const char* v = std::getenv("BASALT_EXP_DRAFT_COST");
-        return v != nullptr && v[0] == '1';
+        return v != nullptr ? v[0] == '1' : basalt::volta::card();
     }();
     return on;
 }
