@@ -2526,7 +2526,8 @@ target_include_directories(loan_return_test PRIVATE include src/models/qwen4exp/
 target_link_libraries(loan_return_test PRIVATE warnings Threads::Threads)
 basalt_embed_manifest(loan_return_test)
 basalt_cpu_test(NAME loan_return_test COMMAND loan_return_test)
-set_tests_properties(loan_return_test PROPERTIES TIMEOUT 60)
+# about 56 s alone on a 24-core desktop CPU, so 60 left no room for a parallel ctest
+set_tests_properties(loan_return_test PROPERTIES TIMEOUT 300)
 # the gate between a staged batch window and the KV moves (CPU only, header only)
 add_executable(pipe_gate_test tests/program/pipe_gate_test.cpp)
 target_include_directories(pipe_gate_test PRIVATE src/models/qwen4exp/serve)
