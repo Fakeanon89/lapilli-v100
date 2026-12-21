@@ -154,7 +154,8 @@ values, so the same drafts). It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose. It runs on one card (no layer split).
 
 On a V100 (Lapilli) the MTP stays the default when the pack has both, and `--drafter dflash2` takes the block drafter: there it
-writes structured output 59 to 61% faster than the MTP and prose 5% slower, and reads a prompt 1 to 3% slower. One V100, the NVFP4 pack
+writes structured output 59 to 61% faster than the MTP and prose 5% slower, and reads a prompt of 4K, 16K and 32K tokens at 4,815,
+5,023 and 4,960 tokens/s (the MTP: 5,170, 5,086 and 4,976). One V100, the NVFP4 pack
 with the drafter added, `--kv` default, tokens/s (MTP / DFlash 2): conversation 146 to 147 / 150 to 151, structured output 185 to 187 / 297 to 298, prose
 134 to 135 / 128. Its projections run as int8 codes made at load (`--exp df2_cols=0`: the pack's own forms, which a V100 does not run).
 The answers are the same with either drafter and with none.
