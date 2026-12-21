@@ -81,7 +81,8 @@ slots take turns on the single-stream
 window (about a tenth below one stream's speed in total, not a gain from more streams). A slot backs the KV cells its conversation
 holds (its running state and as many cells again as it has, from the expert cache), an idle conversation's KV moves to RAM when
 a slot needs its room, and the slots share one set of single-stream window graphs. Rounds of
-several slots draft only where the rounds measured more tokens a second that way (continuous batching's `SpecPolicy`).
+several slots draft every slot's whole window (`full_draft_windows`); on a V100 (Lapilli) they price their draft rows from
+the windows' measured times instead (continuous batching's `DraftCost`; `BASALT_EXP_DRAFT_COST=0` keeps the whole windows).
 
 ## Images and video
 
