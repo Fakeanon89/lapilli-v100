@@ -88,7 +88,7 @@ int weights(Context& context) {
                             basalt::core::Verifier::hc8_plan_bytes(
                                 [&](const std::string& n) {
                                     return basalt::core::hc_fp8_loaded() ? n.rfind("blk.", 0) != 0 || std::atoll(n.c_str() + 4) < i8_hi
-                                                           : index_names.count(n) > 0;
+                                                           : (index_names.count(n) > 0 || basalt::core::hc8_find_any(n) != nullptr);
                                 }, g);
         model_bytes = cuda0_fixed_bytes + expert_total_bytes;
     } else {
@@ -123,10 +123,6 @@ int weights(Context& context) {
     // the 2048-wide shape's hyper-connection down and up matrices: the pack's FP8 copies, their only form
     if (basalt::core::hc_fp8_loaded() && !basalt::core::hc_fp8_place(wt, 0, i8_hi, nullptr, *context.reads, err))
         return fatal_start_error(err);
-    // every tensor's shape and engine form against what the kernels read (skipped rows keep their metadata)
-    if (!basalt::core::check_all(wt, g, err)) {
-        return fatal_start_error(o.model + ": " + err);
-    }
     basalt::log::info("basalt generate", "%llu MiB of weights from %s laid out in %.1f s (%zu tensors "
                          "skipped: served from the source tensors)",
                  (unsigned long long) (pool_bytes >> 20), o.model.c_str(), load_s(), skip.size());
@@ -134,8 +130,11 @@ int weights(Context& context) {
         // the matrices held only as 8-bit copies are registered from the model file's table
         for (const std::string& n : hc8_names) {
             const basalt::core::WeightRef* r0 = wt.find(n);
-            const void* q = r0 ? basalt::core::hc8_table_adopt(n, nullptr, (int) r0->ne1, (int) r0->ne0, *context.reads) : nullptr;
-            if (q == nullptr || !wt.rebind(n, q)) {
+            const basalt::core::Hc8Copy* hc = r0 ? nullptr : basalt::core::hc8_find_any(n);
+            const int rows = r0 ? (int) r0->ne1 : (hc ? (int) hc->rows : 0);
+            const int cols = r0 ? (int) r0->ne0 : (hc ? (int) hc->cols : 0);
+            const void* q = (rows > 0 && cols > 0) ? basalt::core::hc8_table_adopt(n, nullptr, rows, cols, *context.reads) : nullptr;
+            if (q == nullptr || (r0 ? !wt.rebind(n, q) : (wt.adopt_hc8(n, q, rows, cols), false))) {
                 basalt::log::error("basalt generate", "hc8: no 8-bit copy of %s", n.c_str());
                 return 1;
             }
@@ -150,6 +149,10 @@ int weights(Context& context) {
         basalt::log::info("basalt hc8", "%zu hyper-connection matrices held only as 8-bit copies (%.0f MiB of copies) "
                              "in %.1f s",
                      hc8_names.size(), (double) basalt::kernels::hc8_bytes() / 1048576.0, load_s());
+    }
+    // every tensor's shape and engine form against what the kernels read (skipped rows keep their metadata)
+    if (!basalt::core::check_all(wt, g, err)) {
+        return fatal_start_error(o.model + ": " + err);
     }
 
     basalt::core::NativeDense native_dense;

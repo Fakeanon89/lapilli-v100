@@ -580,4 +580,268 @@ const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols) {
 bool hc_fp8_loaded() { return !hc_fp8_table().empty(); }
 const std::map<std::string, HcFp8Copy>& hc_fp8_all() { return hc_fp8_table(); }
 
+const Hc8Copy* hc8_find_any(const std::string& name) {
+    const auto it = hc8_table().find(name);
+    return it == hc8_table().end() ? nullptr : &it->second;
+}
+
+std::vector<std::string> hc8_table_names() {
+    std::vector<std::string> names;
+    names.reserve(hc8_table().size());
+    for (const auto& kv : hc8_table()) names.push_back(kv.first);
+    return names;
+}
+
+namespace {
+
+uint16_t fp32_to_fp16(float f) {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    const int32_t exp = (int32_t) ((x >> 23) & 0xFFu) - 127;
+    uint32_t mant = x & 0x7FFFFFu;
+    if (exp == 128) return (uint16_t) (sign | 0x7C00u | (mant ? 0x0200u : 0u));
+    if (exp > 15) return (uint16_t) (sign | 0x7C00u);
+    if (exp >= -14) {
+        mant |= 0x800000u;
+        const uint32_t round_bit = 1u << 12;
+        uint32_t res = ((uint32_t) (exp + 15) << 10) | (mant >> 13);
+        const uint32_t rem = mant & 0x1FFFu;
+        if (rem > round_bit || (rem == round_bit && (res & 1u))) ++res;
+        return (uint16_t) (sign | res);
+    }
+    if (exp < -24) return (uint16_t) sign;
+    mant |= 0x800000u;
+    const uint32_t shift = (uint32_t) (-1 - exp + 13);
+    const uint32_t round_bit = 1u << (shift - 1);
+    uint32_t res = mant >> shift;
+    const uint32_t rem = mant & ((1u << shift) - 1u);
+    if (rem > round_bit || (rem == round_bit && (res & 1u))) ++res;
+    return (uint16_t) (sign | res);
+}
+
+float fp16_to_fp32(uint16_t h) {
+    const uint32_t sign = ((uint32_t) (h & 0x8000u)) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+    uint32_t out = 0;
+    if (exp == 0) {
+        if (mant == 0) out = sign;
+        else {
+            float v = std::ldexp((float) mant, -24);
+            return (h & 0x8000u) ? -v : v;
+        }
+    } else if (exp == 31) {
+        out = sign | 0x7F800000u | (mant << 13);
+    } else {
+        out = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float f = 0.0f;
+    std::memcpy(&f, &out, 4);
+    return f;
+}
+
+float bf16_to_fp32(uint16_t b) {
+    const uint32_t u = ((uint32_t) b) << 16;
+    float f = 0.0f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+float e4m3fn_to_fp32(uint8_t b) {
+    const float sign = (b & 0x80u) ? -1.0f : 1.0f;
+    const uint32_t exp = (b >> 3) & 0x0Fu;
+    const uint32_t mant = b & 0x07u;
+    if (exp == 0x0Fu && mant == 0x07u) return 0.0f;
+    if (exp == 0) return sign * std::ldexp((float) mant, -9);
+    return sign * std::ldexp(1.0f + (float) mant / 8.0f, (int) exp - 7);
+}
+
+void quantize_i8_rows_to_q8_0(const int8_t* codes, const float* row_scales, int64_t rows, int64_t cols,
+                                std::vector<uint8_t>& out) {
+    const int64_t nb = cols / 32;
+    out.resize((size_t) (rows * nb * 34));
+    for (int64_t r = 0; r < rows; ++r) {
+        const float rs = row_scales[r];
+        const float abs_rs = std::fabs(rs);
+        const int8_t* src_row = codes + r * cols;
+        uint8_t* dst_row = out.data() + (size_t) (r * nb * 34);
+        for (int64_t b = 0; b < nb; ++b) {
+            const int8_t* src = src_row + b * 32;
+            uint8_t* dst = dst_row + (size_t) (b * 34);
+            int max_c = 0;
+            for (int i = 0; i < 32; ++i) {
+                const int a = src[i] < 0 ? -(int) src[i] : (int) src[i];
+                if (a > max_c) max_c = a;
+            }
+            const float amax = (float) max_c * abs_rs;
+            const uint16_t d_f16 = amax > 0.0f ? fp32_to_fp16(amax / 127.0f) : 0;
+            std::memcpy(dst, &d_f16, 2);
+            const float d_val = fp16_to_fp32(d_f16);
+            const float mul = d_val != 0.0f ? (rs / d_val) : 0.0f;
+            for (int i = 0; i < 32; ++i) {
+                long q = std::lround((float) src[i] * mul);
+                if (q > 127) q = 127;
+                else if (q < -127) q = -127;
+                dst[2 + i] = (uint8_t) (int8_t) q;
+            }
+        }
+    }
+}
+
+std::map<std::string, VirtualQ8Tensor>& i8_dense_store() {
+    static std::map<std::string, VirtualQ8Tensor> s;
+    return s;
+}
+
+std::optional<VirtualQ8Tensor>& i8_head_store() {
+    static std::optional<VirtualQ8Tensor> s;
+    return s;
+}
+
+}  // namespace
+
+bool hc_fp8_to_hc8(const ModelFile& mf, std::map<std::string, Hc8Copy>& out, std::string& err) {
+    out.clear();
+    const FileRange sec = mf.range("hc_fp8");
+    if (sec.empty() || hc_fp8_table().empty()) {
+        err = "hc_fp8: no entries loaded";
+        return false;
+    }
+    std::vector<uint8_t> buf;
+    if (!read_range(sec, buf, err)) return false;
+    for (const auto& [name, e] : hc_fp8_table()) {
+        if (e.cols == 0 || e.cols % 32 != 0 || e.codes < sec.offset || e.scales < sec.offset) {
+            err = "hc_fp8: invalid entry " + name;
+            return false;
+        }
+        const uint64_t codes_off = e.codes - sec.offset;
+        const uint64_t scales_off = e.scales - sec.offset;
+        if (codes_off > buf.size() || (uint64_t) e.rows * e.cols > buf.size() - codes_off ||
+            scales_off > buf.size() || (uint64_t) e.rows * 2 > buf.size() - scales_off) {
+            err = "hc_fp8: out-of-bounds entry " + name;
+            return false;
+        }
+        Hc8Copy c;
+        c.name = name;
+        c.rows = e.rows;
+        c.cols = e.cols;
+        c.srow = e.cols / 32;
+        c.data.resize((size_t) e.rows * e.cols + (size_t) e.rows * c.srow * 2);
+        const uint8_t* codes = buf.data() + codes_off;
+        const uint16_t* scales = (const uint16_t*) (buf.data() + scales_off);
+        int8_t* dst_q = (int8_t*) c.data.data();
+        uint16_t* dst_s = (uint16_t*) (c.data.data() + (size_t) e.rows * e.cols);
+        for (uint32_t r = 0; r < e.rows; ++r) {
+            const float rs = bf16_to_fp32(scales[r]);
+            for (uint32_t b = 0; b < c.srow; ++b) {
+                float vals[32];
+                float amax = 0.0f;
+                for (int i = 0; i < 32; ++i) {
+                    const float v = e4m3fn_to_fp32(codes[(size_t) r * e.cols + b * 32 + i]) * rs;
+                    vals[i] = v;
+                    const float a = std::fabs(v);
+                    if (a > amax) amax = a;
+                }
+                const uint16_t d_f16 = amax > 0.0f ? fp32_to_fp16(amax / 127.0f) : 0;
+                dst_s[(size_t) r * c.srow + b] = d_f16;
+                const float d_val = fp16_to_fp32(d_f16);
+                const float id = d_val != 0.0f ? (1.0f / d_val) : 0.0f;
+                for (int i = 0; i < 32; ++i) {
+                    long q = std::lround(vals[i] * id);
+                    if (q > 127) q = 127;
+                    else if (q < -127) q = -127;
+                    dst_q[(size_t) r * e.cols + b * 32 + i] = (int8_t) q;
+                }
+            }
+        }
+        out[name] = std::move(c);
+    }
+    hc_fp8_table().clear();
+    return true;
+}
+
+bool i8_compat_load(const ModelFile& m, std::string& err) {
+    i8_dense_store().clear();
+    i8_head_store().reset();
+    if (const FileRange sec = m.range("dense_i8"); !sec.empty()) {
+        const Json* d8 = m.meta().get("dense_i8");
+        const Json* tensors = d8 ? d8->get("tensors") : nullptr;
+        if (!tensors || !tensors->is_object()) {
+            err = "dense_i8: meta.dense_i8.tensors is missing";
+            return false;
+        }
+        std::vector<uint8_t> buf;
+        if (!read_range(sec, buf, err)) return false;
+        static const char* suffixes[] = {
+            ".attn_qkv.weight", ".attn_gate.weight", ".ssm_out.weight",
+            ".attn_q.weight", ".attn_k.weight", ".attn_v.weight", ".attn_output.weight",
+            ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight", ".ffn_down_shexp.weight",
+            ".ffn_gate.weight", ".ffn_up.weight", ".ffn_down.weight"};
+        for (const auto& [name, t] : tensors->members) {
+            if (name.rfind("blk.", 0) != 0) continue;
+            bool ok_suffix = false;
+            for (const char* s : suffixes) {
+                const size_t sl = std::strlen(s);
+                if (name.size() >= sl && name.compare(name.size() - sl, sl, s) == 0) { ok_suffix = true; break; }
+            }
+            if (!ok_suffix) continue;
+            const Json* j_in = t.get("in");
+            const Json* j_out = t.get("out");
+            const Json* j_off = t.get("offset");
+            const Json* j_soff = t.get("scales_offset");
+            if (!j_in || !j_out || !j_off || !j_soff || j_in->neg || j_out->neg || j_off->neg || j_soff->neg) {
+                err = "dense_i8: malformed entry " + name;
+                return false;
+            }
+            const uint64_t in = j_in->u64(), out_r = j_out->u64();
+            const uint64_t off = j_off->u64(), soff = j_soff->u64();
+            if (in == 0 || in % 32 != 0 || off > buf.size() || out_r * in > buf.size() - off ||
+                soff > buf.size() || out_r * 4 > buf.size() - soff) {
+                err = "dense_i8: out-of-bounds entry " + name;
+                return false;
+            }
+            VirtualQ8Tensor vt;
+            vt.name = name;
+            vt.ne0 = (int64_t) in;
+            vt.ne1 = (int64_t) out_r;
+            quantize_i8_rows_to_q8_0((const int8_t*) (buf.data() + off), (const float*) (buf.data() + soff),
+                                     vt.ne1, vt.ne0, vt.q8_0);
+            i8_dense_store()[name] = std::move(vt);
+        }
+    }
+    if (const FileRange sec = m.range("head_i8"); !sec.empty()) {
+        const Json* h8 = m.meta().get("head_i8");
+        if (!h8 || !h8->is_object()) {
+            err = "head_i8: meta.head_i8 is missing";
+            return false;
+        }
+        const Json* j_in = h8->get("in");
+        const Json* j_out = h8->get("out");
+        const Json* j_soff = h8->get("scales_offset");
+        if (!j_in || !j_out || !j_soff || j_in->neg || j_out->neg || j_soff->neg) {
+            err = "head_i8: malformed metadata";
+            return false;
+        }
+        const uint64_t in = j_in->u64(), out_r = j_out->u64(), soff = j_soff->u64();
+        std::vector<uint8_t> buf;
+        if (!read_range(sec, buf, err)) return false;
+        if (in == 0 || in % 32 != 0 || out_r * in > buf.size() || soff > buf.size() || out_r * 4 > buf.size() - soff) {
+            err = "head_i8: out-of-bounds payload";
+            return false;
+        }
+        VirtualQ8Tensor vt;
+        vt.name = "output.weight";
+        vt.ne0 = (int64_t) in;
+        vt.ne1 = (int64_t) out_r;
+        quantize_i8_rows_to_q8_0((const int8_t*) buf.data(), (const float*) (buf.data() + soff),
+                                 vt.ne1, vt.ne0, vt.q8_0);
+        i8_head_store() = std::move(vt);
+    }
+    return true;
+}
+
+const std::map<std::string, VirtualQ8Tensor>& i8_dense_table() { return i8_dense_store(); }
+const VirtualQ8Tensor* i8_head_tensor() { return i8_head_store().has_value() ? &*i8_head_store() : nullptr; }
+
 }  // namespace basalt::core

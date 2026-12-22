@@ -64,7 +64,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // the hyper-connection matrices' copies: the 2048-wide shape's FP8 rows (hc_fp8, their only form), else the
         // 8-bit copies (hc8)
         if (!basalt::core::hc_fp8_read(model_file, merr)) return fatal_start_error(o.model + ": " + merr);
-        const bool hc_fp8 = basalt::core::hc_fp8_loaded();
+        bool hc_fp8 = basalt::core::hc_fp8_loaded();
         if (srcs.dense.empty() || srcs.dense_index.empty() || (!hc_fp8 && srcs.hc8.empty()) ||
             (!dense_pack && (srcs.experts.empty() || srcs.experts_layout.empty()))) {
             return fatal_start_error(o.model + (dense_pack ? " lacks the dense, dense.index or hc8 section"
@@ -144,27 +144,39 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         if (const basalt::core::Json* di = model_file.meta().get("dense_i8"))
             if (const basalt::core::Json* t = di->get("tensors"))
                 for (const auto& kv : t->members) i8_names.insert(kv.first);
-        // (Lapilli) those rows, the FP8 hyper-connections and an int8 head are read on int8, bf16 and FP8 tensor cores: not on a V100
-        if (basalt::volta::card() && (hc_fp8 || !i8_names.empty() || model_file.meta().get("head_i8") != nullptr))
-            return fatal_start_error(o.model + " holds its dense matrices as int8 and FP8 rows (a pack of Basalt 0.7 or later), which this "
-                                               "engine does not read on a V100: take the Qwen4-35B-A3B pack of the page's About > Models, or convert "
-                                               "the checkpoint without --dense-i8, --head-i8 and --hc-fp8");
-        // the prompt path's readers follow the forms the pack holds: int8 rows (dense_i8) or native GGUF blocks for the
-        // dense projections; FP8 rows (hc_fp8), int8 rows or BF16 matrices for the hyper-connections
-        const auto holds = [&](const char* tail) {
-            for (const std::string& n : i8_names)
-                if (n.ends_with(tail)) return true;
-            return false;
-        };
-        o.native_dense = !holds("attn_output.weight") && !holds("ssm_out.weight");
-        o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight");
+        if (basalt::volta::card() && (hc_fp8 || !i8_names.empty() || model_file.meta().get("head_i8") != nullptr)) {
+            if (hc_fp8) {
+                std::map<std::string, basalt::core::Hc8Copy> table;
+                if (!basalt::core::hc_fp8_to_hc8(model_file, table, merr)) {
+                    return fatal_start_error(o.model + ": " + merr);
+                }
+                basalt::core::hc8_set_table(std::move(table));
+                hc_fp8 = false;
+            }
+            if (!basalt::core::i8_compat_load(model_file, merr)) {
+                return fatal_start_error(o.model + ": " + merr);
+            }
+            i8_names.clear();
+            o.native_dense = true;
+            o.hc_bf16 = false;
+        } else {
+            // the prompt path's readers follow the forms the pack holds: int8 rows (dense_i8) or native GGUF blocks for the
+            // dense projections; FP8 rows (hc_fp8), int8 rows or BF16 matrices for the hyper-connections
+            const auto holds = [&](const char* tail) {
+                for (const std::string& n : i8_names)
+                    if (n.ends_with(tail)) return true;
+                return false;
+            };
+            o.native_dense = !holds("attn_output.weight") && !holds("ssm_out.weight");
+            o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight");
+        }
         basalt::core::NativeDense::set_served_elsewhere(std::move(i8_names));
     }
     const basalt::core::PackFiles pack_files = basalt::core::PackFiles::from(srcs);
     const basalt::core::ExpertFiles expert_files = basalt::core::ExpertFiles::from(srcs);
     // the int8 projections by layer: each card holds its own layers' (the main load and each split stage place theirs)
     DenseI8 dense_i8;
-    {
+    if (!basalt::volta::card()) {
         std::set<std::string> index_names;
         for_each_index_name(pack_files.index, [&](const std::string& n) { index_names.insert(n); });
         std::string i8err;

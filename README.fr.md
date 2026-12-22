@@ -210,9 +210,10 @@ Deux paquets du même modèle, à la même vitesse. Choisissez-en un :
 À propos, **Modèles**, construit aussi **Qwen4-35B-A3B, DFlash 2**, le même paquet avec le brouillon en blocs DFlash 2 de RadixArk, et le démarre avec ce
 brouillon : le JSON s'écrit bien plus vite, la prose un peu moins vite ([Nouveautés de la v0.16](#nouveautés-de-la-v016)).
 
-Le paquet le plus récent de Basalt pour ce modèle (révision `1b307022` et suivantes) change aussi ses autres poids vers des
-formats que cette version ne lit pas (couches denses et tête en int8, hyper-connexions en FP8) : prenez les révisions
-ci-dessous.
+Les paquets plus récents de Basalt pour ce modèle (révision `1b307022` et suivantes, format `0.7.0+` avec `dense_i8`,
+`head_i8`, `hc_fp8` et `dflash2` en `Q8_0`) sont pris en charge par ce fork : au chargement, `dense_i8` et `head_i8` sont
+convertis en `Q8_0`, `hc_fp8` en copies `hc8` 8 bits (avec les matrices `*_inject` BF16 quantifiées sur le GPU), et
+`dflash2` en `Q8_0` tourne nativement sur V100 (`Q8Cols`). La révision `48ac2749` ci-dessous reste également prise en charge.
 
 - **Paquet** : `Qwen4-35B-A3B-NVFP4.basalt`, 45,4 Go : le paquet officiel de Basalt, révision `48ac2749`. Ses chiffres ici ont été
   mesurés avec son premier envoi (`c0bba5d2`) : les mêmes poids ; seul le texte de licence intégré à ses métadonnées diffère.
@@ -934,8 +935,7 @@ suivants (la v0.14 tournait sur Basalt 0.6.2 et son `main` du 5 décembre). Chaq
   Pour en servir plusieurs : À propos, **Réglages du moteur**, **Demandes servies à la fois** (les nombres mesurés pour chaque modèle, jusqu'à 8), ou lancer avec
   `--max-running N` (dans un fichier de réglages, `"max-running": N` dans l'entrée du modèle) : les fenêtres sont taillées pour N au départ, donc plus coûte plus
   de mémoire.
-- **Les paquets de la v0.14 tournent tels quels.** Les paquets de Qwen4-35B-A3B de Basalt 0.7 (son paquet de 34,4 Go, son paquet MXFP8 sur 8 bits, les paquets STQ de sa communauté) gardent leurs
-  matrices denses en lignes int8 ou FP8, qu'une V100 ne sait pas lire : le moteur les refuse au départ, par une phrase. Garder le paquet d'À propos > Modèles.
+- **Les paquets de la v0.14 tournent tels quels, et ce fork prend aussi en charge les paquets Basalt 0.7 (`dense_i8`, `head_i8`, `hc_fp8`).** Sur V100, `dense_i8` et `head_i8` sont convertis au chargement en `Q8_0`, `hc_fp8` en copies `hc8` 8 bits, et `dflash2` en `Q8_0` tourne nativement (`Q8Cols`).
 - **L'option `--nvfp4-scales` du convertisseur a disparu.** Les experts routés d'un modèle Qwen4 sont maintenant toujours arrondis en NVFP4 par les moindres carrés, comme le fait Basalt
   (le `--nvfp4-scales least-squares` de la v0.14 ; son réglage par défaut était la règle de Model Optimizer). Les paquets d'À propos > Modèles ne changent pas : ses six
   paquets construits ont été reconstruits avec ce convertisseur, et les cinq que construit la v0.14 sortent identiques, octet pour octet.

@@ -1,6 +1,7 @@
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/core/loader.hpp"
+#include "basalt/core/model_file.hpp"
 #include <cstdlib>
 #include "basalt/core/weights.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
@@ -60,6 +61,7 @@ bool NativeDense::served_names(const std::vector<std::string>& shards, bool incl
                     tensor.shape.size() == 2)
                     out.insert(tensor.name);
         }
+        for (const auto& [name, _] : i8_dense_table()) out.insert(name);
         return true;
     } catch (const std::exception& error) {
         err = std::string("native dense: ") + error.what();
@@ -88,6 +90,11 @@ bool NativeDense::plan_bytes(const std::vector<std::string>& shards, bool includ
                                                                  (int) tensor.shape[1]);
             }
         }
+        for (const auto& [name, vt] : i8_dense_table()) {
+            if (outside(name)) continue;
+            if (!in_range(name) && name.find("ple") == std::string::npos) continue;
+            out += basalt::kernels::native_mmvq_weight_bytes(8, (int) vt.ne0, (int) vt.ne1);
+        }
         return true;
     } catch (const std::exception& error) {
         err = std::string("native dense: ") + error.what();
@@ -114,6 +121,12 @@ bool NativeDense::plan_bytes_by_layer(const std::vector<std::string>& shards, bo
                 if (tensor.name.find("ple") == std::string::npos && l >= 0 && l < n_layers) per_layer[(size_t) l] += bytes;
                 else shared += bytes;
             }
+        }
+        for (const auto& [name, vt] : i8_dense_table()) {
+            const uint64_t bytes = basalt::kernels::native_mmvq_weight_bytes(8, (int) vt.ne0, (int) vt.ne1);
+            const long l = std::strtol(name.c_str() + 4, nullptr, 10);
+            if (name.find("ple") == std::string::npos && l >= 0 && l < n_layers) per_layer[(size_t) l] += bytes;
+            else shared += bytes;
         }
         return true;
     } catch (const std::exception& error) {
@@ -297,6 +310,47 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 total += bytes;
                 pending.push_back(Pending{&ref, (int) tensor.type, bytes, where, std::move(own)});
             }
+        }
+        for (const auto& [name, vt] : i8_dense_table()) {
+            if (outside(name)) continue;
+            if (!in_range(name) && name.find("ple") == std::string::npos) continue;
+            if (!seen.insert(name).second) continue;
+            auto found = table.table_.find(name);
+            if (found == table.table_.end()) {
+                err = "native dense: tensor absent from canonical table: " + name; return false;
+            }
+            auto& ref = found->second;
+            if (ref.native_data) { err = "native dense: override already attached"; return false; }
+            if (!ref.quantized() || ref.ne0 != vt.ne0 || ref.ne1 != vt.ne1) {
+                err = "native dense: incompatible dense_i8 matrix " + name; return false;
+            }
+            const uint64_t bytes = vt.q8_0.size();
+            void* where = nullptr;
+            DevicePtr own;
+            if (slab_base != nullptr && slab_used + bytes <= slab_bytes) {
+                where = (char*) slab_base + slab_used;
+                slab_used += (bytes + kAlign - 1) / kAlign * kAlign;
+            } else if (slab_at != nullptr) {
+                err = "native dense: the matrices outgrow the block given for them";
+                return false;
+            } else {
+                void* allocation = nullptr;
+                if (cudaMalloc(&allocation, bytes) == cudaSuccess) own.reset(allocation);
+                where = allocation;
+            }
+            if (where == nullptr) {
+                err = "native dense upload " + name + ": no device memory";
+                return false;
+            }
+            LoadItem it;
+            it.from = vt.q8_0.data();
+            it.bytes = bytes;
+            it.dev = where;
+            it.device = load_dev;
+            file_plan.add(it);
+            max_in = (std::max)(max_in, (int) ref.ne0);
+            total += bytes;
+            pending.push_back(Pending{&ref, 8, bytes, where, std::move(own)});
         }
         if (pending.empty() && !g_elsewhere.empty()) return true;   // every matrix has its int8 copy
         if (pending.empty()) { err = "native dense: no supported GDN/QSA matrices in supplied shards"; return false; }

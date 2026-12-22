@@ -24,7 +24,14 @@ bool hc8_table_has(const std::string& name, int rows, int cols) { return basalt:
 
 const void* hc8_table_adopt(const std::string& name, const uint16_t* w, int rows, int cols, LoadPlan& reads) {
     const Hc8Copy* c = hc8_find(name, rows, cols);
-    if (c == nullptr) return nullptr;
+    if (c == nullptr) {
+        if (w == nullptr) return nullptr;
+        reads.after_reads([w, rows, cols](std::string&) {
+            basalt::kernels::hc8_prepare(w, rows, cols);
+            return true;
+        });
+        return w;
+    }
     int8_t* q = nullptr;
     uint16_t* s = nullptr;
     const void* key = basalt::kernels::hc8_register(w, rows, cols, &q, &s);

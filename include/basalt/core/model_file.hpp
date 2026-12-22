@@ -156,6 +156,10 @@ struct Hc8Copy {
 void hc8_set_table(std::map<std::string, Hc8Copy> table);
 /// The loaded copy of `name` when its shape is rows x cols, else nullptr.
 const Hc8Copy* hc8_find(const std::string& name, int rows, int cols);
+/// The loaded copy of `name` regardless of shape, else nullptr.
+const Hc8Copy* hc8_find_any(const std::string& name);
+/// All tensor names currently in the hc8 table.
+std::vector<std::string> hc8_table_names();
 
 /// Reads a table from a range (the `hc8` section of a .basalt).
 bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::string& err);
@@ -170,11 +174,26 @@ struct HcFp8Copy {
 /// Reads meta.hc_fp8 of `mf` into the process-wide table (empty when the pack has no section); false on a malformed
 /// record.
 bool hc_fp8_read(const ModelFile& mf, std::string& err);
+/// Converts the loaded `hc_fp8` entries of `mf` into 8-bit `Hc8Copy` entries and clears the `hc_fp8` table (for Volta).
+bool hc_fp8_to_hc8(const ModelFile& mf, std::map<std::string, Hc8Copy>& out, std::string& err);
 /// The copy of `name` when its shape is rows x cols, else nullptr.
 const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols);
 /// Whether the table holds any copy.
 bool hc_fp8_loaded();
 /// Every copy, by name.
 const std::map<std::string, HcFp8Copy>& hc_fp8_all();
+
+/// A tensor converted from `dense_i8` or `head_i8` into GGML Q8_0 blocks in host memory (for Volta).
+struct VirtualQ8Tensor {
+    std::string name;
+    int64_t ne0 = 0;
+    int64_t ne1 = 0;
+    std::vector<uint8_t> q8_0;
+};
+
+/// Loads `dense_i8` and `head_i8` sections (when present) into process-wide Q8_0 tables.
+bool i8_compat_load(const ModelFile& m, std::string& err);
+const std::map<std::string, VirtualQ8Tensor>& i8_dense_table();
+const VirtualQ8Tensor* i8_head_tensor();
 
 }  // namespace basalt::core

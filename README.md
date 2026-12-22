@@ -205,8 +205,10 @@ Two packs of the same model, at the same speed. Pick one:
 About, **Models**, also builds **Qwen4-35B-A3B, DFlash 2**, the same pack with RadixArk's DFlash 2 block drafter added, and starts it with that drafter:
 JSON is written much faster, prose a little slower ([What's new in v0.16](#whats-new-in-v016)).
 
-Basalt's newest pack for this model (revision `1b307022` and later) also changes its other weights to formats this release
-does not read (int8 dense layers and head, FP8 hyper-connections): use the revisions below.
+Basalt's newer packs for this model (revision `1b307022` and later, `0.7.0+` layout with `dense_i8`, `head_i8`, `hc_fp8` and
+`Q8_0` `dflash2`) are supported by this fork: at load, `dense_i8` and `head_i8` are converted to `Q8_0`, `hc_fp8` to
+8-bit `hc8` copies (with BF16 `*_inject` matrices quantized on device), and `Q8_0` `dflash2` runs natively on V100
+(`Q8Cols`). The older `48ac2749` revision below also continues to work as before.
 
 - **Pack**: `Qwen4-35B-A3B-NVFP4.basalt`, 45.4 GB: the official Basalt pack, revision `48ac2749`. Its figures here were measured
   with its first upload (`c0bba5d2`): the same weights; only the license text embedded in its metadata differs.
@@ -918,8 +920,7 @@ Basalt 0.6.2 and its `main` of December 5). Every figure below is v0.16 against 
 - **One answer at a time by default, under Linux too.** v0.14 under Linux ran as many answers at once as the card held; under Windows, one. Now one on both.
   To serve several: About, **Engine settings**, **Requests served at once** (the counts measured for each model, up to 8), or `--max-running N` at start
   (in a config file, `"max-running": N` in the model's entry): the windows are sized for N at start, so more costs more memory.
-- **The packs of v0.14 run as they are.** The Qwen4-35B-A3B packs of Basalt 0.7 (its 34.4 GB pack, its 8-bit MXFP8 pack, the STQ packs of its community) hold
-  their dense matrices as int8 or FP8 rows, which a V100 cannot read: the engine refuses them at start, in a sentence. Keep the pack of About > Models.
+- **The packs of v0.14 run as they are, and Basalt 0.7 `dense_i8` / `head_i8` / `hc_fp8` packs are supported in this fork.** At load on V100, `dense_i8` and `head_i8` are converted to `Q8_0`, `hc_fp8` to 8-bit `hc8` copies, and `Q8_0` `dflash2` runs natively (`Q8Cols`). Keep the pack of About > Models or use newer `0.7.x` Qwen4-35B-A3B NVFP4 packs directly.
 - **The converter's `--nvfp4-scales` is gone.** A Qwen4 checkpoint's routed experts are now always rounded to NVFP4 by least squares, as Basalt does
   (v0.14's `--nvfp4-scales least-squares`; its default was Model Optimizer's rule). The packs of About > Models do not change: its six built packs were built again with this
   converter, and the five that v0.14 builds come out byte for byte the same.

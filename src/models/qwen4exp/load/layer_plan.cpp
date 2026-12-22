@@ -100,12 +100,14 @@ int layer_plan(Context& context) {
     // so does its reference with both stages on CUDA0 (--diag-gpu-same), so that the two read a prompt alike.
     std::set<std::string> hc8_names;
     if (basalt::kernels::hc8_only() && !basalt::core::hc_fp8_loaded() && !multi_gpu && !*context.split_same) {
-        for_each_index_name(pack_files.index, [&](const std::string& n) {
+        auto consider_hc = [&](const std::string& n) {
             const bool blk = n.rfind("blk.", 0) == 0 &&
                              (n.ends_with(".hc_attn_down.weight") || n.ends_with(".hc_attn_up.weight") ||
                               n.ends_with(".hc_ffn_down.weight") || n.ends_with(".hc_ffn_up.weight"));
             if (blk || n == "output_hc_down.weight" || n == "output_hc_up.weight") hc8_names.insert(n);
-        });
+        };
+        for_each_index_name(pack_files.index, consider_hc);
+        for (const std::string& n : basalt::core::hc8_table_names()) consider_hc(n);
         for (const std::string& n : hc8_names) skip.insert(n);
     }
     uint64_t pool_bytes = 0;
