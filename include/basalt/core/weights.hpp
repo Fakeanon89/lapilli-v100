@@ -162,6 +162,8 @@ public:
     /// Serve a row from a native matrix (WeightRef::native_data) of another form. False when there is no such row or it
     /// already has one.
     bool set_native(const std::string& name, const void* data, int type, void* q8_1_scratch);
+    /// Register an 8-bit hyper-connection matrix that lives outside the dense pool (e.g. from `hc_fp8`).
+    void adopt_hc8(const std::string& name, const void* data, int64_t rows, int64_t cols);
     const std::map<std::string, WeightRef>& all() const { return table_; }
     const LoadReport& report() const { return report_; }
 

@@ -61,6 +61,14 @@ NativeHead::~NativeHead() {
 
 bool NativeHead::plan_form(const std::vector<std::string>& shards, const ModelFile& mf, Form& out, std::string& err) {
     out = Form{};
+    if (const VirtualQ8Tensor* h = i8_head_tensor()) {
+        const int n_in = (int) h->ne0, n_out = (int) h->ne1;
+        out.weight_bytes = basalt::kernels::native_mmvq_weight_bytes(8, n_in, n_out);
+        out.n_out = n_out;
+        out.type = 8;
+        out.planes = basalt::kernels::q80p_supported(n_in, 1);
+        return true;
+    }
     if (const Json* rec = mf.meta().get("head_i8")) {   // the int8 rows, the head's only form
         if (basalt::core::kCudaCC == 70) {   // (Lapilli, V100) its kernels (i8p_head's TMA GEMM, head_topk) are for newer cards
             err = "native head: this pack keeps its output head as int8 rows (head_i8), which a V100 cannot read; "
@@ -104,6 +112,40 @@ bool NativeHead::load(const std::vector<std::string>& shards, const ModelFile& m
     if (n_in <= 0 || n_out <= 0 || n_in > INT_MAX || n_out > INT_MAX || n_in % 256) {
         err = "native head requires positive int32 dimensions and whole 256-value rows";
         return false;
+    }
+    if (const VirtualQ8Tensor* i8_head = i8_head_tensor()) {
+        if (i8_head->ne0 != n_in || i8_head->ne1 != n_out) {
+            err = "native head: head_i8 dimensions do not match canonical head";
+            return false;
+        }
+        const uint64_t bytes = basalt::kernels::native_mmvq_weight_bytes(8, (int) n_in, (int) n_out);
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess) dev = 0;
+        void* weights = nullptr;
+        void* scratch = nullptr;
+        cudaError_t status = cudaMalloc(&weights, bytes);
+        if (status == cudaSuccess)
+            status = cudaMalloc(&scratch, basalt::kernels::native_q8_1_bytes((int) n_in, 1));
+        if (status != cudaSuccess) {
+            if (scratch) cudaFree(scratch);
+            if (weights) cudaFree(weights);
+            err = std::string("native head upload: ") + cudaGetErrorString(status);
+            return false;
+        }
+        LoadItem it;
+        it.from = i8_head->q8_0.data();
+        it.bytes = bytes;
+        it.dev = weights;
+        it.device = dev;
+        reads.add(it);
+        weights_ = weights;
+        scratch_ = scratch;
+        bytes_ = bytes;
+        n_in_ = (int) n_in;
+        n_out_ = (int) n_out;
+        type_ = 8;
+        drafts_ = drafts;
+        return true;
     }
     if (mf.meta().get("head_i8") != nullptr) return load_i8(mf, n_in, n_out, reads, err);
     try {

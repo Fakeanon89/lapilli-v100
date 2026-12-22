@@ -512,4 +512,15 @@ bool WeightTable::set_native(const std::string& name, const void* data, int type
     return true;
 }
 
+void WeightTable::adopt_hc8(const std::string& name, const void* data, int64_t rows, int64_t cols) {
+    WeightRef wr;
+    wr.data = data;
+    wr.ne0 = cols;
+    wr.ne1 = rows;
+    wr.elements = rows * cols;
+    wr.kind = WeightKind::Bf16InF32;
+    wr.resident = true;
+    table_[name] = wr;
+}
+
 }  // namespace basalt::core
